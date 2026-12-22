@@ -9,9 +9,9 @@
 import { asNum, asRecord, asStr, type EstadoConsulta, type ItemOmie, type ItemPretendido } from "./regras.ts";
 
 /** Muda quando o conjunto de campos ou a forma canônica mudam: impressões de versões diferentes não se comparam. */
-export const IMPRESSAO_VERSAO = 1;
+const IMPRESSAO_VERSAO = 1;
 /** Impressão da leitura incompleta: nunca se compara com a da completa. */
-export const IMPRESSAO_VERSAO_INCOMPLETA = 2;
+const IMPRESSAO_VERSAO_INCOMPLETA = 2;
 /** Quanto tempo o Omie tem de mostrar a mesma coisa antes de encerrar ou aceitar. Quem decide é o banco (RCB34). */
 export const ESPERA_SAIDA_MS = 60 * 60_000;
 export const JUSTIFICATIVA_MIN = 15;
@@ -29,7 +29,7 @@ export interface ItemLido {
   codigoLocalEstoque: number;
 }
 /** O que o Omie mostrou do item, com `null` no que faltou — nunca o valor do pedido. */
-export type ItemLidoParcial = Omit<ItemOmie, "nSequencia"> & { nSequencia: number };
+type ItemLidoParcial = Omit<ItemOmie, "nSequencia"> & { nSequencia: number };
 export interface PropostaAceite {
   impressao: string;
   impressao_versao: number;
