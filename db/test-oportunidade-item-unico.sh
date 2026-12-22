@@ -21,7 +21,7 @@ MIG_FUNCAO="$REPO_ROOT/supabase/migrations/20261205160000_tint_politica_wp_motor
 MIG_BASE="$REPO_ROOT/supabase/migrations/20261001023000_hoje_sp_familia_data_ciclo.sql"
 FIX="$REPO_ROOT/db/fixtures/hoje-sp-data-ciclo-prod-20261001.sql"
 SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
-TOTAL_ESPERADO=20
+TOTAL_ESPERADO=24
 
 # shellcheck disable=SC1091  # o gate roda sem -x; o helper é versionado ao lado, em db/lib/
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -85,11 +85,13 @@ PGOPTIONS="$CAMINHO" P -q -f "$TMPD/pred.sql" >/dev/null
 #   11% a partir de 600, que rende mais em R$ bruto e PERDE no líquido: 300 dias de estoque) · 7105 na 8201 e no
 #   aumento 7301 · 7106 só no aumento 7301 · 7107 só no 7302 · 7108 na 8203 · 7109 na 8201, mas já em pedido
 #   normal ativo · 7110 nas duas com a MESMA oferta (empate) · 7111 na 8202 e no aumento 7302
+#   8204 (F) NÃO permite pedido de oportunidade: 7101 a 30% (mais que na 8201) e 7112 só nela · 7113 em 2 faixas da
+#   8201 (10% a partir de 30; 15% a partir de 600) e no aumento 7301: a quantidade vem do aumento e não chega a 600
 P -q <<'SQL'
 SET session_replication_role = replica;
 INSERT INTO public.empresa_configuracao_custos (empresa, selic_anual, spread_oportunidade, armazenagem_fisica, custo_pedido_manual, custo_pedido_api)
 VALUES ('OBEN', 10, 3, 2, 50, 5) ON CONFLICT DO NOTHING;
-CREATE TEMP TABLE sk AS SELECT s, CASE WHEN s = 7108 THEN 'FORN G' ELSE 'FORN F' END AS f FROM generate_series(7101, 7111) s;
+CREATE TEMP TABLE sk AS SELECT s, CASE WHEN s = 7108 THEN 'FORN G' ELSE 'FORN F' END AS f FROM generate_series(7101, 7113) s;
 INSERT INTO public.omie_products (omie_codigo_produto, codigo, account, descricao, familia, ativo, tipo_produto)
 SELECT s, 'SKU-' || s, 'oben', 'Produto ' || s, 'FAM-' || s, true, '00' FROM sk;
 INSERT INTO public.sku_parametros (empresa, sku_codigo_omie, sku_descricao, fornecedor_nome, ponto_pedido, estoque_maximo,
@@ -100,7 +102,8 @@ SELECT 'OBEN', d, s, 'SKU-' || s, 10, 20, 200, '5102', 'NFE-' || s || '-' || d F
 INSERT INTO public.promocao_campanha (id, empresa, fornecedor_nome, nome, tipo_origem, estado, data_inicio, data_fim, data_corte_pedido, permite_pedido_oportunidade) VALUES
   (8201, 'OBEN', 'FORN F', 'A', 'oficial_mensal', 'ativa', '2025-03-02', '2025-03-31', '2025-03-12', true),
   (8202, 'OBEN', 'FORN F', 'B', 'oficial_mensal', 'ativa', '2025-03-02', '2025-03-31', '2025-03-12', true),
-  (8203, 'OBEN', 'FORN G', 'C', 'oficial_mensal', 'ativa', '2025-03-02', '2025-03-31', '2025-03-12', true);
+  (8203, 'OBEN', 'FORN G', 'C', 'oficial_mensal', 'ativa', '2025-03-02', '2025-03-31', '2025-03-12', true),
+  (8204, 'OBEN', 'FORN F', 'D', 'oficial_mensal', 'ativa', '2025-03-02', '2025-03-31', '2025-03-12', false);
 INSERT INTO public.promocao_item (id, campanha_id, sku_codigo_fornecedor, sku_codigo_omie, desconto_perc, volume_minimo, ativo, confirmado) VALUES
   (1, 8201, 'F1', '7101', 10, 30, true, true), (2, 8202, 'F2', '7102', 10, 30, true, true),
   (3, 8201, 'F3', '7103', 10, 30, true, true), (4, 8202, 'F3', '7103', 20, 30, true, true),
@@ -108,13 +111,15 @@ INSERT INTO public.promocao_item (id, campanha_id, sku_codigo_fornecedor, sku_co
   (7, 8201, 'F5', '7105', 10, 30, true, true), (8, 8203, 'F8', '7108', 10, 30, true, true),
   (9, 8201, 'F9', '7109', 10, 30, true, true),
   (10, 8201, 'F0', '7110', 10, 30, true, true), (11, 8202, 'F0', '7110', 10, 30, true, true),
-  (12, 8202, 'FA', '7111', 10, 30, true, true);
+  (12, 8202, 'FA', '7111', 10, 30, true, true),
+  (13, 8204, 'F1', '7101', 30, 30, true, true), (14, 8204, 'FB', '7112', 10, 30, true, true),
+  (15, 8201, 'FC', '7113', 10, 30, true, true), (16, 8201, 'FC', '7113', 15, 600, true, true);
 INSERT INTO public.fornecedor_aumento_anunciado (id, empresa, fornecedor_nome, nome, data_vigencia, estado) VALUES
   (7301, 'OBEN', 'FORN F', 'Aumento 1', '2025-03-20', 'ativo'), (7302, 'OBEN', 'FORN F', 'Aumento 2', '2025-03-25', 'ativo');
 INSERT INTO public.fornecedor_aumento_item (id, aumento_id, categoria_fornecedor, aumento_perc, confirmado, ativo) VALUES
   (7311, 7301, 'CAT1', 8, true, true), (7312, 7302, 'CAT2', 8, true, true);
 INSERT INTO public.categoria_aumento_familia_mapeamento (aumento_item_id, familia_omie) VALUES
-  (7311, 'FAM-7105'), (7311, 'FAM-7106'), (7312, 'FAM-7107'), (7312, 'FAM-7111');
+  (7311, 'FAM-7105'), (7311, 'FAM-7106'), (7311, 'FAM-7113'), (7312, 'FAM-7107'), (7312, 'FAM-7111');
 INSERT INTO public.pedido_compra_sugerido (id, empresa, fornecedor_nome, data_ciclo, status, tipo_ciclo)
 VALUES (9801, 'OBEN', 'FORN F', '2025-03-12', 'aprovado_aguardando_disparo', 'normal');
 INSERT INTO public.pedido_compra_item (pedido_id, sku_codigo_omie, qtde_sugerida, qtde_final, preco_unitario, valor_linha)
@@ -129,14 +134,14 @@ LISTA="SELECT coalesce(string_agg(ev || '[' || itens || ']', ' ' ORDER BY ev), '
     FROM public.pedido_compra_sugerido p LEFT JOIN public.pedido_compra_item i ON i.pedido_id = p.id
    WHERE p.tipo_ciclo LIKE 'oportunidade_%' GROUP BY p.id) x"
 ciclo() { Ler "$MEIO_DIA" "$(gera)" "$LISTA"; }
-CERTO="7301[7106] 7302[7107] 8201[7101#1 7104#5 7105#7 7110#10] 8202[7102#2 7103#4 7111#12] 8203[7108#8]"
+CERTO="7301[7106] 7302[7107] 8201[7101#1 7104#5 7105#7 7110#10 7113#15] 8202[7102#2 7103#4 7111#12] 8203[7108#8]"
 
 echo "── ANTES (a predecessora, igual à prod)"
-eq A0 "controle: a view traz 7103, 7104 e 7110 duas vezes (as ofertas alternativas)" \
-  "$(Ler "$MEIO_DIA" "SELECT string_agg(sku_codigo_omie || 'x' || n, ' ' ORDER BY sku_codigo_omie) FROM (SELECT sku_codigo_omie, count(*) n FROM public.v_oportunidade_economica_hoje GROUP BY 1 HAVING count(*) > 1) t")" "7103x2 7104x2 7110x2"
-TODOS_PROMO="7101#1 7102#2 7103#3 7103#4 7104#5 7104#6 7105#7 7110#10 7110#11 7111#12"
+eq A0 "controle: a view traz 7101, 7103, 7104, 7110 e 7113 duas vezes (as ofertas alternativas)" \
+  "$(Ler "$MEIO_DIA" "SELECT string_agg(sku_codigo_omie || 'x' || n, ' ' ORDER BY sku_codigo_omie) FROM (SELECT sku_codigo_omie, count(*) n FROM public.v_oportunidade_economica_hoje GROUP BY 1 HAVING count(*) > 1) t")" "7101x2 7103x2 7104x2 7110x2 7113x2"
+TODOS_PROMO="7101#1 7101#13 7102#2 7103#3 7103#4 7104#5 7104#6 7105#7 7110#10 7110#11 7111#12 7112#14 7113#15 7113#16"
 eq A1 "o defeito: todo item do fornecedor em TODOS os pedidos dele" "$(ciclo)" \
-  "7301[7106 7107] 7302[7106 7107] 8201[$TODOS_PROMO] 8202[$TODOS_PROMO] 8203[7108#8]"
+  "7301[7106 7107] 7302[7106 7107] 8201[$TODOS_PROMO] 8202[$TODOS_PROMO] 8203[7108#8] 8204[$TODOS_PROMO]"
 
 tenta() {
   local s; s="$(PGOPTIONS="$CAMINHO -c test.agora=$MEIO_DIA -c client_min_messages=warning" P -q -c BEGIN -f "$1" -c "SELECT 'PASSOU' AS r" -c ROLLBACK 2>&1 || true)"
@@ -181,6 +186,9 @@ eq D5 "SKU sem fornecedor: o pedido nasce COM o item, não vazio" \
   "$(Ler "$MEIO_DIA" "UPDATE public.sku_parametros SET fornecedor_nome = NULL WHERE sku_codigo_omie = 7108" "$(gera)" "$LISTA")" "$CERTO"
 eq D6 "reserva do grupo WP com piloto ligado continua valendo (par do 7109 bloqueia o 7101)" \
   "$(Ler "$MEIO_DIA" "INSERT INTO public._piloto VALUES ('7101', '7109')" "$(gera)" "$LISTA")" "${CERTO/7101#1 /}"
+SEM_CUSTO="UPDATE public.empresa_configuracao_custos SET selic_anual = NULL"
+eq D7 "custo de capital ausente: fica a faixa de menor quantidade, não a de maior desconto" \
+  "$(Ler "$MEIO_DIA" "ALTER TABLE public.empresa_configuracao_custos ALTER selic_anual DROP NOT NULL" "$SEM_CUSTO" "$(gera)" "$LISTA")" "$CERTO"
 
 echo "── sabotagens (uma por vez, no corpo instalado)"
 sabota() {   # <de> <para>
@@ -193,19 +201,27 @@ open(out, "w", encoding="utf-8").write(b.replace(de, para) + "\n")
 PY
   aplica "$TMPD/sab.sql"
 }
-PROMO1="7101#1 7102#2 7103#4 7104#5 7105#7 7110#10 7111#12"
+PROMO1="7101#1 7102#2 7103#4 7104#5 7105#7 7110#10 7111#12 7113#15"
 sabota "   AND pc.origem_evento_id IS NOT DISTINCT FROM COALESCE(o.evento_promo_id, o.evento_aumento_id);" ";"
 eq S1 "sem o evento na ligação: volta a repetir entre campanhas e aumentos" "$(ciclo)" "7301[7106 7107] 7302[7106 7107] 8201[$PROMO1] 8202[$PROMO1] 8203[7108#8]"
 sabota "SELECT DISTINCT ON (voeh.sku_codigo_omie) *," "SELECT *,"
 eq S2 "sem a oferta única: o SKU volta 2 vezes, mesmo com a ligação certa" "$(ciclo)" \
-  "7301[7106] 7302[7107] 8201[7101#1 7103#3 7104#5 7104#6 7105#7 7110#10] 8202[7102#2 7103#4 7110#11 7111#12] 8203[7108#8]"
+  "7301[7106] 7302[7107] 8201[7101#1 7103#3 7104#5 7104#6 7105#7 7110#10 7113#15 7113#16] 8202[7102#2 7103#4 7110#11 7111#12] 8203[7108#8]"
 sabota "- voeh.custo_capital_efetivo_perc" "- 0 * voeh.custo_capital_efetivo_perc"
 eq S3 "pela economia BRUTA: escolhe a faixa de 600 do 7104" "$(ciclo)" "${CERTO/7104#5/7104#6}"
 sabota "ON pc.fornecedor_nome IS NOT DISTINCT FROM o.fornecedor_nome" "ON pc.fornecedor_nome = o.fornecedor_nome"
 eq S4 "com '=' no fornecedor: o pedido sem fornecedor nasce vazio" \
   "$(Ler "$MEIO_DIA" "UPDATE public.sku_parametros SET fornecedor_nome = NULL WHERE sku_codigo_omie = 7108" "$(gera)" "$LISTA")" "${CERTO/7108#8/VAZIO}"
+sabota "AND pcp.permite_pedido_oportunidade = true" ""
+eq S6 "sem a permissão: a campanha proibida ganha o 7101 e compra o 7112" "$(ciclo)" "${CERTO/7101#1 /} 8204[7101#13 7112#14]"
+sabota "COALESCE(voeh.qtde_oportunidade >= (SELECT pim.volume_minimo FROM promocao_item pim WHERE pim.id = voeh.promo_item_id), true) DESC," ""
+eq S7 "sem o volume mínimo: 7113 leva o desconto da faixa de 600" "$(ciclo)" "${CERTO/7113#15/7113#16}"
+sabota "             voeh.qtde_oportunidade,
+" ""
+eq S8 "sem a menor quantidade: custo ausente compra a faixa de 600 do 7104" \
+  "$(Ler "$MEIO_DIA" "ALTER TABLE public.empresa_configuracao_custos ALTER selic_anual DROP NOT NULL" "$SEM_CUSTO" "$(gera)" "$LISTA")" "${CERTO/7104#5/7104#6}"
 aplica "$TMPD/pred.sql"
-eq S5 "a predecessora de volta: o defeito volta" "$(ciclo)" "7301[7106 7107] 7302[7106 7107] 8201[$TODOS_PROMO] 8202[$TODOS_PROMO] 8203[7108#8]"
+eq S5 "a predecessora de volta: o defeito volta" "$(ciclo)" "7301[7106 7107] 7302[7106 7107] 8201[$TODOS_PROMO] 8202[$TODOS_PROMO] 8203[7108#8] 8204[$TODOS_PROMO]"
 aplica "$MIG"
 eq Z1 "estado real restaurado" "$(ciclo)" "$CERTO"
 

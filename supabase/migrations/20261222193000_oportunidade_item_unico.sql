@@ -5,7 +5,7 @@
 -- repetida. Corrigir só a ligação não bastava: o mesmo SKU em 2 campanhas, ou em 2 faixas de volume da mesma
 -- campanha (uq_item_na_campanha permite), continuaria comprado 2 vezes. Agora a lista de oportunidades sai com
 -- uma linha por SKU, e cabeçalho e itens leem a MESMA lista (antes o INSERT de itens relia a view com uma 2ª
--- cópia dos filtros).
+-- cópia dos filtros). Só concorrem campanhas que permitem pedido de oportunidade.
 --
 -- O resto do corpo é o da prod (20261205160000). Em prod (2026-12-22): 0 pedidos de oportunidade gerados até
 -- hoje — latente. Prova: db/test-oportunidade-item-unico.sh. Aplicação: bun run db:aplicar (sem BEGIN/COMMIT: a
@@ -25,7 +25,7 @@ DECLARE
 BEGIN
   SELECT md5(p.prosrc) INTO v_vivo FROM pg_catalog.pg_proc p
    WHERE p.oid = to_regprocedure('public.gerar_pedidos_oportunidade_ciclo(text, date, text[])');
-  IF v_vivo IS NULL OR v_vivo NOT IN ('8da9fd081a092868676bec761be45fb2', '495870a3e59991e7e7538100a07c13a5') THEN
+  IF v_vivo IS NULL OR v_vivo NOT IN ('8da9fd081a092868676bec761be45fb2', 'a8c86c0dd9734e85991b3077f712ea15') THEN
     RAISE EXCEPTION 'PRE FALHOU: gerar_pedidos_oportunidade_ciclo viva (md5 %) não é a predecessora revisada nem esta — reconcilie antes de aplicar', coalesce(v_vivo, 'ausente');
   END IF;
   CREATE TEMP TABLE oport_item_unico_acl_antes ON COMMIT DROP AS
@@ -126,11 +126,20 @@ BEGIN
               AND (pcin.sku_codigo_omie = voeh.sku_codigo_omie::text
                    OR pcin.sku_codigo_omie IN (SELECT wpp.sku_par FROM wp_piloto wpp WHERE wpp.sku = voeh.sku_codigo_omie::text))
           )
+      -- [PERMISSÃO] campanha com permite_pedido_oportunidade = false não gera compra de oportunidade (comentário da
+      -- coluna e manual). Antes da escolha: senão a proibida venceria a permitida e o SKU sumia do pedido certo.
+      AND (voeh.campanha_id IS NULL
+           OR EXISTS (SELECT 1 FROM promocao_campanha pcp
+                       WHERE pcp.id = voeh.campanha_id AND pcp.permite_pedido_oportunidade = true))
+    -- 1º a faixa cujo volume mínimo a compra atinge (com aumento junto, a quantidade vem do aumento e pode ficar
+    -- abaixo); empate ou custo de capital ausente = a de MENOR quantidade, nunca a de maior desconto por omissão.
     ORDER BY voeh.sku_codigo_omie,
+             COALESCE(voeh.qtde_oportunidade >= (SELECT pim.volume_minimo FROM promocao_item pim WHERE pim.id = voeh.promo_item_id), true) DESC,
              voeh.qtde_oportunidade * voeh.preco_item_eoq
                * (voeh.desconto_total_perc
                   - voeh.custo_capital_efetivo_perc
                     * GREATEST(voeh.qtde_oportunidade - COALESCE(voeh.qtde_base, 0), 0) / NULLIF(voeh.demanda_diaria, 0) / 365) DESC NULLS LAST,
+             voeh.qtde_oportunidade,
              voeh.desconto_total_perc DESC,
              voeh.promo_item_id
   ),
@@ -227,7 +236,7 @@ DECLARE
   v_oid oid := to_regprocedure('public.gerar_pedidos_oportunidade_ciclo(text, date, text[])');
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
-                  WHERE p.oid = v_oid AND md5(p.prosrc) = '495870a3e59991e7e7538100a07c13a5'
+                  WHERE p.oid = v_oid AND md5(p.prosrc) = 'a8c86c0dd9734e85991b3077f712ea15'
                     AND md5(pg_catalog.pg_get_function_arguments(p.oid)) = 'f2421d91e5db95f85974a9326e1867b0') THEN
     RAISE EXCEPTION 'POS1 FALHOU: a função instalada não é a desta migration (argumentos ou corpo)';
   END IF;

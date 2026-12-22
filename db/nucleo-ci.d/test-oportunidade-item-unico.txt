@@ -1,3 +1,3 @@
 # Compra repetida: o ciclo de oportunidade punha cada item no pedido de TODAS as campanhas do fornecedor.
-# Views reais; o defeito aparece ANTES da migration; 5 sabotagens INLINE com o estado real conferido ao fim.
-db/test-oportunidade-item-unico.sh 20
+# Views reais; o defeito aparece ANTES da migration; 8 sabotagens INLINE com o estado real conferido ao fim.
+db/test-oportunidade-item-unico.sh 24

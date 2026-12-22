@@ -1351,5 +1351,6 @@ O componente mix do IPF do vendedor (20% da nota) era a média de `farmer_client
 
 - **Causa:** `gerar_pedidos_oportunidade_ciclo` cria um pedido por campanha/aumento, mas ligava os itens só por fornecedor + tipo. Com N campanhas ativas do mesmo fornecedor, cada item entrava nos N pedidos.
 - **Corrigir a ligação não bastava:** a view traz uma linha por ITEM de promoção; o mesmo SKU em 2 campanhas, ou em 2 faixas de volume da mesma, seguiria comprado 2 vezes. A lista agora tem uma linha por SKU (maior economia líquida, o critério do ciclo normal) e cabeçalho e itens leem a mesma lista.
+- **Escolher uma oferta cria um requisito novo:** só pode concorrer quem é elegível. A revisão do Fable achou que campanha com `permite_pedido_oportunidade = false` venceria a permitida, e que com aumento junto vencia a faixa cujo volume mínimo a compra não atinge.
 - **Como apareceu:** a prova da issue 4758 semeou 3 campanhas do mesmo fornecedor. As provas anteriores usavam uma só, e com uma o defeito é invisível.
 - **Alcance:** 0 pedidos de oportunidade em prod até a data. Prova: `db/test-oportunidade-item-unico.sh`.
