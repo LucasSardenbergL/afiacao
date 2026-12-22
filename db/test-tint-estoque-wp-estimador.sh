@@ -51,7 +51,7 @@ export LC_ALL=C LANG=C
 [ -f "$SNAP" ] || { echo "INFRA: snapshot ausente: $SNAP"; exit 1; }
 [ -f "$BASE" ] || { echo "migration-base ausente: $BASE"; exit 1; }
 [ -f "$EST_BASE" ] || { echo "migration-base do estimador ausente: $EST_BASE"; exit 1; }
-for f in "$COR" "$A2" "$MIG" "$ACE"; do [ -f "$f" ] || { echo "migration ausente: $f"; exit 1; }; done
+for f in "$COR" "$A2" "$MIG" "$ACE" "$CAN"; do [ -f "$f" ] || { echo "migration ausente: $f"; exit 1; }; done
 
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMP" "$SOCK"; }
 trap cleanup EXIT
