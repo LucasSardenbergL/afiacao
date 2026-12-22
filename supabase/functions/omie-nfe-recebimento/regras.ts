@@ -241,19 +241,45 @@ export function maxTentativasDoMetodo(_metodo: string): number {
   return 1;
 }
 /**
- * O app já PEDIU a conclusão desta NF? (Codex 1.5-B P1.6 2ª rodada) Toda intenção de Concluir conta como
- * pedido — o Omie pode ter dado entrada — EXCETO a que tem o seu resultado `nao_enviado` (gravado só pelo
- * passo, depois da própria intenção e antes do fetch, ou quando o transporte recusou por falta de tempo:
- * a chamada não foi feita). Conta-se par a par: uma intenção órfã (sem o "não enviado") ou qualquer outro
- * resultado de Concluir é pedido. Ledger incompleto só pode PIORAR para "pedido" (conservador).
+ * O app já PEDIU a conclusão desta NF? Espelho da regra do banco (Recebimento 1.5-C2b-i §5 — o banco é a
+ * autoridade, pela tabela privada de decisão): PEDIDO ⇔ existe intenção de Concluir SEM a prova de não envio
+ * pareada a ELA. A prova é o resultado de Concluir com `nao_enviado === true` e `detalhe.intencao_id === id`
+ * da intenção — só o `postgres` (RPC `registrar_concluir_nao_enviado_nfe`) grava essas chaves, a guarda de
+ * INSERT recusa para os outros papéis, então o espelho é fiel. Contagem solta (a v2.4 casava N intenções com
+ * N "não enviado" quaisquer) não vale mais: uma prova de outra intenção não absolve esta.
+ * Fail-closed: intenção sem `id`, resultado sem vínculo ou apontando para intenção ausente, ou QUALQUER
+ * outro resultado de Concluir (sucesso, rejeição, indeterminado, autorizado sem resposta,
+ * `nao_enviado_transporte`) é pedido. Ledger incompleto só pode PIORAR para "pedido".
  */
-export function concluirFoiPedido(historico: { operacao: string; fase: string | null; detalhe?: unknown }[]): boolean {
+export function concluirFoiPedido(historico: { id?: unknown; operacao: string; fase: string | null; detalhe?: unknown }[]): boolean {
   const doConcluir = historico.filter((r) => r.operacao === "concluir_recebimento");
   if (doConcluir.length === 0) return false;
-  const intencoes = doConcluir.filter((r) => r.fase === "intencao").length;
-  const naoEnviados = doConcluir.filter((r) => r.fase === "resultado" && asRecord(r.detalhe).nao_enviado === true).length;
-  const outros = doConcluir.length - intencoes - naoEnviados;
-  return !(outros === 0 && intencoes > 0 && intencoes === naoEnviados);
+  return !concluirRetomavel(historico);
+}
+/**
+ * Retomável ⇔ há ≥1 intenção de Concluir e TODA intenção tem a sua prova de não envio, e nenhum outro
+ * resultado de Concluir existe (§5). É o único caso em que o app pode pedir a conclusão de novo, numa época
+ * nova — e sem reenviar SET nenhum (RCB19 no banco).
+ */
+function concluirRetomavel(historico: { id?: unknown; operacao: string; fase: string | null; detalhe?: unknown }[]): boolean {
+  const doConcluir = historico.filter((r) => r.operacao === "concluir_recebimento");
+  const intencoes = doConcluir.filter((r) => r.fase === "intencao");
+  if (intencoes.length === 0) return false;
+  const ids = new Set<string>();
+  for (const i of intencoes) {
+    if (typeof i.id !== "string" || i.id === "") return false;
+    ids.add(i.id);
+  }
+  const provadas = new Set<string>();
+  for (const r of doConcluir) {
+    if (r.fase === "intencao") continue;
+    const d = asRecord(r.detalhe);
+    const alvo = d.intencao_id;
+    // Qualquer resultado que não seja a prova pareada a uma intenção conhecida = pedido.
+    if (d.nao_enviado !== true || typeof alvo !== "string" || !ids.has(alvo)) return false;
+    provadas.add(alvo);
+  }
+  return provadas.size === ids.size;
 }
 export function ehRedundante(erro: string | null | undefined): boolean {
   return /redundante|REDUNDANT/i.test(erro ?? "");

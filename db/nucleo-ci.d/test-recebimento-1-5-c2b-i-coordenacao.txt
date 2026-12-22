@@ -1,0 +1,6 @@
+# Recebimento 1.5-C2b-i — coordenação da escrita (db/2026-12-21-recebimento-1-5-c2b-i-coordenacao.sql): época
+# (fencing) na reserva e no claim; ledger com CHECK de prova, guarda de INSERT, imutabilidade e TRUNCATE recusado;
+# intenção com prova quantitativa integral e conversão sob SHARE lock (2 sessões, 2 ordens); decisão do Concluir
+# (autorizado × não envio); encerramento manual só do dono; trégua por parâmetro canônico (2 sessões); premissa
+# fiscal (RCB18/NFE05); RLS do ledger por armazém; ACL por allowlist; PRE aborta legível.
+db/test-recebimento-1-5-c2b-i-coordenacao.sh 109 falsificar=57
