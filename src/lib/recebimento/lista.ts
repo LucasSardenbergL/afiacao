@@ -63,3 +63,21 @@ export function formatarDataEmissao(data: string | null): string {
   const m = data?.match(/^(\d{4})-(\d{2})-(\d{2})/);
   return m ? `${m[3]}/${m[2]}/${m[1]}` : '—';
 }
+
+/** Marca durável que a edge põe NO INÍCIO do motivo quando o Omie já mostrou a NF recebida (omie-nfe-recebimento). */
+const MARCA_RECEBIDA_VISTA = '[o Omie já mostrou esta NF recebida]';
+/**
+ * Prefixos RESERVADOS dos avisos de segurança da efetivação (Recebimento 1.5-C2b-i §6, P2.6): a família de
+ * retomada ("NÃO receba manualmente no Omie…"), a leitura regressiva, o encerramento pelo dono e a leitura do
+ * histórico que falhou. Cortar esses textos escondia a instrução que evita a 2ª entrada de estoque.
+ */
+const PREFIXOS_AVISO = [
+  'concluir_recebimento:', 'alterar_recebimento:', 'alterar_etapa:', 'leitura_regressiva:', 'retomada_encerrada:', 'ler_ledger:',
+] as const;
+
+/** O motivo (sem a marca de recebida vista) é um aviso de prefixo reservado? Então a tela o mostra INTEIRO. */
+export function motivoEhAvisoReservado(motivo: string | null | undefined): boolean {
+  if (!motivo) return false;
+  const t = motivo.startsWith(MARCA_RECEBIDA_VISTA) ? motivo.slice(MARCA_RECEBIDA_VISTA.length).trimStart() : motivo;
+  return PREFIXOS_AVISO.some((p) => t.startsWith(p));
+}

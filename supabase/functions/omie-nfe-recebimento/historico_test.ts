@@ -62,3 +62,9 @@ Deno.test("1.5-C1: linha fora do contrato → LANÇA (operação, fase, sucesso,
   lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: [linha(0, { sucesso: "t" })], total: 1 }), NFE), "sucesso fora do contrato");
   lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: [linha(0, { created_at: null })], total: 1 }), NFE), "sem created_at");
 });
+
+Deno.test("1.5-C2b-i: `retomada_encerrada` (saída manual do dono) é linha do contrato — a edge precisa vê-la para parar de escrever", () => {
+  const h = [linha(0, { operacao: "retomada_encerrada", detalhe: { justificativa: "conferido no Omie", por: "u" } }), linha(1)];
+  const r = validarEstado(resp({ nfe: nfe(), historico: h, total: 2 }), NFE);
+  igual(r.historico.map((x) => x.operacao), ["retomada_encerrada", "consulta_pendente"], "aceita e preserva a ordem");
+});

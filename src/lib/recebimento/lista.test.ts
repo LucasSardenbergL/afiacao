@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ordemPadrao, proximaAcao, idadeNaFila, filtroDeBusca, formatarDataEmissao, paginaSeguinte, TAMANHO_PAGINA } from './lista';
+import { ordemPadrao, proximaAcao, idadeNaFila, filtroDeBusca, formatarDataEmissao, motivoEhAvisoReservado, paginaSeguinte, TAMANHO_PAGINA } from './lista';
 import { STATUS_ABA_CONFERENCIA, STATUS_ABA_HISTORICO, STATUS_ABA_NFES } from './fila';
 
 /** Spec 2026-12-13, Fase 0 · PR 0.4 — lista escalável do recebimento. */
@@ -90,5 +90,23 @@ describe('paginaSeguinte — paginação por .range sem teto silencioso', () => 
     expect(paginaSeguinte(TAMANHO_PAGINA, 3)).toBe(3);
     expect(paginaSeguinte(TAMANHO_PAGINA - 1, 3)).toBeUndefined();
     expect(paginaSeguinte(0, 1)).toBeUndefined();
+  });
+});
+
+describe('motivoEhAvisoReservado (1.5-C2b-i P2.6)', () => {
+  it('prefixo reservado, com ou sem a marca de recebida vista → aviso inteiro', () => {
+    for (const m of [
+      'concluir_recebimento: NÃO receba manualmente no Omie — o app pediu a conclusão desta NF; use "Já recebida no Omie?" para confirmar',
+      'alterar_etapa: NÃO receba manualmente no Omie — o app está escrevendo esta NF; se parar, use Reprocessar',
+      '[o Omie já mostrou esta NF recebida] alterar_recebimento: NÃO receba manualmente no Omie',
+      'leitura_regressiva: o Omie já mostrou esta NF recebida antes e agora não mostra',
+      'retomada_encerrada: o app NÃO escreve mais nesta NF',
+      'ler_ledger: não consegui ler o histórico desta NF',
+    ]) expect(motivoEhAvisoReservado(m)).toBe(true);
+  });
+  it('controle: motivo comum, nulo, ou prefixo no MEIO do texto → corta como sempre', () => {
+    for (const m of [null, undefined, '', 'reconsulta: quantidade diverge', 'gate: status inválido', 'erro citando concluir_recebimento: no meio']) {
+      expect(motivoEhAvisoReservado(m)).toBe(false);
+    }
   });
 });

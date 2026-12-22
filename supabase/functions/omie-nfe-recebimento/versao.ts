@@ -36,6 +36,14 @@
 // (`incrementar_tentativa_efetivacao_nfe`, `+ 1` sobre a linha sob o lock — o GET da réplica podia regredir).
 // EXIGE a migration do C2a aplicada ANTES do deploy (sem ela toda execução recusa ao contar a tentativa).
 //
+// PR 1.5-C2b-i (v2.5): coordenação da escrita. Época (fencing) reservada com o lock e exigida em todo UPDATE,
+// no liberar e em toda RPC que escreve; intenção pela RPC nova (prova quantitativa, conversão sob SHARE lock,
+// status/motivo de retomada atômicos) devolvendo o `intencao_id`; Concluir com decisão privada
+// (`autorizar_envio_concluir_nfe` como último portão + portão síncrono final; não envio só pela RPC, antes da
+// autorização); retomada exclusiva desde a 1ª intenção (sem `aberta_no_omie` nem "receba no Omie");
+// retomada do Concluir sem SET; trégua no banco por (conta, método, parâmetro). EXIGE a migration do C2b-i
+// aplicada ANTES do deploy (sem ela a reserva do lock falha e nada é consultado nem enviado).
+//
 // ⚠️ O modo `{"diagnostico":true}` desta edge é read-only DE VERDADE (confirmado no código: só
 // lê `nfe_recebimentos` + `ConsultarRecebimento` e retorna) — mas ele não responde "qual bundle
 // está no ar", e custa 1 chamada ao Omie. A sonda responde isso sem tocar em nada.
@@ -47,7 +55,7 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 export const respostaSonda = criarRespostaSonda("omie-nfe-recebimento");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v2.4-gate-armazem-tentativa-primario";
+export const VERSAO = "v2.5-coordenacao-epoca-decisao-tregua";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
