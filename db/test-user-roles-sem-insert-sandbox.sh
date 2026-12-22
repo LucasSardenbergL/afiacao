@@ -34,7 +34,8 @@ MESTRE=00000000-0000-0000-0000-00000000000b
 NOVATO=00000000-0000-0000-0000-00000000000c
 
 PGOPTIONS="-c client_min_messages=warning" P -f "$REPO_ROOT/db/stubs-supabase.sql" >/dev/null
-# Forma da prod (psql-ro 2026-12-22): ACL por default privileges, RLS, policies, UNIQUE e o gatilho de profiles.
+# ACL, RLS, policies e UNIQUE como na prod (psql-ro 2026-12-22). O gatilho de profiles é reduzido: o da prod sai
+# cedo se o usuário já tem papel e também dispara em UPDATE; aqui só se usa usuário sem papel.
 P <<SQL
 CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS \$f\$ SELECT nullif(current_setting('test.uid', true), '')::uuid \$f\$;
 GRANT USAGE ON SCHEMA auth, public TO PUBLIC;
@@ -100,8 +101,8 @@ for p in "$P1" "$P2"; do
   eq "B5 $p não altera nem apaga" "$(tenta "$p" "UPDATE public.user_roles SET role='master'") $(tenta "$p" "DELETE FROM public.user_roles")" "42501 42501"
 done
 eq "B6 continua 1 master só" "$(masters)" "1"
-eq "B7 app: master concede papel pela RLS" "$(tenta authenticated "SET test.uid='$MESTRE'; INSERT INTO public.user_roles (user_id, role) VALUES ('$NOVATO', 'employee')")" "OK"
-eq "B8 app: cliente não se promove (RLS)" "$(tenta authenticated "SET test.uid='$ALVO'; $(promove)")" "42501"
+eq "B7 authenticated: master ainda concede papel pela RLS" "$(tenta authenticated "SET test.uid='$MESTRE'; INSERT INTO public.user_roles (user_id, role) VALUES ('$NOVATO', 'employee')")" "OK"
+eq "B8 authenticated: cliente não se promove (RLS)" "$(tenta authenticated "SET test.uid='$ALVO'; $(promove)")" "42501"
 novo; aplica "$MIG" >/dev/null
 eq "B9 cadastro: profile novo ainda ganha customer pelo gatilho" "$(tenta postgres "SET ROLE service_role; INSERT INTO public.profiles (user_id) VALUES ('$NOVATO')") $(P -c "SELECT role FROM public.user_roles WHERE user_id='$NOVATO'")" "OK customer"
 novo; aplica "$MIG" >/dev/null

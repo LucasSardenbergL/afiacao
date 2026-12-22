@@ -9,8 +9,10 @@
 --
 -- O que muda: SÓ o INSERT destes papéis nesta tabela. O SELECT deles fica; anon, authenticated (contidos pela
 -- RLS), service_role e claude_ro não mudam. Não muda o default ACL nem outras tabelas.
--- O que NÃO fecha: INSERT em `profiles` com is_employee=true ainda faz `auto_assign_user_role()` conceder
--- `employee` (nunca `master`); e as funções SECURITY DEFINER que esses papéis executam não foram auditadas aqui.
+-- O que NÃO fecha: para usuário ainda sem papel, INSERT em `profiles` com is_employee=true faz
+-- `auto_assign_user_role()` conceder `employee` (nunca `master`). Esta migration tira a escalada persistente
+-- por esta tabela; não contém o papel como um todo.
+-- Durabilidade: um GRANT posterior, de fora do repo, reabre. A PÓS só prova o instante do apply → re-medir.
 -- Reverter: GRANT INSERT ON public.user_roles TO <papel>;
 -- ============================================================
 SET LOCAL lock_timeout = '5s';
@@ -58,7 +60,7 @@ BEGIN
   END IF;
   IF has_table_privilege('service_role', 'public.user_roles', 'INSERT') IS NOT TRUE
      OR has_table_privilege('authenticated', 'public.user_roles', 'INSERT') IS NOT TRUE THEN
-    RAISE EXCEPTION 'POS FALHOU [app]: service_role ou authenticated perdeu o INSERT que o app usa';
+    RAISE EXCEPTION 'POS FALHOU [app]: service_role ou authenticated perdeu o INSERT, que esta migration não deve tocar';
   END IF;
   -- authenticated e anon têm INSERT no ACL: quem os contém é a RLS.
   IF (SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid = 'public.user_roles'::regclass) IS NOT TRUE THEN
