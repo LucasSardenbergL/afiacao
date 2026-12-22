@@ -1,0 +1,91 @@
+# Retrato de estoque fora do sync — e por que 4872/5076 não precisavam de escrita (2026-12-21)
+
+Fecha os 2 itens restantes do roadmap de Pedidos de compra (Sayerlack→Oben): o "retrato congelado" e a issue #4701.
+
+## O que se achava × o que era
+
+**Hipótese de 20/12:** o `ListarPosEstoque` do Omie "deixou de devolver" ~97 SKUs ativos OBEN. O retrato velho
+(`sku_estoque_atual.ultima_sincronizacao`) alargava a janela do `em_transito` do motor, e por isso os pedidos
+4872/5076, cancelados no portal, seguiam contando 4 un a caminho do SKU 8689731064 e suprimiam a compra.
+
+**Medido em 21/12 (psql-ro):**
+
+- As 116 linhas OBEN com retrato mais de 24 h atrás do último sync são **todas de SKU não habilitado** na reposição
+  automática. Os 381 habilitados e os 28 membros de grupo de equivalência estavam frescos.
+- A causa é o **desenho** do `omie-sync-estoque`: ele só renova `habilitado_reposicao_automatica` ∪ membro de grupo, e
+  o Omie não tem culpa. SKU desabilitado fica com a linha congelada.
+- O 8689731064 teve pedido automático diário até 24/10 20:28:40, o mesmo segundo do último retrato, e então foi
+  **desabilitado**. Os pedidos 4348, 4872 e 5076 são **imports do portal** (compra manual), não do motor.
+- O motor só avalia habilitado, então o trânsito fantasma de 4872/5076 **não muda nenhuma decisão hoje**. O único SKU
+  habilitado do 5076 (11896869440) tem retrato do dia, e o 5076 (09/12) já está fora da janela dele. Medido com o
+  predicado exato da CTE de prod: `conta_em_transito = f` para ele.
+
+## O buraco real e o conserto
+
+O retrato congelado é inofensivo só enquanto ninguém o lê. Há dois leitores que o leem:
+
+1. **Motor, na re-habilitação.** Se alguém re-habilita um SKU, o recálculo antes do próximo sync lê o número de
+   outubro como estoque confirmado, com a janela do trânsito aberta pelo retrato velho. O mesmo vale para um membro
+   que sumiu da listagem com linha antiga de outra origem: o insert-se-ausente da edge bate em conflito, a linha
+   envelhece e o físico velho entra no `GREATEST` do grupo.
+2. **Calendário (`calendario_antecipar_avaliacao`)**, que lê todo SKU ativo com fornecedor, habilitado ou não. Das 116
+   linhas congeladas, 92 entravam na base e 62 recebiam "listado" ou "cobre" calculado com o físico de outubro.
+
+**Regra única, "retrato fora do sync":** a linha cuja `ultima_sincronizacao` está mais de 24 h atrás do retrato mais
+novo da empresa (`max`, com `fonte_sync LIKE 'ListarPosEstoque%'`) é tratada como desconhecida (ausente ≠ zero).
+
+- **Motor** (`20261221190000`): suprime e loga, com os motivos `linha_retrato_fora_do_sync` e
+  `grupo_membro_retrato_fora_do_sync`. Membro inativo no Omie não vota, e a decisão WP `estimado` fica isenta. Ter
+  inventário não salva a linha, porque a linha isolada só lê o `sea`.
+- **Calendário** (`20261221190100`): a linha velha vira "sem linha" no `LEFT JOIN`, e o ramo que já existia responde
+  `sem_estoque`.
+- **Tela de pedidos:** o alerta de suprimidos conta também "com retrato antigo (fora do sync)" (`contarSuprimidosPorMotivo`).
+
+**Por que relativo e não absoluto:** se o sync inteiro parar, a referência envelhece junto e o gate não suprime tudo
+de uma vez. Quem avisa nesse caso é o selo de frescor e o Sentinela. A sabotagem `relogio-absoluto` da prova fica
+vermelha, o que confirma o comportamento.
+
+**Decisões conscientes (precisão > recall):**
+
+- Uma linha velha com estoque ALTO não dispara o gatilho `estoque <= PP`, então não chega ao gate nem ao log: o motor
+  não compra (lado seguro), mas a falta de compra não aparece em lugar nenhum. Na re-habilitação isso dura até o
+  próximo sync (≤ ~14 h).
+- Um grupo cujo membro fica para sempre fora da listagem fica suprimido para sempre, mas **visível** (motivo próprio),
+  em vez de inflar o estoque do grupo em silêncio como antes.
+
+## Issue #4701 — sem escrita em prod
+
+Não cancelei 4872/5076. O Codex já tinha rejeitado cancelar à mão (P1-7: há NFs efetivadas depois do retrato, então o
+físico real é desconhecido) e excluir "portal 6 + encerrado" do trânsito (P1-9). Com o diagnóstico acima, a escrita
+nem é necessária:
+
+- hoje o efeito é nulo, porque o SKU não está habilitado;
+- se ele for re-habilitado antes do sync, o gate novo suprime a linha;
+- depois do sync, o retrato fresco põe o corte da janela em `hoje − 7`, que já exclui 01/12 e 09/12.
+
+O trânsito fantasma morre sozinho no primeiro retrato fresco, sem tocar em pedido nenhum.
+
+## Provas (PG17, com falsificação)
+
+- `db/test-gate-estoque-nao-confirmado.sh`: R1–R6 (linha velha, 23 h, velha com inventário, grupo, membro inativo,
+  sync parado) e 6 sabotagens novas vermelhas. 46 asserts.
+- `db/test-calendario-operacao.sh`: bloco `ARETRATO*`. `--falsificar` deu 68/68 vermelhas, 6 delas `ret_*`. Passou em
+  `C` e em `pt_BR.UTF-8`.
+- `db/test-acaminho-relogio-unico.sh`: isola o gate num espelho com limiar de 10 anos, porque a prova espalha
+  retratos por dias de propósito. O espelho exige 3 trocas exatas, para não virar no-op calado.
+
+## Revisão
+
+Codex sem cota até 26/12 (o servidor recusou): seguiu o Caminho B, com provas falsificáveis, autodesafio e revisor
+independente. **REVISÃO INDEPENDENTE PENDENTE** (Codex retroativo quando a cota voltar).
+
+Revisor independente (subagente, sem a minha conclusão no briefing): **0 P1**. Rodou as 3 provas e conferiu a
+paridade e os md5. O que foi consertado no mesmo PR:
+
+- **P2.** Um grupo com membro que saiu do Omie fica suprimido para sempre, e a tela mandava "Sincronizar", que não
+  resolve: a edge não renova membro fora da listagem nem o inativa (`inativarNaoEncontrados` só olha habilitados).
+  Agora a tela orienta a desativar o membro em Reposição → Embalagem econômica.
+- **P3.** A POS-RF2 era cega a constraint ausente (`NULL LIKE`) e conferia 1 dos 2 motivos.
+- **P3.** A POS-RF1 não conferia o predicado de grupo.
+- **P3.** O ramo de data NULL não tinha dente. Agora há o caso R7 e a sabotagem `data-null-some`: sem o `COALESCE`,
+  o suprimido vira NULL e a linha nem compra nem loga.

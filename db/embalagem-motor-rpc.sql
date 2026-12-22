@@ -43,9 +43,20 @@ DECLARE
   -- db/test-tint-politica-wp-motor.sh).
   v_wp_ativo boolean := false;
   v_wp jsonb := '[]'::jsonb;
+  -- [RETRATO FORA DO SYNC] o retrato mais novo da empresa (o último run do omie-sync-estoque que gravou). Linha mais
+  -- de 24 h atrás dele NÃO entrou nos runs recentes (o sync só renova habilitado ∪ membro de grupo): SKU recém
+  -- re-habilitado antes do próximo sync, ou membro que sumiu da listagem com linha antiga de outra origem. Esse
+  -- número é de OUTRA época — desconhecido, não estoque confirmado (ausente ≠ zero). NULL = sem retrato = gate não
+  -- morde. RELATIVO de propósito: o sync inteiro parado move a referência junto e é o selo de frescor/Sentinela que
+  -- avisa — aqui ele suprimiria todas as compras de uma vez.
+  v_retrato_ref timestamptz;
 BEGIN
   -- [INTRADAY 1/4] serializa execuções concorrentes (cron 2/2h × botão "Recalcular" × retry).
   PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(p_empresa)));
+
+  SELECT max(ultima_sincronizacao) INTO v_retrato_ref
+    FROM public.sku_estoque_atual
+   WHERE empresa = p_empresa AND fonte_sync LIKE 'ListarPosEstoque%';
 
   IF (SELECT count(*) FILTER (WHERE tipo_produto IS NOT NULL) FROM public.omie_products WHERE account = lower(p_empresa)) = 0 THEN
     RAISE EXCEPTION 'tipo_produto_unhealthy: sinal de classificação ausente em omie_products(account=%) — recusando gerar compras p/ não tratar Produto Acabado como comprável', lower(p_empresa);
@@ -312,7 +323,12 @@ BEGIN
            -- NÃO vota — senão um galão descontinuado seed-only envenenaria o grupo ativo p/ sempre (Codex P1).
            bool_or(COALESCE(sea.fonte_sync, '') = 'cold_start_seed'
                    AND inv.sku IS NULL
-                   AND COALESCE(ssg.ativo_no_omie, true) = true)                                               AS grupo_nao_confirmado
+                   AND COALESCE(ssg.ativo_no_omie, true) = true)                                               AS grupo_nao_confirmado,
+           -- [RETRATO FORA DO SYNC] membro ATIVO com linha de outra época: o GREATEST acima somaria o físico velho ao
+           -- grupo. Sem linha de sea não vota (mesma razão do seed); inv presente NÃO salva (o sea velho ainda entra no
+           -- GREATEST e pode estar ACIMA do real). COALESCE(…, false): data NULL não vira NULL no bool_or.
+           bool_or(COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
+                   AND COALESCE(ssg.ativo_no_omie, true) = true)                                               AS grupo_retrato_fora_do_sync
     FROM equiv e
     LEFT JOIN sku_estoque_atual sea ON sea.empresa = p_empresa AND sea.sku_codigo_omie = e.sku
     LEFT JOIN inv_saldo inv        ON inv.sku = e.sku
@@ -392,6 +408,10 @@ BEGIN
            -- [POLÍTICA WP] §8.3: o gate de estoque não confirmado vale para o provisório (lê o físico do Omie); na
            -- estimativa o físico vem da contagem.
            CASE WHEN dw.estoque_fonte = 'estimado' THEN false ELSE ge.grupo_nao_confirmado END AS grupo_nao_confirmado,
+           -- [RETRATO FORA DO SYNC] a linha isolada só lê o sea (a inv não entra na conta da linha), então inv presente
+           -- não confirma o número velho. Nunca NULL: COALESCE(…, false) — sea ausente já é o gate de cima.
+           COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false) AS linha_retrato_fora_do_sync,
+           CASE WHEN dw.estoque_fonte = 'estimado' THEN false ELSE ge.grupo_retrato_fora_do_sync END AS grupo_retrato_fora_do_sync,
            sea.fonte_sync AS linha_fonte_sync,
            pf.fator AS fator_portal,  -- [EMBALAGEM PORTAL] NULL = sem de-para com fator ≠ 1 p/ este fornecedor
            -- [POLÍTICA WP] rastro (§8.6) e os preços-app de QT e GL (mesma fonte, §7.3). Tudo NULL fora da decisão WP.
@@ -506,9 +526,14 @@ BEGIN
            b.primeira_compra, b.horario_corte_pedido, b.valor_maximo_mensal, b.delta_max_perc,
            -- [GATE estoque-não-confirmado] espelha estoque_efetivo=COALESCE(grupo,linha): decisão pelo grupo usa a
            -- confirmação do grupo; pela linha, a da linha. Suprime quando a fonte é só seed (ausente≠zero, precisão>recall).
-           COALESCE(b.grupo_nao_confirmado, b.linha_nao_confirmada) AS suprimido,
+           -- [RETRATO FORA DO SYNC] mesmo caminho: no grupo (não-NULL) decide o grupo; sem grupo (NULL OR NULL = NULL)
+           -- cai na linha. O motivo segue a mesma ordem, então o suprimido sempre leva o motivo do caminho que decidiu.
+           COALESCE(b.grupo_nao_confirmado OR b.grupo_retrato_fora_do_sync,
+                    b.linha_nao_confirmada OR b.linha_retrato_fora_do_sync) AS suprimido,
            CASE WHEN b.grupo_nao_confirmado THEN 'grupo_membro_seed_only'
+                WHEN b.grupo_retrato_fora_do_sync THEN 'grupo_membro_retrato_fora_do_sync'
                 WHEN b.linha_nao_confirmada THEN 'linha_seed_only'
+                WHEN b.linha_retrato_fora_do_sync THEN 'linha_retrato_fora_do_sync'
                 ELSE NULL END AS motivo,
            b.linha_fonte_sync,
            b.fator_embalagem,
@@ -901,3 +926,36 @@ BEGIN
   RAISE NOTICE 'POLITICA-WP-MOTOR-OK';
 END
 $pos_wp$;
+
+-- ── [RETRATO FORA DO SYNC] (2026-12-21) o log do gate aceita os 2 motivos novos. Idempotente (DROP IF EXISTS + ADD).
+ALTER TABLE public.reposicao_estoque_nao_confirmado_log
+  DROP CONSTRAINT IF EXISTS reposicao_estoque_nao_confirmado_log_motivo_check;
+ALTER TABLE public.reposicao_estoque_nao_confirmado_log
+  ADD CONSTRAINT reposicao_estoque_nao_confirmado_log_motivo_check
+  CHECK (motivo = ANY (ARRAY['linha_seed_only', 'grupo_membro_seed_only',
+                             'linha_retrato_fora_do_sync', 'grupo_membro_retrato_fora_do_sync']));
+
+-- PÓS do retrato fora do sync, autocontida: a referência é lida do retrato e o gate chega ao suprimido, no CÓDIGO.
+DO $pos_rf$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF position($c$WHERE empresa = p_empresa AND fonte_sync LIKE 'ListarPosEstoque%'$c$ IN v_cod) = 0
+     OR position($c$COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false) AS linha_retrato_fora_do_sync$c$ IN v_cod) = 0
+     OR position('b.linha_nao_confirmada OR b.linha_retrato_fora_do_sync) AS suprimido' IN v_cod) = 0
+     OR position('COALESCE(b.grupo_nao_confirmado OR b.grupo_retrato_fora_do_sync,' IN v_cod) = 0
+     OR position($c$bool_or(COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)$c$ IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-RF1 FALHOU: o motor não suprime a linha com retrato fora do sync (número de outra época vira estoque confirmado)';
+  END IF;
+  -- COALESCE: constraint AUSENTE dá NULL no LIKE e o IF não dispararia (revisão independente, P3).
+  IF NOT COALESCE((SELECT pg_catalog.pg_get_constraintdef(c.oid) LIKE '%''linha_retrato_fora_do_sync''%'
+                          AND pg_catalog.pg_get_constraintdef(c.oid) LIKE '%''grupo_membro_retrato_fora_do_sync''%'
+                     FROM pg_catalog.pg_constraint c
+                    WHERE c.conname = 'reposicao_estoque_nao_confirmado_log_motivo_check'
+                      AND c.conrelid = 'public.reposicao_estoque_nao_confirmado_log'::regclass), false) THEN
+    RAISE EXCEPTION 'POS-RF2 FALHOU: o log do gate recusaria o motivo novo (o INSERT do motor abortaria o recálculo)';
+  END IF;
+  RAISE NOTICE 'RETRATO-FORA-DO-SYNC-MOTOR-OK';
+END
+$pos_rf$;
