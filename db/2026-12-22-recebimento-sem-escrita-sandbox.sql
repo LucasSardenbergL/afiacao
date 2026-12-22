@@ -49,6 +49,11 @@ DECLARE
   v_obj    text;
   v_papel  text;
 BEGIN
+  FOREACH v_papel IN ARRAY c_papeis LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_papel) THEN
+      RAISE EXCEPTION 'PRE FALHOU [papel]: % não existe — releia os papéis em produção', v_papel;
+    END IF;
+  END LOOP;
   FOREACH v_obj IN ARRAY c_tabelas LOOP
     IF to_regclass(v_obj) IS NULL THEN
       RAISE EXCEPTION 'PRE FALHOU [tabela]: % não existe', v_obj;
@@ -64,7 +69,6 @@ BEGIN
   EXECUTE c_acl INTO v_antes USING c_tabelas, c_funcoes, v_oids;
 
   FOREACH v_papel IN ARRAY c_papeis LOOP
-    CONTINUE WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_papel);
     FOREACH v_obj IN ARRAY c_tabelas LOOP
       EXECUTE format('REVOKE INSERT ON TABLE %s FROM %I', v_obj::regclass, v_papel);
     END LOOP;
@@ -102,8 +106,18 @@ BEGIN
         RAISE EXCEPTION 'POS FALHOU [leitura]: % perdeu a leitura de %', v_papel, v_obj;
       END IF;
     END LOOP;
-    -- Por DESCOBERTA, não pela lista: qualquer SECURITY DEFINER chamável cujo corpo grave nestas tabelas ou no
-    -- ledger (sobrecarga ou função nova que a lista não conhece). Trigger não é chamável. SQL dinâmico escapa daqui.
+    -- Já fechadas por outras entregas (ledger e decisão da efetivação): aqui só se confere que seguem fechadas.
+    FOREACH v_obj IN ARRAY ARRAY[
+      'public.nfe_efetivacao_tentativas', 'public.nfe_divergencia_aceita', 'public.nfe_concluir_decisao',
+      'public.nfe_confirmacao', 'public.nfe_confirmacao_job'] LOOP
+      IF has_any_column_privilege(v_papel, v_obj, 'INSERT') OR has_any_column_privilege(v_papel, v_obj, 'UPDATE')
+         OR has_table_privilege(v_papel, v_obj, 'DELETE') OR has_table_privilege(v_papel, v_obj, 'TRUNCATE') THEN
+        RAISE EXCEPTION 'POS FALHOU [decisao]: % escreve em %', v_papel, v_obj;
+      END IF;
+    END LOOP;
+    -- Por DESCOBERTA, não pela lista: qualquer SECURITY DEFINER chamável cujo corpo grave nestas tabelas (sobrecarga
+    -- ou função nova que a lista não conhece). Trigger não é chamável. Escapam daqui: SQL dinâmico, corpo BEGIN
+    -- ATOMIC e função que só CHAMA uma escritora (zero casos em prod em 2026-12-22, pelo grafo de chamadas).
     SELECT string_agg(p.oid::regprocedure::text, ', ') INTO v_obj
       FROM pg_catalog.pg_proc p
      WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef AND p.prokind IN ('f', 'p')
@@ -113,16 +127,13 @@ BEGIN
                           'claim_nfe_efetivacao_lock', 'registrar_intencao_efetivacao_nfe')
             OR p.prosrc ~* ('(insert\s+into|update|delete\s+from|merge\s+into)\s+(only\s+)?("?public"?\.)?"?'
                          || '(nfe_recebimentos|nfe_recebimento_itens|nfe_lotes_escaneados|nfe_conferencia_eventos'
-                         || '|nfe_conferencia_eventos_anulados|nfe_efetivacao_tentativas|produto_conversao_fornecedor'
+                         || '|nfe_conferencia_eventos_anulados|nfe_efetivacao_tentativas|nfe_divergencia_aceita|nfe_concluir_decisao'
+                         || '|nfe_confirmacao|nfe_confirmacao_job|produto_conversao_fornecedor'
                          || '|recebimento_staff_armazens)\M'));
     IF v_obj IS NOT NULL THEN
       RAISE EXCEPTION 'POS FALHOU [executa]: % ainda executa %', v_papel, v_obj;
     END IF;
   END LOOP;
-  -- Laço vazio não é aprovação: sem papel nenhum, nada foi verificado.
-  IF v_vistos = 0 THEN
-    RAISE EXCEPTION 'POS FALHOU [vazio]: nenhum papel sandbox_exec* encontrado — nada foi verificado';
-  END IF;
   RAISE NOTICE 'recebimento: % papel(is) sandbox_exec* só leem; app preservado', v_vistos;
 END
 $pos$;

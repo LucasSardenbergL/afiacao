@@ -38,12 +38,18 @@ P -q -c "GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA public TO $P1, $P2" -c "GR
      -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO $P2"
 aplica_pre() { PGOPTIONS="-c client_min_messages=warning" P -q -1 -f "$1" > "$WORK/pre.log" 2>&1 || { echo "INFRA: $1 não aplicou: $(head -c 300 "$WORK/pre.log")"; exit 3; }; }
 aplica_pre "$SQL_REAL"
+# shellcheck disable=SC2016  # $function$ é o delimitador do SQL, não variável
 { sed -n '/^CREATE TABLE IF NOT EXISTS public.produto_conversao_fornecedor (/,/^);/p' "$CONV"
   echo "ALTER TABLE public.nfe_recebimentos ADD COLUMN efetivacao_epoca bigint NOT NULL DEFAULT 0;"
   sed -n '/^CREATE OR REPLACE FUNCTION public.claim_nfe_efetivacao_lock/,/^\$function\$;/p' "$C2BI"
   sed -n '/^CREATE OR REPLACE FUNCTION public.registrar_intencao_efetivacao_nfe/,/^\$function\$;/p' "$C2BI"
   echo "REVOKE EXECUTE ON FUNCTION public.claim_nfe_efetivacao_lock(uuid,timestamptz,timestamptz) FROM PUBLIC, anon, authenticated;"
   echo "REVOKE EXECUTE ON FUNCTION public.registrar_intencao_efetivacao_nfe(uuid,timestamptz,integer,text,jsonb,uuid,uuid,text) FROM PUBLIC, anon, authenticated;"
+  # Tabelas de decisão: só a ACL importa aqui, e na prod os dois papéis não têm nada nelas (no ledger, só leitura).
+  for t in nfe_divergencia_aceita nfe_concluir_decisao nfe_confirmacao nfe_confirmacao_job; do
+    echo "CREATE TABLE public.$t (id uuid); REVOKE ALL ON public.$t FROM $P1, $P2;"
+  done
+  echo "REVOKE INSERT ON public.nfe_efetivacao_tentativas FROM $P1, $P2;"
 } > "$WORK/recorte.sql"
 aplica_pre "$WORK/recorte.sql"
 P -q -c "REVOKE EXECUTE ON FUNCTION public.has_role(uuid, app_role) FROM $P1" >/dev/null
@@ -80,23 +86,23 @@ antes() { # linha de base: a forja passa e tem efeito
   echo "═══ ANTES da migration (mensagens em $LC_ALL) ═══"
   for p in $P1 $P2; do
     novo
-    eq "A1 $p cria NF ja conferida" "$(tenta $p "$F_NF") $(st "$NX")" "GRAVOU conferido"
-    eq "A2 $p cria item em NF alheia" "$(tenta $p "$F_IT")" "GRAVOU"
-    eq "A3 $p forja contagem e ela materializa" "$(tenta $p "$F_EV") $(qc "$I1")" "GRAVOU 2|conferido"
-    eq "A4 $p forja anulacao" "$(tenta $p "$F_AN")" "GRAVOU"
+    eq "A1 $p cria NF ja conferida" "$(tenta "$p" "$F_NF") $(st "$NX")" "GRAVOU conferido"
+    eq "A2 $p cria item em NF alheia" "$(tenta "$p" "$F_IT")" "GRAVOU"
+    eq "A3 $p forja contagem e ela materializa" "$(tenta "$p" "$F_EV") $(qc "$I1")" "GRAVOU 2|conferido"
+    eq "A4 $p forja anulacao" "$(tenta "$p" "$F_AN")" "GRAVOU"
     # O gatilho do 1.2 só recusa lote direto do app: para estes papéis a permissão é a única barreira.
-    eq "A5 $p forja lote" "$(tenta $p "$F_LO")" "GRAVOU"
-    eq "A6 $p publica regra de conversao" "$(tenta $p "$F_CO")" "GRAVOU"
-    eq "A7 $p da vinculo de armazem" "$(tenta $p "$F_VI")" "GRAVOU"
+    eq "A5 $p forja lote" "$(tenta "$p" "$F_LO")" "GRAVOU"
+    eq "A6 $p publica regra de conversao" "$(tenta "$p" "$F_CO")" "GRAVOU"
+    eq "A7 $p da vinculo de armazem" "$(tenta "$p" "$F_VI")" "GRAVOU"
   done
   novo
-  eq "A8 $P2 conta e finaliza NF real como o master" "$(tenta $P2 "$X_CO") $(tenta $P2 "$X_FI") $(st "$N2")" "GRAVOU GRAVOU conferido"
-  eq "A9 $P2 toma o lock da efetivacao" "$(tenta $P2 "$X_CL") $(Pq -c "SELECT efetivacao_epoca FROM nfe_recebimentos WHERE id='$N2'")" "GRAVOU 1"
+  eq "A8 $P2 conta e finaliza NF real como o master" "$(tenta "$P2" "$X_CO") $(tenta "$P2" "$X_FI") $(st "$N2")" "GRAVOU GRAVOU conferido"
+  eq "A9 $P2 toma o lock da efetivacao" "$(tenta "$P2" "$X_CL") $(Pq -c "SELECT efetivacao_epoca FROM nfe_recebimentos WHERE id='$N2'")" "GRAVOU 1"
   novo
-  eq "A10 $P2 anula pela RPC" "$(tenta $P2 "$X_AN")" "GRAVOU"
-  eq "A11 $P2 chega ao corpo do stub de intencao" "$(tenta $P2 "$X_IN")" "RCB24"
-  eq "A12 $P1 ja nao executa a finalizacao" "$(tenta $P1 "$X_FI")" "42501"
-  eq "A13 guarda de trigger nao e chamavel" "$(tenta $P2 "SELECT nfe_conferencia_guarda_evento()")" "0A000"
+  eq "A10 $P2 anula pela RPC" "$(tenta "$P2" "$X_AN")" "GRAVOU"
+  eq "A11 $P2 chega ao corpo do stub de intencao" "$(tenta "$P2" "$X_IN")" "RCB24"
+  eq "A12 $P1 ja nao executa a finalizacao" "$(tenta "$P1" "$X_FI")" "42501"
+  eq "A13 guarda de trigger nao e chamavel" "$(tenta "$P2" "SELECT nfe_conferencia_guarda_evento()")" "0A000"
 }
 aplica() { # <arquivo> → OK | a marca [x] | ERRO
   if PGOPTIONS="-c client_min_messages=warning" P -q -1 -f "$1" > "$WORK/mig.log" 2>&1; then echo OK
@@ -109,19 +115,19 @@ depois() { # <migration> <rótulo>
   eq "B0 aplica" "$(aplica "$1")" "OK"
   eq "B1 reaplica (idempotente)" "$(aplica "$1")" "OK"
   for p in $P1 $P2; do
-    eq "C1 $p NF" "$(tenta $p "$F_NF")" 42501
-    eq "C2 $p item" "$(tenta $p "$F_IT")" 42501
-    eq "C3 $p evento" "$(tenta $p "$F_EV") $(qc "$I1")" "42501 0|pendente"
-    eq "C4 $p anulacao" "$(tenta $p "$F_AN")" 42501
-    eq "C5 $p lote" "$(tenta $p "$F_LO")" 42501
-    eq "C6 $p conversao" "$(tenta $p "$F_CO")" 42501
-    eq "C7 $p vinculo" "$(tenta $p "$F_VI")" 42501
-    eq "E1 $p registrar_contagem" "$(tenta $p "$X_CO")" 42501
-    eq "E2 $p finalizar_conferencia" "$(tenta $p "$X_FI")" 42501
-    eq "E3 $p anular_evento_pendente" "$(tenta $p "$X_AN")" 42501
-    eq "E4 $p claim do lock" "$(tenta $p "$X_CL")" 42501
-    eq "E5 $p stub de intencao" "$(tenta $p "$X_IN")" 42501
-    t="$(login $p "SELECT (SELECT count(*) FROM nfe_recebimentos) || ':' || (SELECT count(*) FROM nfe_recebimento_itens) || ':' || (SELECT count(*) FROM recebimento_staff_armazens) || ':' || (SELECT count(*) FROM nfe_lotes_escaneados) + (SELECT count(*) FROM nfe_conferencia_eventos) + (SELECT count(*) FROM nfe_conferencia_eventos_anulados) + (SELECT count(*) FROM produto_conversao_fornecedor)")"
+    eq "C1 $p NF" "$(tenta "$p" "$F_NF")" 42501
+    eq "C2 $p item" "$(tenta "$p" "$F_IT")" 42501
+    eq "C3 $p evento" "$(tenta "$p" "$F_EV") $(qc "$I1")" "42501 0|pendente"
+    eq "C4 $p anulacao" "$(tenta "$p" "$F_AN")" 42501
+    eq "C5 $p lote" "$(tenta "$p" "$F_LO")" 42501
+    eq "C6 $p conversao" "$(tenta "$p" "$F_CO")" 42501
+    eq "C7 $p vinculo" "$(tenta "$p" "$F_VI")" 42501
+    eq "E1 $p registrar_contagem" "$(tenta "$p" "$X_CO")" 42501
+    eq "E2 $p finalizar_conferencia" "$(tenta "$p" "$X_FI")" 42501
+    eq "E3 $p anular_evento_pendente" "$(tenta "$p" "$X_AN")" 42501
+    eq "E4 $p claim do lock" "$(tenta "$p" "$X_CL")" 42501
+    eq "E5 $p stub de intencao" "$(tenta "$p" "$X_IN")" 42501
+    t="$(login "$p" "SELECT (SELECT count(*) FROM nfe_recebimentos) || ':' || (SELECT count(*) FROM nfe_recebimento_itens) || ':' || (SELECT count(*) FROM recebimento_staff_armazens) || ':' || (SELECT count(*) FROM nfe_lotes_escaneados) + (SELECT count(*) FROM nfe_conferencia_eventos) + (SELECT count(*) FROM nfe_conferencia_eventos_anulados) + (SELECT count(*) FROM produto_conversao_fornecedor)")"
     eq "L1 $p ainda le as 7 tabelas" "$t" "2:2:2:0"
   done
   # O app: o staff conta e finaliza; a edge toma o lock e importa. (42501 nas RPCs seria também o gate de staff:
@@ -145,10 +151,15 @@ recusas() {
   recusa "R5 sem a tabela" "PRE FALHOU [tabela]" "DROP TABLE produto_conversao_fornecedor"
   recusa "R6 sem a funcao" "PRE FALHOU [funcao]" "DROP FUNCTION claim_nfe_efetivacao_lock(uuid,timestamptz,timestamptz)"
   recusa "R7 papel ja sem leitura" "POS FALHOU [leitura]" "REVOKE SELECT ON nfe_lotes_escaneados FROM $P1"
-  # Sem papel nenhum: renomeia os dois (o papel é do cluster) e desfaz.
-  novo; P -q -c "ALTER ROLE $P1 RENAME TO x1" -c "ALTER ROLE $P2 RENAME TO x2"
-  eq "R8 nenhum papel" "$(aplica "$MIG")" "POS FALHOU [vazio]"
-  P -q -c "ALTER ROLE x1 RENAME TO $P1" -c "ALTER ROLE x2 RENAME TO $P2"
+  recusa "R8 ledger reaberto" "POS FALHOU [decisao]" "GRANT INSERT ON nfe_efetivacao_tentativas TO $P1"
+  recusa "R9 decisao do aceite reaberta" "POS FALHOU [decisao]" "GRANT INSERT ON nfe_divergencia_aceita TO $P2"
+  # Papel ausente: renomeia um (o papel é do cluster) e desfaz.
+  novo; P -q -c "ALTER ROLE $P2 RENAME TO x2"
+  eq "R10 falta um dos papeis" "$(aplica "$MIG")" "PRE FALHOU [papel]"
+  P -q -c "ALTER ROLE x2 RENAME TO $P2"
+  # Como o executor real (aplicar_sql): o arquivo inteiro num EXECUTE, com o search_path dele.
+  novo; P -q -c "SET search_path = pg_catalog, public, pg_temp" -c "DO \$x\$ BEGIN EXECUTE pg_read_file('$MIG'); END \$x\$" >/dev/null 2>&1 || true
+  eq "R11 aplica dentro de um EXECUTE" "$(tenta "$P1" "$F_NF") $(tenta "$P2" "$X_FI") $(tenta "$P2" "SELECT count(*) FROM nfe_recebimentos")" "42501 42501 GRAVOU"
 }
 
 if [ "$FALSIFICAR" = 0 ]; then
@@ -164,6 +175,9 @@ sabota() { # <nome> <asserts que TÊM de cair> <script perl -0>
   perl -0pe "$3" "$MIG" > "$arq"
   cmp -s "$arq" "$MIG" && { echo "SABOTAGEM $1 não mudou o arquivo"; F=$((F+1)); return 0; }
   depois "$arq" "SABOTAGEM $1" > "$WORK/sab-$1.log"
+  # Sem a PÓS o arquivo tem de APLICAR: senão o vermelho viria de um SQL quebrado, e não da camada sabotada.
+  # shellcheck disable=SC2016  # $pos$ é o delimitador do SQL, não variável
+  case "$3" in *'DO \$pos'*) grep -q '^  ok   B0 ' "$WORK/sab-$1.log" || { echo "SABOTAGEM $1 não aplicou"; F=$((F+1)); return 0; };; esac
   for a in $2; do grep -q "^  FAIL $a " "$WORK/sab-$1.log" || { echo "SEM DENTE $1: $a ficou verde"; F=$((F+1)); return 0; }; done
   V=$((V+1)); echo "  VERMELHA $1 — caíram:$(grep -oE '^  FAIL [A-Z][0-9]+' "$WORK/sab-$1.log" | sort -u | awk '{printf " "$2}')"
 }
