@@ -231,6 +231,18 @@ describe('avaliarComprarMais — número inválido (NaN/Infinity) vira falta_dad
     expect(r.confianca.motivos.join(' ')).toMatch(/demanda diária.*frete %/);
   });
 
+  // Número finito, mas absurdo, estoura a conta: a saída também não pode carregar NaN/Infinity.
+  it.each([
+    ['preço', { preco_unit: 1e308 }],
+    ['quantidade base', { qtde_base: 1e308 }],
+    ['desconto', { curva_desconto: [{ volume_minimo: 300, desconto_promo_perc: 1e308 }] }],
+  ] as Array<[string, Partial<InsumoSku>]>)('conta que estoura (%s = 1e308) → falta_dado', (_, troca) => {
+    const r = avaliarComprarMais({ ...base, ...troca });
+    expect(r.recomendacao).toBe('falta_dado');
+    expect(r.beneficio_liquido_rs).toBe(0);
+    expect(r.confianca.motivos.join(' ')).toMatch(/fora de faixa/i);
+  });
+
   it('null continua sendo ausência legítima: sem prazo, frete, lote nem aumento ainda decide', () => {
     const r = avaliarComprarMais({ ...base, lote_minimo_fornecedor: null, prazo_padrao_perc: null, frete_perc_valor: null });
     expect(r.recomendacao).toBe('comprar_mais');

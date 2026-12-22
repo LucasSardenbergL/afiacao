@@ -214,20 +214,17 @@ export function avaliarComprarMais(ins: InsumoSku): DecisaoCompra {
   // Mesmo raciocínio p/ o preço: a borda faz `Number(preco_item_eoq ?? 0)`, e com preço 0 todo o
   // net-R$ zera e a linha saía "manter_base" — veredito fabricado sobre preço desconhecido.
   const semPreco = !Number.isFinite(ins.preco_unit) || ins.preco_unit <= 0;
-  if ((ins.demanda_diaria ?? 0) <= 0 || (ins.qtde_base ?? 0) <= 0 || semCapital || semPreco || invalidos.length > 0) {
-    return {
-      empresa: ins.empresa, sku: ins.sku, fornecedor: ins.fornecedor, q_base, q_candidata: q_base, q_extra: 0,
-      dias_cobertura_extra: 0, desconto_rs: 0, aumento_evitado_rs: 0, ruptura_evitada_rs: 0, capital_extra_rs: 0,
-      impacto_prazo_rs: 0, frete_incremental_rs: 0, beneficio_liquido_rs: 0, recomendacao: 'falta_dado',
-      escopo: ins.escopo, eoq_recalculo_ignorado: true,
-      flags: [...flags, semCapital ? 'Custo de capital ausente/≤0 — sem custo de carregamento não dá pra netar.'
-        : semPreco ? 'Preço unitário ausente/≤0 — sem preço não dá pra netar.'
-        : invalidos.length > 0 ? `Número inválido em: ${invalidos.join(', ')} — não dá pra decidir.`
-        : 'Sem demanda/qtde de ciclo — não dá pra dimensionar.'],
-      confianca: { nivel: 'baixa', motivos: [semCapital ? 'Custo de capital não configurado.' : semPreco ? 'Preço unitário ausente.'
-        : invalidos.length > 0 ? `Número inválido em: ${invalidos.join(', ')}.` : 'Faltam demanda/qtde base.'] },
-    };
-  }
+  const faltaDado = (flag: string, motivo: string): DecisaoCompra => ({
+    empresa: ins.empresa, sku: ins.sku, fornecedor: ins.fornecedor, q_base, q_candidata: q_base, q_extra: 0,
+    dias_cobertura_extra: 0, desconto_rs: 0, aumento_evitado_rs: 0, ruptura_evitada_rs: 0, capital_extra_rs: 0,
+    impacto_prazo_rs: 0, frete_incremental_rs: 0, beneficio_liquido_rs: 0, recomendacao: 'falta_dado',
+    escopo: ins.escopo, eoq_recalculo_ignorado: true, flags: [...flags, flag],
+    confianca: { nivel: 'baixa', motivos: [motivo] },
+  });
+  if (semCapital) return faltaDado('Custo de capital ausente/≤0 — sem custo de carregamento não dá pra netar.', 'Custo de capital não configurado.');
+  if (semPreco) return faltaDado('Preço unitário ausente/≤0 — sem preço não dá pra netar.', 'Preço unitário ausente.');
+  if (invalidos.length > 0) return faltaDado(`Número inválido em: ${invalidos.join(', ')} — não dá pra decidir.`, `Número inválido em: ${invalidos.join(', ')}.`);
+  if ((ins.demanda_diaria ?? 0) <= 0 || (ins.qtde_base ?? 0) <= 0) return faltaDado('Sem demanda/qtde de ciclo — não dá pra dimensionar.', 'Faltam demanda/qtde base.');
 
   if (ins.ruptura_valor_estimado != null) motivos.push('Benefício de ruptura não estimado (conservador = 0).');
   flags.push('Benefício de ruptura não estimado (conservador, fase 1).');
@@ -252,6 +249,8 @@ export function avaliarComprarMais(ins: InsumoSku): DecisaoCompra {
     const impacto_prazo_rs = impactoPrazoRs({ prazo_cand_perc, prazo_padrao_perc: ins.prazo_padrao_perc, valor_candidato });
     const frete_incremental_rs = freteIncrementalRs({ valor_extra, frete_perc_valor: ins.frete_perc_valor });
     const beneficio_liquido_rs = desconto_rs + aumento_evitado_rs + ruptura_evitada_rs - capital_extra_rs - impacto_prazo_rs - frete_incremental_rs;
+    // Entrada finita mas absurda estoura a conta: NaN perde toda comparação e deixaria a base "vencer".
+    if (!Number.isFinite(beneficio_liquido_rs)) return faltaDado('Conta fora de faixa (número absurdo na entrada) — não dá pra decidir.', 'Resultado fora de faixa.');
     const cand: DecisaoCompra = {
       empresa: ins.empresa, sku: ins.sku, fornecedor: ins.fornecedor, q_base, q_candidata: q_cand, q_extra,
       dias_cobertura_extra, desconto_rs, aumento_evitado_rs, ruptura_evitada_rs, capital_extra_rs, impacto_prazo_rs,

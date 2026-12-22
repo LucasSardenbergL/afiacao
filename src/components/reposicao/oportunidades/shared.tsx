@@ -12,8 +12,18 @@ export const CENARIOS: Array<{ value: Cenario; label: string }> = [
   { value: "aumento_apenas", label: "Aumento apenas" },
 ];
 
+/** Chegou um valor, mas não é número (o PostgREST manda numeric NaN como a string "NaN"). `null` é ausência, não invalidez. */
+export function numeroInvalido(v: number | null | undefined): boolean {
+  return v != null && !Number.isFinite(Number(v));
+}
+
+/** Chave de ordenação: ausente ou inválido vale 0 — NaN no comparador embaralha a lista inteira. */
+export function numeroParaOrdenar(v: number | null | undefined): number {
+  return v == null || numeroInvalido(v) ? 0 : Number(v);
+}
+
 export function formatBRL(v: number | null | undefined): string {
-  if (v === null || v === undefined) return "—";
+  if (v === null || v === undefined || numeroInvalido(v)) return "—";
   return new Intl.NumberFormat("pt-BR", {
     style: "currency",
     currency: "BRL",
@@ -21,7 +31,7 @@ export function formatBRL(v: number | null | undefined): string {
 }
 
 export function formatNumber(v: number | null | undefined, digits = 2): string {
-  if (v === null || v === undefined) return "—";
+  if (v === null || v === undefined || numeroInvalido(v)) return "—";
   return Number(v).toLocaleString("pt-BR", {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,

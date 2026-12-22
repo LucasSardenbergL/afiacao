@@ -220,32 +220,37 @@ export function DrawerConteudo({
                 {RECOMENDACAO_LABEL[d.recomendacao]}
               </Badge>
               <span className="tabular-nums font-medium">
-                {formatNumber(d.q_base, 0)} → {formatNumber(d.q_candidata, 0)}
+                {d.recomendacao === "falta_dado"
+                  ? "—"
+                  : `${formatNumber(d.q_base, 0)} → ${formatNumber(d.q_candidata, 0)}`}
               </span>
             </div>
 
-            <div className="space-y-1.5 border-t pt-3">
-              <LinhaRs label="+ Desconto" value={d.desconto_rs} />
-              <LinhaRs label="+ Aumento evitado" value={d.aumento_evitado_rs} />
-              <LinhaRs label="+ Ruptura evitada" value={d.ruptura_evitada_rs} />
-              <LinhaRs label="− Capital extra" value={-d.capital_extra_rs} />
-              <LinhaRs label="− Prazo" value={-d.impacto_prazo_rs} />
-              <LinhaRs label="− Frete" value={-d.frete_incremental_rs} />
-              <div className="flex justify-between border-t pt-2 mt-1">
-                <span className="font-semibold">Net R$</span>
-                <span
-                  className={`tabular-nums font-bold ${
-                    d.beneficio_liquido_rs > 0
-                      ? "text-status-success"
-                      : d.beneficio_liquido_rs < 0
-                        ? "text-status-error"
-                        : "text-muted-foreground"
-                  }`}
-                >
-                  {formatBRL(d.beneficio_liquido_rs)}
-                </span>
+            {/* Sem decisão não há parcelas: seis "R$ 0,00" pareciam uma conta feita. */}
+            {d.recomendacao !== "falta_dado" && (
+              <div className="space-y-1.5 border-t pt-3">
+                <LinhaRs label="+ Desconto" value={d.desconto_rs} />
+                <LinhaRs label="+ Aumento evitado" value={d.aumento_evitado_rs} />
+                <LinhaRs label="+ Ruptura evitada" value={d.ruptura_evitada_rs} />
+                <LinhaRs label="− Capital extra" value={-d.capital_extra_rs} />
+                <LinhaRs label="− Prazo" value={-d.impacto_prazo_rs} />
+                <LinhaRs label="− Frete" value={-d.frete_incremental_rs} />
+                <div className="flex justify-between border-t pt-2 mt-1">
+                  <span className="font-semibold">Net R$</span>
+                  <span
+                    className={`tabular-nums font-bold ${
+                      d.beneficio_liquido_rs > 0
+                        ? "text-status-success"
+                        : d.beneficio_liquido_rs < 0
+                          ? "text-status-error"
+                          : "text-muted-foreground"
+                    }`}
+                  >
+                    {formatBRL(d.beneficio_liquido_rs)}
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
 
             {d.flags.length > 0 && (
               <ul className="border-t pt-3 space-y-1 text-xs text-muted-foreground list-disc pl-4">

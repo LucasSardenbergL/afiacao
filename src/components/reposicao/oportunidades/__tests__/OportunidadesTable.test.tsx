@@ -6,6 +6,8 @@ vi.mock("../components", async (orig) => ({
   ...(await orig<typeof import("../components")>()),
   EstadoVazio: () => <div data-testid="estado-vazio-stub" />,
 }));
+import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { DrawerConteudo } from "../components";
 import { OportunidadesTable } from "../OportunidadesTable";
 import type { OportunidadeComDecisao } from "../types";
 import type { useNavigate } from "react-router-dom";
@@ -85,6 +87,38 @@ describe("OportunidadesTable", () => {
     const chevronBtn = screen.getAllByRole("button")[0];
     fireEvent.click(chevronBtn);
     expect(onOpenDrawer).toHaveBeenCalledWith(op);
+  });
+
+  it("falta_dado → quantidade e ganho líquido saem '—', não '0 → 0' nem R$ 0,00", () => {
+    const tabela = (decisao: Partial<OportunidadeComDecisao["decisao"]>) => (
+      <OportunidadesTable semLeitura={null} isLoading={false} totalCount={1} navigate={navigate} onOpenDrawer={noop} onIgnorar={noop}
+        rows={[{ ...op, decisao: { ...op.decisao, ...decisao } }]} />
+    );
+    const controle = renderTab(tabela({}));
+    expect(controle.container.textContent).toContain("10 → 30");
+    expect(controle.container.textContent).toMatch(/R\$\s0,00/);
+    controle.unmount();
+
+    const { container } = renderTab(tabela({ recomendacao: "falta_dado", q_base: 0, q_candidata: 0 }));
+    expect(container.textContent).toContain("Falta dado");
+    expect(container.textContent).not.toContain("0 → 0");
+    expect(container.textContent).not.toMatch(/R\$\s0,00/);
+  });
+
+  it("detalhe em falta_dado → sem parcelas zeradas; o motivo aparece", () => {
+    const painel = (decisao: Partial<OportunidadeComDecisao["decisao"]>) => (
+      <Sheet open><SheetContent><DrawerConteudo navigate={navigate} o={{ ...op, decisao: { ...op.decisao, ...decisao } }} /></SheetContent></Sheet>
+    );
+    const controle = renderTab(painel({}));
+    expect(screen.getByText("Net R$")).toBeTruthy();
+    expect(screen.getByText("10 → 30")).toBeTruthy();
+    controle.unmount();
+
+    renderTab(painel({ recomendacao: "falta_dado", q_base: 0, q_candidata: 0, flags: ["Número inválido em: frete %"] }));
+    expect(screen.getByText("Falta dado")).toBeTruthy();
+    expect(screen.getByText("Número inválido em: frete %")).toBeTruthy();
+    expect(screen.queryByText("Net R$")).toBeNull();
+    expect(screen.queryByText("0 → 0")).toBeNull();
   });
 
   it("vazio POR FILTRO oferece 'Limpar filtros'", () => {

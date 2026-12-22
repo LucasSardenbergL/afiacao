@@ -123,19 +123,39 @@ describe('AdminReposicaoOportunidades — falha da lista não vira "economia R$ 
 
   // O PostgREST devolve numeric NaN como a STRING "NaN". A borda descartava a curva (NaN > 0 é falso) e a
   // linha saía "Manter base", como se não houvesse promoção.
-  it('desconto promocional inválido → "Falta dado", nunca "Manter base"', async () => {
-    const valida = { ...LINHA, custo_capital_efetivo_perc: 12 };
-    porTabela = { v_otimizador_compras_insumos: { data: [valida], error: null, count: 1 } };
-    const controle = renderPagina();
-    expect(await screen.findByText('Comprar mais')).toBeTruthy();
-    controle.unmount();
+  const VALIDA = { ...LINHA, custo_capital_efetivo_perc: 12 };
+  const comLinha = (troca: Record<string, unknown>) => {
+    porTabela = { v_otimizador_compras_insumos: { data: [{ ...VALIDA, ...troca }], error: null, count: 1 } };
+    return renderPagina();
+  };
 
-    porTabela = {
-      v_otimizador_compras_insumos: { data: [{ ...valida, desconto_promo_perc: 'NaN' }], error: null, count: 1 },
-    };
-    renderPagina();
+  it('CONTROLE: a mesma linha com números válidos → "Comprar mais"', async () => {
+    comLinha({});
+    expect(await screen.findByText('Comprar mais')).toBeTruthy();
+  });
+
+  it.each([
+    ['NaN', { desconto_promo_perc: 'NaN' }],
+    ['-Infinity', { desconto_promo_perc: '-Infinity' }],
+    ['NaN sem quantidade da oportunidade', { desconto_promo_perc: 'NaN', qtde_oportunidade: null }],
+  ])('desconto promocional inválido (%s) → "Falta dado", nunca "Manter base"', async (_, troca) => {
+    comLinha(troca);
     expect(await screen.findByText('Falta dado')).toBeTruthy();
     expect(screen.queryByText('Manter base')).toBeNull();
+  });
+
+  // Como a view entrega de fato: o desconto inválido contamina a economia. O filtro padrão ("apenas com
+  // economia > 0") escondia a linha, e o aviso nunca chegava ao comprador.
+  it('economia inválida não esconde a linha no filtro padrão, nem imprime NaN', async () => {
+    const { container } = comLinha({ desconto_promo_perc: 'NaN', desconto_total_perc: 'NaN', economia_bruta_estimada: 'NaN' });
+    expect(await screen.findByText('Falta dado')).toBeTruthy();
+    expect(screen.getByText('Verniz Premium')).toBeTruthy();
+    expect(container.textContent).not.toContain('NaN');
+  });
+
+  it('economia zero ou ausente segue fora do filtro padrão', async () => {
+    comLinha({ economia_bruta_estimada: 0 });
+    expect(await screen.findByTestId('vazio-por-filtro')).toBeTruthy();
   });
 
   it('Limpar filtros desfaz o "Ignorar hoje": com o único SKU ignorado, a linha volta', async () => {
