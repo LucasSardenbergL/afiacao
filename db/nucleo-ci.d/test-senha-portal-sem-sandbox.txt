@@ -1,0 +1,3 @@
+# Autorização: sandbox_exec* sem acesso à senha do portal Sayerlack. Login real antes/depois com as migrations reais,
+# edge e botão do master preservados. 14 sabotagens INLINE com controle antes/depois.
+db/test-senha-portal-sem-sandbox.sh 48

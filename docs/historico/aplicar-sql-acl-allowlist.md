@@ -53,3 +53,15 @@ O mesmo default ACL deu `INSERT` em `public.user_roles` aos dois `sandbox_exec*`
 - **Continua aberto:** para usuário ainda sem papel, `INSERT` em `profiles` com `is_employee = true` faz `auto_assign_user_role()` conceder `employee` (assert B10). O default ACL segue dando INSERT em toda tabela nova.
 - **Não é durável sozinho:** um `GRANT` posterior, de fora do repo, reabre. A PÓS prova só o instante do apply; re-medir com a query do PR #4750.
 - **Revisão independente (Fable, 2026-12-22):** aprovada com ressalvas, sem P0. O `REVOKE` não toma lock na tabela (medido no PG17).
+
+## Continuação (2026-12-22): a família da senha do portal Sayerlack
+
+As migrations `20261120130000`/`20261120160000` fecharam as funções para os papéis do app, mas o default ACL de `public`
+também alcança `sandbox_exec*`. `db/2026-12-22-senha-portal-sem-sandbox.sql` tirou deles o EXECUTE das 14 funções
+`_sayerlack_vault_*`/`sayerlack_senha_portal_*` e o INSERT em `sayerlack_senha_rotacao` e `sayerlack_senha_portal_leituras`.
+Aplicada em 2026-12-22 (recibo #2037) e conferida por `psql-ro`: 0 de 14 para os dois papéis; `service_role` segue com 11 e
+`authenticated` com `copiar()`. Prova: `db/test-senha-portal-sem-sandbox.sh` (48 asserts, C e pt_BR).
+
+- **Fechar só o helper não fecha a família:** função SECURITY DEFINER chama o helper como dono. A PÓS procura pelo nome **e**
+  pelo corpo.
+- **42501 pode vir do gate do corpo, não do ACL:** a prova de `copiar()` só discrimina com o uid do master na sessão.
