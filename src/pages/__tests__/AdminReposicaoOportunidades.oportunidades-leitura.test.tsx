@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -42,7 +42,7 @@ const LINHA = {
 
 function builder(resposta: () => Resposta) {
   const q: Record<string, unknown> = {};
-  for (const m of ['select', 'order', 'limit', 'eq', 'in', 'gte', 'lte', 'gt']) q[m] = () => q;
+  for (const m of ['select', 'order', 'limit', 'eq', 'in', 'gte', 'lte', 'gt', 'lt', 'range']) q[m] = () => q;
   q.then = (ok: (r: Resposta) => unknown) => Promise.resolve(resposta()).then(ok);
   return q;
 }
@@ -119,5 +119,21 @@ describe('AdminReposicaoOportunidades — falha da lista não vira "economia R$ 
     expect(aviso.getAttribute('data-estado')).toBe('erro');
     expect(screen.getByText('Verniz Premium')).toBeTruthy();
     expect(screen.queryByTestId('aviso-oportunidades')).toBeNull();
+  });
+
+  it('Limpar filtros desfaz o "Ignorar hoje": com o único SKU ignorado, a linha volta', async () => {
+    porTabela = { v_otimizador_compras_insumos: { data: [LINHA], error: null } };
+    renderPagina();
+    const linha = (await screen.findByText('Verniz Premium')).closest('tr') as HTMLElement;
+    const botoes = within(linha).getAllByRole('button');
+    const gatilho = botoes[botoes.length - 1];
+    gatilho.focus();
+    fireEvent.keyDown(gatilho, { key: 'Enter' }); // Radix abre o menu pelo teclado no jsdom (pointerDown não)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Ignorar hoje/ }));
+    expect(await screen.findByTestId('vazio-por-filtro')).toBeTruthy();
+    expect(screen.queryByText('Verniz Premium')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Limpar filtros' }));
+    expect(await screen.findByText('Verniz Premium')).toBeTruthy();
   });
 });

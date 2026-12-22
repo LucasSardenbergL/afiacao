@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
@@ -12,7 +12,7 @@ let respostas: Record<string, Resp>;
 
 function builder(tabela: string) {
   const q: Record<string, unknown> = {};
-  for (const m of ["select", "eq", "in", "lte", "gte", "gt", "order", "limit"]) q[m] = () => q;
+  for (const m of ["select", "eq", "in", "lte", "gte", "gt", "lt", "order", "limit", "range"]) q[m] = () => q;
   q.then = (ok: (r: Resp) => unknown, ko?: (e: unknown) => unknown) => Promise.resolve(respostas[tabela]).then(ok, ko);
   return q;
 }
@@ -24,7 +24,7 @@ import { EstadoVazio } from "../../oportunidades/components";
 function renderVazio(irPara?: (aba: string) => void) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const vazio = irPara ? <MercadoAbasProvider irPara={irPara}><EstadoVazio /></MercadoAbasProvider> : <EstadoVazio />;
-  return render(
+  return { qc, ...render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={["/admin/reposicao/oportunidades"]}>
         <Routes>
@@ -33,13 +33,15 @@ function renderVazio(irPara?: (aba: string) => void) {
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
-  );
+  ) };
 }
+const CHAVE = ["oportunidades-diagnostico-vazio", "OBEN"];
 
 beforeEach(() => {
   respostas = {
     promocao_campanha: { data: [{ data_fim: "2026-06-30" }], error: null, count: 0 },
     fornecedor_aumento_anunciado: { data: null, error: null, count: 0 },
+    fornecedor_aumento_item: { data: [], error: null, count: null },
   };
 });
 
@@ -59,10 +61,32 @@ describe("EstadoVazio + abas do Mercado", () => {
     expect(await screen.findByText("ROTA-PROMOCOES")).toBeTruthy();
   });
 
+  // O texto genérico também é o estado PENDENTE: esperar a query chegar a "error" antes de afirmar,
+  // senão o teste passa em loading mesmo se o erro virasse contagem 0.
   it("diagnóstico falhou → texto genérico, sem afirmar 'nenhuma promoção vigente'", async () => {
     respostas.fornecedor_aumento_anunciado = { data: null, error: { message: "boom" }, count: null };
-    renderVazio(vi.fn());
-    expect(await screen.findByRole("button", { name: "Ver promoções" })).toBeTruthy();
+    const { qc } = renderVazio(vi.fn());
+    await waitFor(() => expect(qc.getQueryState(CHAVE)?.status).toBe("error"));
+    expect(screen.getByRole("button", { name: "Ver promoções" })).toBeTruthy();
     expect(screen.queryByText(/Nenhuma promoção vigente/)).toBeNull();
+  });
+
+  it("contagem nula sem erro é ausência de dado, não 0 → texto genérico", async () => {
+    respostas.fornecedor_aumento_anunciado = { data: null, error: null, count: null };
+    const { qc } = renderVazio(vi.fn());
+    await waitFor(() => expect(qc.getQueryState(CHAVE)?.status).toBe("error"));
+    expect(screen.queryByText(/Nenhuma promoção vigente/)).toBeNull();
+  });
+
+  it("aumento cadastrado mas fora do recorte do motor (vigência velha) não conta como vigente", async () => {
+    respostas.fornecedor_aumento_anunciado = { data: null, error: null, count: 1 };
+    respostas.fornecedor_aumento_item = {
+      data: [{ id: 1, aumento_id: 7, data_vigencia_especifica: null, fornecedor_aumento_anunciado: { data_vigencia: "2026-03-01" } }],
+      error: null,
+      count: null,
+    };
+    renderVazio(vi.fn());
+    expect(await screen.findByText(/o 1 aumento cadastrado não está vigente e confirmado/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Revisar aumentos" })).toBeTruthy();
   });
 });
