@@ -12,13 +12,13 @@
  * (Response) — lemos para não trocar o `erro` da edge pela frase genérica do transporte.
  */
 import { mensagemDeErro } from '@/lib/erro-mensagem';
-import { lerPropostaAceite, type PropostaAceite } from '@/lib/recebimento/aceite-divergencia';
+import { lerPropostaAceite, lerPropostaEncerramento, type PropostaAceite, type PropostaEncerramento } from '@/lib/recebimento/aceite-divergencia';
 
 export type VereditoEfetivacao =
   | { tipo: 'sucesso'; modo: ModoSucesso }
   /** `aceite`: o Omie mostra a NF recebida e DIFERENTE do pedido, e o master pode aceitar com registro. */
   | { tipo: 'parcial'; modo: 'efetivacao_parcial'; mensagem: string; aceite?: PropostaAceite }
-  | { tipo: 'falha'; modo: string | null; mensagem: string; aceite?: PropostaAceite };
+  | { tipo: 'falha'; modo: string | null; mensagem: string; aceite?: PropostaAceite; encerramento?: PropostaEncerramento };
 
 type ModoSucesso = 'efetivado' | 'reconciliado' | 'divergencia_aceita';
 
@@ -89,7 +89,24 @@ function vereditoDoCorpo(corpo: Record<string, unknown>, transporteFalhou: boole
   if (!transporteFalhou && corpo.success === true && modo !== null && MODOS_SUCESSO.has(modo)) {
     return { tipo: 'sucesso', modo: modo as ModoSucesso };
   }
-  return { tipo: 'falha', modo, mensagem: erro ?? `não efetivada (modo: ${modo ?? 'desconhecido'})`, ...aceite };
+  const encerramento = lerPropostaEncerramento(corpo.encerramento);
+  return { tipo: 'falha', modo, mensagem: erro ?? `não efetivada (modo: ${modo ?? 'desconhecido'})`, ...aceite, ...(encerramento ? { encerramento } : {}) };
+}
+
+/** `ja_descartada`: a NF já tinha saído do recebimento (ex.: o clique anterior gravou e a resposta se perdeu). */
+export type VereditoEncerramento =
+  | { tipo: 'encerrada' | 'ja_descartada' }
+  | { tipo: 'falha'; modo: string | null; mensagem: string; encerramento?: PropostaEncerramento };
+
+/** Resposta de `encerrar_cancelada`. Só `success:true` em 2xx com o modo exato é encerramento. Nunca lança. */
+export async function interpretarRespostaEncerramento(res: RespostaInvoke): Promise<VereditoEncerramento> {
+  const corpo = res.error ? null : comoRegistro(res.data);
+  if (corpo?.success === true && corpo.modo === 'cancelada_encerrada') return { tipo: 'encerrada' };
+  const v = await interpretarRespostaEfetivacao(res);
+  if (v.modo === 'ja_descartada') return { tipo: 'ja_descartada' };
+  if (v.tipo === 'falha') return v;
+  // Outro desfecho (o Omie voltou a mostrar a NF recebida): nada foi encerrado, e dizer "sucesso" seria mentira.
+  return { tipo: 'falha', modo: v.modo, mensagem: 'o Omie não mostra mais esta NF cancelada — nada foi encerrado. Feche e confira a lista' };
 }
 
 /** Interpreta `{ data, error }` do `invoke('omie-nfe-recebimento')`. Nunca lança. */

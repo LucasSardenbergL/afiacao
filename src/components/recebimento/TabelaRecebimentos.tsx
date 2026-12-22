@@ -23,7 +23,7 @@ type CteAssociado = Pick<Tables<'cte_associados'>, 'id' | 'valor_frete'>;
 
 /** Colunas que a lista lê — sem `xml_completo` (o `select('*')` antigo trazia o XML de cada NF-e). */
 export const COLUNAS_LISTA =
-  'id, numero_nfe, serie_nfe, razao_social_emitente, cnpj_emitente, chave_acesso, data_emissao, valor_total, status, omie_id_receb, warehouse_id, efetivacao_erro, divergencia_aceita_em, ' +
+  'id, numero_nfe, serie_nfe, razao_social_emitente, cnpj_emitente, chave_acesso, data_emissao, valor_total, status, omie_id_receb, warehouse_id, efetivacao_erro, divergencia_aceita_em, nfe_divergencia_aceita(leitura_incompleta), ' +
   'nfe_recebimento_itens(id, status_item, quantidade_conferida, quantidade_esperada), cte_associados(id, valor_frete)';
 
 export type NfeDaLista = Pick<
@@ -34,6 +34,8 @@ export type NfeDaLista = Pick<
   cte_associados: CteAssociado[] | null;
   /** Efetivada por ACEITE de divergência (db/2026-12-22-recebimento-aceite-divergencia.sql), não porque bateu. */
   divergencia_aceita_em: string | null;
+  /** O registro do aceite (1 por NF). `leitura_incompleta`: o Omie não informou tudo (db/2026-12-24-recebimento-saida-nf-travada.sql). */
+  nfe_divergencia_aceita?: { leitura_incompleta: boolean } | null;
 };
 
 // `descartado`: cabeçalho que não é recebimento de mercadoria (ex.: CT-e de frete importado como NF-e
@@ -59,6 +61,7 @@ const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
 };
 
 const EFETIVADO_COM_DIVERGENCIA = { label: 'Efetivado com divergência', className: 'bg-status-warning-bg text-status-warning-foreground' };
+const EFETIVADO_INCOMPLETO = { ...EFETIVADO_COM_DIVERGENCIA, label: 'Efetivado sem conferência completa' };
 
 function formatCurrency(value: number | null) {
   if (value == null) return '—';
@@ -117,7 +120,7 @@ export function TabelaRecebimentos({
             const ctes = nfe.cte_associados ?? [];
             const totalFrete = ctes.reduce((s, c) => s + (c.valor_frete ?? 0), 0);
             const status = nfe.status;
-            const config = status === 'efetivado' && nfe.divergencia_aceita_em ? EFETIVADO_COM_DIVERGENCIA : STATUS_CONFIG[status] ?? { label: status, className: 'bg-muted text-muted-foreground' };
+            const config = status === 'efetivado' && nfe.divergencia_aceita_em ? (nfe.nfe_divergencia_aceita?.leitura_incompleta ? EFETIVADO_INCOMPLETO : EFETIVADO_COM_DIVERGENCIA) : STATUS_CONFIG[status] ?? { label: status, className: 'bg-muted text-muted-foreground' };
             const idade = idadeNaFila(status, nfe.data_emissao, hoje);
             const acao = proximaAcao(status);
 

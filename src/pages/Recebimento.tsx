@@ -20,7 +20,7 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
-import { interpretarRespostaEfetivacao } from '@/lib/recebimento/efetivacao-resposta';
+import { interpretarRespostaEfetivacao, interpretarRespostaEncerramento } from '@/lib/recebimento/efetivacao-resposta';
 import { interpretarImportacaoPorChave } from '@/lib/recebimento/importacao-resposta';
 import { resolverArmazem, useArmazensAtivos, type ArmazemRecebimento } from '@/lib/recebimento/armazem';
 import { contarAbertasPorArmazem, STATUS_ABERTOS, TETO_FILA } from '@/lib/recebimento/fila';
@@ -36,7 +36,8 @@ import { UltimaExecucao } from '@/components/execucoes/UltimaExecucao';
 import { ULTIMA_EXECUCAO_QUERY_KEY } from '@/components/execucoes/tipos';
 import { SaudeRecebimento } from '@/components/recebimento/SaudeRecebimento';
 import { AceiteDivergenciaDialog } from '@/components/recebimento/AceiteDivergenciaDialog';
-import type { PropostaAceite } from '@/lib/recebimento/aceite-divergencia';
+import { EncerrarCanceladaDialog } from '@/components/recebimento/EncerrarCanceladaDialog';
+import type { PropostaAceite, PropostaEncerramento } from '@/lib/recebimento/aceite-divergencia';
 import { track } from '@/lib/analytics';
 
 /**
@@ -75,6 +76,8 @@ export default function Recebimento({
   // Aceite de divergência: o diálogo decide o que mostrar pelo papel; a edge e o banco conferem de novo.
   const [aceite, setAceite] = useState<{ nfeId: string; numero: string; proposta: PropostaAceite; aviso: string | null } | null>(null);
   const [aceitando, setAceitando] = useState(false);
+  const [cancelada, setCancelada] = useState<{ nfeId: string; numero: string; proposta: PropostaEncerramento; aviso: string | null } | null>(null);
+  const [encerrando, setEncerrando] = useState(false);
   // A0 — diagnóstico read-only do estado real no Omie (destrava o mapeamento de campos da Fase A1)
   const [diagnosticando, setDiagnosticando] = useState<string | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
@@ -207,6 +210,9 @@ export default function Recebimento({
       else if (veredito.tipo === 'parcial' && veredito.aceite) {
         setAceite({ nfeId, numero: nfes?.find((n) => n.id === nfeId)?.numero_nfe ?? '', proposta: veredito.aceite, aviso: null });
       }
+      else if (veredito.tipo === 'falha' && veredito.encerramento) {
+        setCancelada({ nfeId, numero: nfes?.find((n) => n.id === nfeId)?.numero_nfe ?? '', proposta: veredito.encerramento, aviso: null });
+      }
       else if (veredito.tipo === 'falha') toast.error('Não efetivada: ' + veredito.mensagem);
       else if (veredito.tipo === 'parcial') toast.warning('Efetivação parcial: ' + veredito.mensagem);
       else if (veredito.modo === 'reconciliado') toast.success('NF-e reconciliada — já estava recebida no Omie.');
@@ -223,13 +229,13 @@ export default function Recebimento({
     }
   };
 
-  const handleAceitar = async (justificativa: string) => {
+  const handleAceitar = async (justificativa: string, cienteIncompleta: boolean) => {
     if (!aceite) return;
     setAceitando(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const veredito = await interpretarRespostaEfetivacao(await supabase.functions.invoke('omie-nfe-recebimento', {
-        body: { nfe_recebimento_id: aceite.nfeId, acao: 'aceitar_divergencia', justificativa, impressao: aceite.proposta.impressao },
+        body: { nfe_recebimento_id: aceite.nfeId, acao: 'aceitar_divergencia', justificativa, impressao: aceite.proposta.impressao, ...(aceite.proposta.incompleta ? { ciente_incompleta: cienteIncompleta } : {}) },
         headers: { Authorization: `Bearer ${session?.access_token}` },
       }));
       track('recebimento.aceitar_divergencia', { resultado: veredito.modo ?? veredito.tipo });
@@ -248,6 +254,32 @@ export default function Recebimento({
       setAceite((a) => a && { ...a, aviso: mensagemDeErro(err) ?? 'Não sei se o aceite foi gravado. Feche e use "Já recebida no Omie?" para conferir.' });
     } finally {
       setAceitando(false);
+    }
+  };
+
+  const handleEncerrar = async (justificativa: string) => {
+    if (!cancelada) return;
+    setEncerrando(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const veredito = await interpretarRespostaEncerramento(await supabase.functions.invoke('omie-nfe-recebimento', {
+        body: { nfe_recebimento_id: cancelada.nfeId, acao: 'encerrar_cancelada', justificativa },
+        headers: { Authorization: `Bearer ${session?.access_token}` },
+      }));
+      track('recebimento.encerrar_cancelada', { resultado: veredito.tipo === 'falha' ? (veredito.modo ?? 'falha') : veredito.tipo });
+      if (veredito.tipo === 'falha') {
+        setCancelada((c) => c && { ...c, proposta: veredito.encerramento ?? c.proposta, aviso: veredito.mensagem });
+      } else {
+        setCancelada(null);
+        toast.success(veredito.tipo === 'encerrada' ? 'NF-e cancelada encerrada: saiu do recebimento.' : 'Esta NF-e já estava descartada no app.');
+      }
+      queryClient.invalidateQueries({ queryKey: ['nfe_recebimentos'] });
+      queryClient.invalidateQueries({ queryKey: ['nfe_pending_counts'] });
+    } catch (err) {
+      track('recebimento.encerrar_cancelada', { resultado: 'excecao' });
+      setCancelada((c) => c && { ...c, aviso: mensagemDeErro(err) ?? 'Não sei se o encerramento foi gravado. Espere 1 minuto e atualize a lista.' });
+    } finally {
+      setEncerrando(false);
     }
   };
 
@@ -543,6 +575,13 @@ export default function Recebimento({
         <AceiteDivergenciaDialog
           key={`${aceite.nfeId}:${aceite.proposta.impressao}`} numero={aceite.numero} proposta={aceite.proposta} aviso={aceite.aviso}
           enviando={aceitando} onAceitar={handleAceitar} onFechar={() => setAceite(null)}
+        />
+      )}
+
+      {cancelada && (
+        <EncerrarCanceladaDialog
+          key={cancelada.nfeId} numero={cancelada.numero} proposta={cancelada.proposta} aviso={cancelada.aviso}
+          enviando={encerrando} onEncerrar={handleEncerrar} onFechar={() => setCancelada(null)}
         />
       )}
 

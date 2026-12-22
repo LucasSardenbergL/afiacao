@@ -2,17 +2,22 @@ import { useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/AuthContext';
 import { cn } from '@/lib/utils';
-import { diferencasDoItem, formatarQuantidade, JUSTIFICATIVA_MIN, type PropostaAceite } from '@/lib/recebimento/aceite-divergencia';
+import { CampoJustificativa, faltaJustificar } from '@/components/recebimento/CampoJustificativa';
+import { AvisoDeEspera, useAguardando } from '@/components/recebimento/EsperaDaSaida';
+import { diferencasDoItem, formatarQuantidade, type PropostaAceite } from '@/lib/recebimento/aceite-divergencia';
 
 /**
  * O Omie mostra a NF recebida e diferente do pedido do app. O master aceita, com justificativa, o que está na
  * tela: a edge relê o Omie e só aceita se os números ainda forem estes. Monte com `key` por NF: a justificativa
  * sobrevive a uma nova proposta da MESMA NF, nunca passa para outra.
+ *
+ * Leitura INCOMPLETA (o Omie recebeu e não informou tudo): mostra o que faltou, exige a ciência e espera o Omie
+ * repetir a mesma coisa por 1 hora. Quem decide é o banco; aqui só não se oferece o clique que ele recusaria.
  */
 export function AceiteDivergenciaDialog({ numero, proposta, aviso, enviando, onAceitar, onFechar }: {
   numero: string;
@@ -20,22 +25,27 @@ export function AceiteDivergenciaDialog({ numero, proposta, aviso, enviando, onA
   /** O que a última tentativa respondeu (trégua do Omie, números que mudaram, recusa). */
   aviso: string | null;
   enviando: boolean;
-  onAceitar: (justificativa: string) => void;
+  onAceitar: (justificativa: string, cienteIncompleta: boolean) => void;
   onFechar: () => void;
 }) {
   // Papel REAL, nunca o da lente "Ver como": aceitar é escrita.
   const { isMaster } = useAuth();
   const [justificativa, setJustificativa] = useState('');
-  const falta = JUSTIFICATIVA_MIN - [...justificativa.trim()].length;
+  const [ciente, setCiente] = useState(false);
+  const { incompleta } = proposta;
+  const aguardando = useAguardando(incompleta?.liberadoEm ?? null);
+  const pronto = !faltaJustificar(justificativa) && (!incompleta || (ciente && !aguardando));
   return (
     <Dialog open onOpenChange={(aberto) => { if (!aberto && !enviando) onFechar(); }}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>NF-e {numero}: o Omie recebeu diferente do pedido</DialogTitle>
+          <DialogTitle>NF-e {numero}: {incompleta ? 'o Omie recebeu e não informou tudo' : 'o Omie recebeu diferente do pedido'}</DialogTitle>
           <DialogDescription>
-            {isMaster
-              ? 'Aceitar encerra esta NF no app com o que está no Omie e registra seu nome, a data e a justificativa. Não altera nada no Omie e não pode ser desfeito.'
-              : 'O responsável precisa conferir e aceitar esta divergência. Não receba esta NF de novo no Omie.'}
+            {!isMaster
+              ? 'O responsável precisa conferir e aceitar esta divergência. Não receba esta NF de novo no Omie.'
+              : incompleta
+              ? 'Confira esta NF no Omie antes. Aceitar encerra a NF no app como recebida, com o que faltou registrado como desconhecido, e guarda seu nome, a data e a justificativa. Não altera nada no Omie e não pode ser desfeito.'
+              : 'Aceitar encerra esta NF no app com o que está no Omie e registra seu nome, a data e a justificativa. Não altera nada no Omie e não pode ser desfeito.'}
           </DialogDescription>
         </DialogHeader>
         {proposta.concluirSemDesfecho && (
@@ -61,29 +71,33 @@ export function AceiteDivergenciaDialog({ numero, proposta, aviso, enviando, onA
                   <TableRow key={i.sequencia} data-testid="item-aceite">
                     <TableCell className="py-2">{i.sequencia}</TableCell>
                     <TableCell className="py-2 text-right tabular-nums">{i.pedido ? formatarQuantidade(i.pedido.quantidade, i.pedido.unidade) : 'não consta'}</TableCell>
-                    <TableCell className="py-2 text-right tabular-nums">{i.recebido ? formatarQuantidade(i.recebido.quantidade, i.recebido.unidade) : 'não consta'}</TableCell>
-                    <TableCell className={cn('py-2', difs.length > 0 ? 'text-status-error' : 'text-muted-foreground')}>{difs.length > 0 ? difs.join('; ') : 'igual'}</TableCell>
+                    <TableCell className="py-2 text-right tabular-nums">{i.recebido ? formatarQuantidade(i.recebido.quantidade, i.recebido.unidade) : incompleta ? 'não informado' : 'não consta'}</TableCell>
+                    <TableCell className={cn('py-2', difs.length > 0 ? 'text-status-error' : 'text-muted-foreground')}>{incompleta && !i.recebido ? 'o Omie não mostrou este item de forma legível' : difs.length > 0 ? difs.join('; ') : 'igual'}</TableCell>
                   </TableRow>
                 );
               })}
             </TableBody>
           </Table>
         </div>
-        {isMaster && <div className="space-y-1.5">
-          <Label htmlFor="justificativa-aceite">Justificativa</Label>
-          <Textarea
-            id="justificativa-aceite" value={justificativa} maxLength={1000} rows={3} disabled={enviando}
-            onChange={(e) => setJustificativa(e.target.value)}
-            placeholder="Ex.: conferido com o fornecedor, chegaram 2 baldes"
-          />
-          {falta > 0 && <p className="text-xs text-muted-foreground">Faltam {falta} caracteres.</p>}
-        </div>}
+        {incompleta && incompleta.avisos.length > 0 && (
+          <ul aria-label="O que a leitura do Omie mostrou" className="max-h-24 list-disc overflow-auto pl-5 text-xs text-muted-foreground">
+            {incompleta.avisos.map((a, n) => <li key={n}>{a}</li>)}
+          </ul>
+        )}
+        {isMaster && incompleta && <AvisoDeEspera liberadoEm={incompleta.liberadoEm} aguardando={aguardando} />}
+        {isMaster && <CampoJustificativa id="justificativa-aceite" valor={justificativa} onMudar={setJustificativa} desabilitado={enviando} exemplo="Ex.: conferido com o fornecedor, chegaram 2 baldes" />}
+        {isMaster && incompleta && (
+          <div className="flex items-start gap-2">
+            <Checkbox id="ciente-incompleta" checked={ciente} disabled={enviando} onCheckedChange={(v) => setCiente(v === true)} />
+            <Label htmlFor="ciente-incompleta" className="text-sm font-normal leading-snug">Conferi no Omie e sei que o app não consegue comparar tudo desta NF.</Label>
+          </div>
+        )}
         {aviso && <p role="status" className="text-sm text-status-warning">{aviso}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={onFechar} disabled={enviando}>{isMaster ? 'Cancelar' : 'Fechar'}</Button>
-          {isMaster && <Button onClick={() => onAceitar(justificativa.trim())} disabled={enviando || falta > 0}>
+          {isMaster && <Button onClick={() => onAceitar(justificativa.trim(), ciente)} disabled={enviando || !pronto}>
             {enviando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            {enviando ? 'Relendo o Omie (até 1 min)' : 'Aceitar divergência'}
+            {enviando ? 'Relendo o Omie (até 1 min)' : incompleta ? 'Aceitar sem conferência completa' : 'Aceitar divergência'}
           </Button>}
         </DialogFooter>
       </DialogContent>
