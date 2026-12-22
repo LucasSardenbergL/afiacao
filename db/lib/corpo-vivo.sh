@@ -222,6 +222,9 @@ CV_PREDECESSORAS=(
 #     corpo de prod da 20261205160000 (md5 f2a94b6d…), que está FORA (acima) — a cadeia chega com o da 20261118
 #     (48ae5fd1…) e a PRE recusa, como deve. Prova que cobre: db/test-gate-estoque-nao-confirmado.sh (fixture viva =
 #     esta migration do CREATE ao fim, 49 asserts, 12 sabotagens) e as irmãs que carregam db/embalagem-motor-rpc.sql.
+#   · 20261222120000 (reposição · retrato velho alto e membro inativo no motor) recria a MESMA função e a PRE exige o
+#     corpo de prod da 20261221190000 (md5 59c4740f…), que está FORA (acima). Prova que cobre:
+#     db/test-gate-estoque-nao-confirmado.sh (fixture viva = esta migration do CREATE ao fim; blocos V* e I*).
 CV_FORA=(
   "20261111100000_radar_acompanhamento_pacote_g.sql"
   "20261111134000_radar_posse_pacote_l.sql"
@@ -235,6 +238,7 @@ CV_FORA=(
   "20261208230000_recibo_b8_conflito_sem_segundo_pv.sql"
   "20261213120000_whatsapp_disparo_rota.sql"
   "20261221190000_reposicao_motor_retrato_fora_do_sync.sql"
+  "20261222120000_reposicao_motor_retrato_velho_alto_e_inativo.sql"
 )
 _cv_fora() {
   local x
