@@ -162,3 +162,17 @@ uma com controle verde na mesma invocação. Passou em `C` e em `pt_BR.UTF-8` (`
 
 **Revisão:** o Codex recusou por cota até 26/12. Caminho B com revisor independente (0 P1, 2 P2 e 4 P3; os dois P2 e os
 P3 de prova foram corrigidos). **REVISÃO INDEPENDENTE PENDENTE** (Codex retroativo quando a cota voltar).
+
+**Aplicação em prod (2026-12-22, 14:50Z):** `bun run db:aplicar`, tentativa #2018 virou recibo. Conferido por psql-ro:
+md5 `59c4740f…` → `ba3f14a7a831f4de1dc42e4708da4469`, VOLATILE, INVOKER, ACL preservado. Publish feito pelo founder e
+conferido às 14:52Z no chunk servido (`AdminReposicaoPedidos`: "desse total, N com retrato antigo").
+
+| Run (UTC) | Motor | Pedidos | SKUs | Valor | Suprimidos | Capados | Suspensas |
+|---|---|---|---|---|---|---|---|
+| 14:15, cron | antigo | 5 | 80 | R$ 90.662,03 | 0 | 34 | 6 |
+| 15:19, botão | novo | 5 | 79 | R$ 90.662,03 | 0 | 34 | 6 |
+
+O SKU a menos não vem da correção: dos 116 retratos com mais de 24 h, 0 são de SKU habilitado e 0 de membro de grupo, e
+nada foi suprimido. O provável é um item sem preço (o total não mudou e agora nenhum item está sem preço), mas **não
+foi identificado**: cada run apaga e refaz os pedidos do dia. O primeiro clique, às 14:58Z, falhou no sync de estoque
+(Omie `REDUNDANT`, pág. 55/75) e o botão não recalculou, como desenhado.
