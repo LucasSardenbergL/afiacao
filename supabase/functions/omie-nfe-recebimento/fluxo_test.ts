@@ -292,6 +292,7 @@ function cenario(over: {
         const d = asRecordT(l.detalhe);
         if (l.epoca === undefined || d.epoca !== l.epoca || typeof d.execucao !== "string") return Promise.reject(new Error("ck_nfe_efetivacao_prova: época/execução"));
         if (l.fase === "intencao") return Promise.reject(new Error("RCB05 intenção só pela RPC"));
+        if (l.operacao === "retomada_encerrada") return Promise.reject(new Error("RCB05 encerramento da retomada só pela RPC do dono"));
         // Índices únicos de pendência/resolução por (NF, execução).
         if ((l.operacao === "consulta_pendente" || l.operacao === "consulta_resolvida") &&
             ledger.some((x) => x.operacao === l.operacao && asRecordT(x.detalhe).execucao === d.execucao)) {
@@ -585,11 +586,12 @@ Deno.test("Alterar indeterminada → efetivacao_parcial (efeito possível), nunc
   igual(c.escritas(), ["AlterarRecebimento"], "parou no Alterar");
 });
 
-Deno.test("Alterar recusado pelo Omie sem efeito → falha_efetivacao", async () => {
+Deno.test("Alterar recusado pelo Omie depois da intenção → efetivacao_parcial em retomada (C2b-i: não rebaixa)", async () => {
   const c = cenario();
   c.roteiro.AlterarRecebimento = [{ tipo: "fault", msg: "Produto inválido" }];
   const r = await c.rodar();
-  igual(r.body.modo, "falha_efetivacao", "modo");
+  igual(r.body.modo, "efetivacao_parcial", "modo");
+  igual(r.body.em_retomada, true, "em retomada");
 });
 
 Deno.test("movimento de estoque muda para S antes da conclusão → revalidação barra o Concluir", async () => {
@@ -2737,10 +2739,12 @@ Deno.test("C2b-i D-CAS (R2): a intenção põe a NF em parcial; um `parar` depoi
   const c = cenario();
   c.roteiro.AlterarRecebimento = [{ tipo: "fault", msg: "Item inválido" }];
   const r = await c.rodar();
-  // Rejeição explícita = sem efeito: falha_efetivacao, gravada pelo CAS contra o `efetivacao_parcial` que a RPC
-  // devolveu (com o `conferido` lido antes, o UPDATE pegaria 0 linhas → estado_nao_gravado falso).
-  igual(r.body.modo, "falha_efetivacao", "transição gravada, não estado_nao_gravado");
-  igual(c.nfe.status, "falha_efetivacao", "status gravado");
+  // Rejeição explícita depois da intenção: a NF está em retomada e NÃO rebaixa para falha_efetivacao (o motivo
+  // manda não receber no Omie e o encerramento do dono exige parcial — revisão Fable C2b-i). O CAS compara com
+  // o `efetivacao_parcial` DEVOLVIDO pela RPC (com o `conferido` lido antes → estado_nao_gravado falso).
+  igual(r.body.modo, "efetivacao_parcial", "parcial, não estado_nao_gravado nem falha_efetivacao");
+  igual(c.nfe.status, "efetivacao_parcial", "status gravado");
+  igual(r.body.ledger_incompleto, undefined, "ledger completo");
   contem(c.nfe.efetivacao_erro, "alterar_recebimento: NÃO receba manualmente no Omie", "motivo é o da RPC, não o bruto");
   contem(causa(r.body), "Item inválido", "o bruto vai em causa");
 });
@@ -2814,6 +2818,8 @@ Deno.test("C2b-i retomada ENCERRADA (§7): efetivar recusa antes de ler itens; r
   c.chamadas.length = 0;
   const r = await c.rodar();
   igual(r.body.modo, "retomada_encerrada", "efetivar recusado");
+  igual(r.body.ledger_incompleto, undefined, "a recusa fica no ledger (o banco recusa `retomada_encerrada` vindo da edge)");
+  igual(c.ledger.filter((x) => x.operacao === "recusa_retomada_encerrada").length, 1, "recusa auditada");
   igual(c.chamadas.filter((x) => x.metodo === "ConsultarProduto").length, 0, "antes de ler itens/cadastro");
   igual(c.escritas(), [], "0 escritas");
   contem(c.nfe.efetivacao_erro, "retomada_encerrada: o app NÃO escreve mais", "motivo do encerramento preservado");

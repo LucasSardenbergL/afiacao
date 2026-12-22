@@ -466,7 +466,9 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   };
   /** Para com o status decidido pelo que JÁ tem efeito (parcial) — e diz por quê. */
   const parar = async (flags: PassoFlags, falhas: { operacao: string; erro: string }[], efeitoPossivel: boolean, orientacao?: string): Promise<RespostaFluxo> => {
-    const status = decidirStatusEfetivacao(flags, efeitoPossivel);
+    // Em retomada (desde a 1ª intenção) o status NUNCA rebaixa para falha_efetivacao: a RPC já pôs a NF em
+    // parcial, o motivo manda não receber no Omie, e o encerramento do dono exige parcial (revisão Fable C2b-i).
+    const status = decidirStatusEfetivacao(flags, efeitoPossivel || emRetomada());
     const erro = resumirErros(falhas);
     if (emRetomada()) {
       // Status pelo CAS de sempre; o motivo, só a orientação de retomada (nunca o erro bruto).
@@ -877,7 +879,7 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   // o mesmo que a RPC gravou); `reconciliar` volta a responder `aberta_no_omie` — receber no Omie agora é a
   // saída, e o "Já recebida no Omie?" confronta com a intenção quando o Omie mostrar recebida.
   if (encerrada && situacao === "aberta") {
-    if (acao === "efetivar") return await recusar("retomada_encerrada", MSG_RETOMADA_ENCERRADA, "retomada_encerrada");
+    if (acao === "efetivar") return await recusar("recusa_retomada_encerrada", MSG_RETOMADA_ENCERRADA, "retomada_encerrada"); // `retomada_encerrada` no ledger é só da RPC do dono (RCB05)
     await registrar({ operacao: "reconciliar", sucesso: false, erro: "ainda aberta no Omie (retomada encerrada)", fase: "resultado" });
     return responder({ success: false, modo: "aberta_no_omie", retomada_encerrada: true, erro: "A NF-e ainda não foi recebida no Omie" });
   }

@@ -163,6 +163,16 @@ sabotar "historico.ts sem retomada_encerrada no contrato" "$DIR/historico.ts" \
   '"consulta_pendente", "consulta_resolvida",' \
   '1.5-C2b-i: `retomada_encerrada`'
 
+sabotar "Fable C2b-i: parar rebaixa a NF em retomada para falha_efetivacao" "$F" \
+  'decidirStatusEfetivacao(flags, efeitoPossivel || emRetomada());' \
+  'decidirStatusEfetivacao(flags, efeitoPossivel);' \
+  'C2b-i D-CAS'
+
+sabotar "Fable C2b-i: recusa da retomada encerrada grava a operação reservada ao dono" "$F" \
+  'return await recusar("recusa_retomada_encerrada",' \
+  'return await recusar("retomada_encerrada",' \
+  'C2b-i retomada ENCERRADA'
+
 echo
 if [ "$falhou" -eq 0 ]; then
   echo "RESULTADO: VERDE — $total/$total sabotagens vermelhas no teste certo (LC_ALL=${LC_ALL:-<vazio>})"
