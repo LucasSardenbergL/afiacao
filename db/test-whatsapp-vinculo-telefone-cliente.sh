@@ -3,7 +3,7 @@
 # PROVA PG17 — Canal WhatsApp PR-6, follow-up do Codex (commit 97a5216c1): vínculo conversa→cliente ESTRITO e ÚNICO.
 # Migration sob prova: 20261221170000_whatsapp_vinculo_telefone_cliente.sql, sobre a REAL do PR-6 (20261213120000) e o
 # mesmo ambiente do db/test-whatsapp-disparo-rota.sh (o setup é lido de lá até a ZONA 2, para não divergir).
-# + 20261222120000_whatsapp_vinculo_serie6.sql (a variante do 9 não prova titular na série 6): os cenários e a
+# + 20261222130000_whatsapp_vinculo_serie6.sql (a variante do 9 não prova titular na série 6): os cenários e a
 # falsificação rodam sobre o corpo VIGENTE, com as duas migrations aplicadas.
 # Rode: bash db/test-whatsapp-vinculo-telefone-cliente.sh > /tmp/t.log 2>&1; echo $?
 # Locale: LC_ALL_TESTE=pt_BR.UTF-8 bash db/test-whatsapp-vinculo-telefone-cliente.sh
@@ -21,7 +21,7 @@ sed -n "1,$((LIM - 2))p" "$BASE" | grep -v '^REPO_ROOT=' > "$SETUP"
 rm -f "$SETUP"
 
 NOVA="$REPO_ROOT/supabase/migrations/20261221170000_whatsapp_vinculo_telefone_cliente.sql"
-SERIE6="$REPO_ROOT/supabase/migrations/20261222120000_whatsapp_vinculo_serie6.sql"
+SERIE6="$REPO_ROOT/supabase/migrations/20261222130000_whatsapp_vinculo_serie6.sql"
 REG="public.whatsapp_inbound_registrar(text,text,text,text,text,timestamptz,text,boolean)"
 CLI="public.whatsapp_cliente_do_telefone(text)"
 MD5_REG=8eb69a01b17fabf4550aaaea25ab18c6
