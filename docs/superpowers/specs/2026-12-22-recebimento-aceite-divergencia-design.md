@@ -1,6 +1,6 @@
 # Recebimento — aceite de divergência com registro (correção antes do D)
 
-> Desenho v1, 2026-12-22. Money-path. Base: `omie-nfe-recebimento` v2.5 e
+> Desenho v2, 2026-12-22 (v1 revisada pelo Fable: APROVADO COM RESSALVAS, sem P0; §11). Money-path. Base: `omie-nfe-recebimento` v2.5 e
 > `db/2026-12-21-recebimento-1-5-c2b-i-coordenacao.sql`, ambos em produção.
 > `ARMAZENS_COM_ESCRITA` continua VAZIA: nada aqui liga a escrita no Omie.
 
@@ -29,6 +29,11 @@ gravam `reconciliado`, `omie_recebida_vista`, Concluir com sucesso, `alterar_rec
 Omie, e um status desconhecido cairia fora de lista, fila, KPI, reconcile e corante, que casam por texto. O que
 distingue o aceite de uma confirmação que bateu é a linha do aceite, nunca o status.
 
+- **Marcador na própria NF:** coluna nova `nfe_recebimentos.divergencia_aceita_em timestamptz`, gravada só pela RPC.
+  O sinal viaja na linha: quem não faz o join, ou tem o SELECT do aceite negado, ainda distingue (P1-4). Entra na
+  guarda REC25 (`authenticated` não a muda) e `service_role` também não a grava.
+- `efetivado_at` = `divergencia_aceita_em` = `aceito_em`, o mesmo relógio do banco (P1-1: KPI e corante dependem dele).
+- O banco recusa `reconciliado` com `sucesso=true` em NF aceita (RCB33): a regra não depende só da edge.
 - Flags `alterar_/etapa_/concluir_recebimento_ok` **não mudam**: o app não fez esses passos.
 - Nenhuma linha `reconciliado` com `sucesso=true` é gravada, nem no aceite nem em consulta posterior.
 - `efetivacao_erro` volta a NULL, como em toda NF efetivada.
@@ -43,15 +48,19 @@ recriadas) e PÓS.
 
 `nfe_recebimento_id` uuid PK/FK (RESTRICT: aceite não some em cascata) · `aceito_por` uuid NOT NULL ·
 `aceito_em` timestamptz do banco · `justificativa` text CHECK ≥ 15 · `execucao_id` · `epoca` · `intencao_id` (a
-intenção de referência) · `impressao` text · `itens` jsonb · `versao` text. Uma por NF, imutável (UPDATE, DELETE e
+intenção de referência) · `evidencia_id` (a linha `omie_recebida_vista` usada) · `impressao` text ·
+`impressao_versao` int · `itens` jsonb · `concluir_sem_desfecho` boolean · `versao` text. `aceito_por` sem FK em
+cascata. Uma por NF, imutável (UPDATE, DELETE e
 TRUNCATE recusados por trigger).
 
 `itens` é um array por sequência, união do pedido com o ativo no Omie:
 `{nSequencia, pedido: {...}|null, recebido: {...}|null, diferencas: [texto]}`. Item só de um lado tem o outro
 lado `null`, nunca zero. O `pedido` vem **do banco** (itens da intenção), não da edge.
 
-RLS ligada; SELECT para `authenticated` com a mesma regra de armazém do ledger (1.7). Escrita só pela RPC. REVOKE
-nomeado de `anon`, `authenticated`, `service_role`, `sandbox_exec*`; `claude_ro` só SELECT.
+RLS ligada, com a regra de armazém do ledger (1.7). ACL por allowlist (`aclexplode`), não por lista de papéis:
+`authenticated`, `service_role` e `claude_ro` só SELECT (GRANT explícito); ninguém mais tem nada. A PÓS prova os dois
+lados: o SELECT de `authenticated` existe e a escrita não. **Contrato com o C2b-ii:** o INSERT acontece com a linha
+da NF já travada (`FOR UPDATE`), porque ele pendura um trigger AFTER INSERT aqui.
 
 ### 4.2 RPC `aceitar_divergencia_recebimento_nfe`
 
@@ -62,11 +71,14 @@ SECURITY DEFINER, EXECUTE só `service_role`. Numa transação, com a NF em `FOR
 3. `p_executado_por` tem papel `master` no banco (RCB25) — além do gate da edge;
 4. status `efetivacao_parcial` ou `falha_efetivacao` (RCB26);
 5. existe `retomada_encerrada` (RCB27) — sem encerramento do dono, nada muda em relação a hoje;
-6. existe `omie_recebida_vista` **desta** execução e época (RCB28) — o Omie foi lido como recebido nesta chamada;
+6. existe `omie_recebida_vista` **desta** execução e época com `detalhe.impressao = p_impressao` (RCB28): amarra a
+   evidência aos números aceitos. A edge grava a impressão nessa linha (`null` se a leitura não é conclusiva);
 7. intenção de referência = Concluir mais recente, senão Alterar mais recente, com itens (RCB29);
-8. itens do Omie: array não vazio, sequência inteira única, produto e quantidade recebida numéricos e finitos
-   (RCB29). Quantidade ausente num item ativo é leitura inconclusiva: recusa;
-9. o banco compara e exige ≥ 1 diferença (RCB30): sem diferença, o caminho é a reconciliação normal;
+8. itens do Omie: array não vazio, chaves em conjunto fechado (§5), sequência inteira única, todo campo presente e
+   finito (RCB29). Campo ausente num item ativo é leitura inconclusiva: recusa;
+9. o banco calcula e grava as diferenças sobre os mesmos campos do confronto. Sem nenhuma, recusa (RCB33): o
+   caminho é a reconciliação. Teste de paridade: toda divergência conclusiva da edge dá ≥ 1 diferença aqui (P1-2);
+   calcula também `concluir_sem_desfecho` (Concluir pedido sem decisão `nao_enviado` — P1-5);
 10. grava o aceite, a linha `divergencia_aceita` no ledger e o `efetivado`.
 
 ### 4.3 Funções recriadas
@@ -74,11 +86,13 @@ SECURITY DEFINER, EXECUTE só `service_role`. Numa transação, com a NF em `FOR
 - `nfe_efetivacao_guarda_insert`: `divergencia_aceita` só pela RPC do dono (RCB05).
 - `nfe_efetivacao_guarda_intencao`: `divergencia_aceita` entra em `c_imutaveis`.
 - `ler_estado_efetivacao_nfe`: `divergencia_aceita` entra no conjunto.
+- `nfe_conferencia_guarda_nf`: `divergencia_aceita_em` só muda por função do dono (REC25), para `authenticated` e
+  `service_role`. Não uso `nfe_efetivacao_controle_guarda`, que o C2b-ii recria.
 
 ### 4.4 Fechar a forja
 
-`REVOKE INSERT ON nfe_efetivacao_tentativas FROM sandbox_exec, sandbox_exec_fzvklzpomgnyikkfkzai` (se existirem).
-SELECT fica. A PÓS confere por `has_table_privilege`.
+Arquivo próprio, aplicável sozinho e **antes** do aceite: `db/2026-12-22-recebimento-ledger-sem-insert-sandbox.sql`,
+provado por `db/test-recebimento-ledger-sem-insert-sandbox.sh`.
 
 ## 5. Edge `omie-nfe-recebimento`
 
@@ -92,17 +106,26 @@ SELECT fica. A PÓS confere por `has_table_privilege`.
   produto presentes em todo item ativo. Identidade contraditória no histórico → sem aceite.
 - `aceitar_divergencia` com o Omie não recebido, cancelado ou sem encerramento → recusa, sem mudar status.
 - Se o confronto passou a bater (corrigiram no Omie), segue a reconciliação normal.
-- `impressao` = SHA-256 do conjunto ativo canônico (sequência, produto, quantidade recebida, unidade e quantidade
-  da NF, local), ordenado por sequência.
-- **NF já aceita consultada de novo** (hoje cairia em `pos_efetivacao`): impressão igual à aceita → sucesso
-  `modo: "divergencia_aceita"`, sem linha `reconciliado`; diferente → `pos_efetivacao`, status preservado. Isto
-  também torna idempotente o aceite cuja resposta se perdeu.
+- **Um só conjunto de campos** para impressão, `recebido` e diferenças, o mesmo de `confrontarComPretendidos`:
+  sequência, produto, quantidade recebida, unidade de estoque, unidade e quantidade da NF, local e
+  `cNaoGerarMovEstoque`. A tela mostra em destaque o item que não movimentou estoque.
+- `impressao` = SHA-256 desse conjunto canônico, por sequência, com `impressao_versao`.
+- **NF já aceita consultada de novo** (hoje cairia em `pos_efetivacao`): compara o `recebido` gravado, não o hash.
+  Igual → sucesso `modo: "divergencia_aceita"`, sem linha `reconciliado` (é o que torna idempotente o aceite cuja
+  resposta se perdeu). Diferente, inclusive se passou a bater com o pedido → `aceite_desatualizado`, com mensagem
+  própria e status preservado. Não há segundo aceite.
+- **Trégua de 61 s:** a releitura usa o mesmo parâmetro da consulta que abriu o diálogo e pode esperar até ~60 s.
+  `throttle` não fecha o diálogo nem perde a justificativa.
 
 ## 6. Tela
 
 - `Já recebida no Omie?` e `Reprocessar` caem no mesmo ramo. Resposta com `aceite`: master vê o diálogo (tabela
   pedido × recebido × diferença, justificativa, confirmar); os demais veem que o responsável precisa aceitar.
 - Lista: badge **"Efetivado com divergência"** para NF com aceite; `null` aparece como "não consta".
+- `concluir_sem_desfecho` → aviso próprio no diálogo: o app pediu a conclusão e não teve resposta; confira no Omie se
+  há **uma só** entrada. O badge e o funil distinguem o caso.
+- O diálogo usa o papel real de `useAuth()`, não o da lente "Ver como". `RecebimentoConferencia.tsx` recebe o badge.
+- O `aceite` da 1ª chamada vem em corpo ≠2xx: `VereditoEfetivacao` passa a carregá-lo, com teste por esse caminho.
 - Sensor: `recebimento.aceitar_divergencia` com o resultado, sem justificativa nem valores.
 
 ## 7. Quem mais lê
@@ -113,21 +136,37 @@ SELECT fica. A PÓS confere por `has_table_privilege`.
 | KPI "efetivadas hoje" | conta; está recebida | nenhuma |
 | fila/lista | sai da fila aberta | badge |
 | `omie-nfe-reconcile` | só toca `pendente` | nenhuma |
-| `tint_entrada_wp_nfs` (corante) | usa a contagem física × NF, não o recebido no Omie | **em aberto para a revisão**: manter ou tratar o item divergente como desconhecido |
+| `tint_entrada_wp_nfs` (corante) | creditaria os litros da NF como se nada divergisse | itens da NF aceita viram desconhecidos (`nf_aceita_com_divergencia`), lidos de `divergencia_aceita_em`. Arquivo próprio; **pré-requisito de ligar a escrita** |
 | estoque e custo | vêm do Omie, não deste status | nenhuma |
 
 ## 8. Prova
 
 PG17 com falsificação em `C` e `pt_BR.UTF-8`: cada recusa pela SQLSTATE, com controle verde; login real de
 `sandbox_exec*`; sabotagem de cada trava. Deno: aceite, impressão mudada, não recebida, sem encerramento, item
-ausente, quantidade ausente, resposta perdida, consulta posterior. Vitest: diálogo por papel e badge.
+ausente, quantidade ausente, resposta perdida, consulta posterior, trégua. Vitest: diálogo por papel e badge.
+**O estado é inalcançável em produção hoje** (escrita desligada, 0 intenções): não haverá sonda do aceite. A 1ª
+execução real é item da ligação da escrita.
 
 ## 9. Ordem de deploy
 
-Migration → edge → tela. A v2.5 só recusaria a operação nova numa NF aceita, e só a edge nova aceita.
+Ledger sem INSERT → migration do aceite → edge → tela. Não voltar a edge para a v2.5 depois do 1º aceite. A v2.5 só recusaria a operação nova numa NF aceita, e só a edge nova aceita.
 Nada disso roda sem autorização do Lucas, etapa por etapa.
 
 ## 10. Fora de escopo
 
 INSERT de `sandbox_exec*` em `nfe_recebimentos` e o default ACL de `public`; as P2 menores do C2b-i; status
 durável e `resolver_confirmacao_nfe` (C2b-ii).
+
+Continuam presos, por desenho: leitura do Omie incompleta de forma persistente; `cRecebido=S` sem `cCancelada`; NF
+cancelada no Omie depois de encerrada; histórico com identidade contraditória.
+
+**Aguarda o Lucas (P1-3):** a ordem inversa — o Omie mostra a NF recebida e divergente **antes** do encerramento —
+segue presa: RCB09 recusa encerrar e RCB27 recusa aceitar. A sessão do C2b-ii já perguntou a ele. Se ele aprovar, a
+mudança é retirar o passo 5 da §4.2; o Fable concorda que RCB27 não acrescenta segurança de escrita.
+
+## 11. Revisões
+
+- **Fable, desenho v1 (2026-12-22): APROVADO COM RESSALVAS, sem P0.** P1-1 `efetivado_at`; P1-2 campos do confronto;
+  P1-3 ordem inversa; P1-4 marcador na linha; P1-5 Concluir sem desfecho. Incorporadas acima, menos a P1-3, que é
+  decisão do Lucas. Das P2, entraram evidência amarrada, trégua, versão da impressão, ACL por allowlist e rollback.
+- **Codex: pendente**, a fazer antes de ligar a escrita.
