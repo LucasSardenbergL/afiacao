@@ -411,6 +411,15 @@ eq "W1 WP estimado acima do ponto não compra"  "$(qtd 730001)" "0"
 eq "W1 WP estimado acima do ponto não loga"    "$(log_conta 730001)" "0"
 eq "W2 WP estimado abaixo compra (isento)"     "$(qtd 730002)" "7"
 
+# S: a saída que a tela oferece (Embalagem econômica → "Desativar no grupo") destrava MESMO a compra. I5 acima é o
+# controle travado; o UPDATE é o que useDesativarMembro faz. Volta ao fim: as sabotagens abaixo usam o grupo inteiro.
+P -q -c "UPDATE sku_embalagem_equivalencia SET ativo=false WHERE sku_codigo_omie = '720015'; TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;" >/dev/null; run_ciclo
+eq "S1 membro desativado destrava a compra"    "$(qtd 720005)" "10"
+eq "S1 grupo destravado não loga"              "$(log_conta 720005)" "0"
+eq "S1 outro grupo travado continua travado"   "$(log_conta 720001)" "1"
+P -q -c "UPDATE sku_embalagem_equivalencia SET ativo=true WHERE sku_codigo_omie='720015'; TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;" >/dev/null; run_ciclo
+eq "S1 membro de volta trava de novo"          "$(log_conta 720005)" "1"
+
 # As PÓS da fixture barram a sabotagem do texto que elas pinam: aqui elas saem, para a prova medir COMPORTAMENTO.
 falsify_sem_pos() { # $1 desc | $2 programa perl (tem de casar) | $3 valor | $4 são
   perl -0pe 's/DO \$pos_rva\$.*?\$pos_rva\$;//s; s/DO \$pos_rf\$.*?\$pos_rf\$;//s;' "$MIG" > "$RODADA/base-sab.sql"
