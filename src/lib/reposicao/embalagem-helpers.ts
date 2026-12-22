@@ -187,3 +187,20 @@ export function escolherEmbalagemEconomica(input: {
     flags,
   };
 }
+
+/**
+ * Giro diário do grupo em unidade-base (nº da menor embalagem). `sku_parametros.demanda_media_diaria` vem na unidade do
+ * Omie (litro, nos WP), não em embalagens: divide pelo que a unidade-base tem em unidades do Omie (QT = 0,81 L).
+ * Mesmo critério de coerência do motor (`conv`): sem a litragem do grupo INTEIRO, ou com u/fator diferente entre os
+ * membros, a unidade é desconhecida → null (giro não estimado), nunca um giro na unidade errada.
+ */
+export function giroEmUnidadeBase(
+  membros: { fator_para_base: number; unidades_omie: number | null; demanda_omie: number | null }[],
+): number | null {
+  const porBase = membros.map((m) => (m.unidades_omie ?? NaN) / m.fator_para_base);
+  const base = porBase[0];
+  if (!porBase.every((b) => Number.isFinite(b) && b > 0 && Math.abs(b - base) < 1e-9)) return null;
+  const lidas = membros.filter((m) => m.demanda_omie != null);
+  if (lidas.length === 0) return null; // ninguém tem giro ≠ giro zero
+  return lidas.reduce((soma, m) => soma + Number(m.demanda_omie), 0) / base;
+}

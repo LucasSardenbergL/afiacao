@@ -7,9 +7,9 @@ import type { Tables } from '@/integrations/supabase/types';
 // Spec: docs/superpowers/specs/2026-06-04-embalagem-economica-design.md
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import type { StatusPreco } from '@/lib/reposicao/embalagem-helpers';
+import { giroEmUnidadeBase, type StatusPreco } from '@/lib/reposicao/embalagem-helpers';
 
-interface EquivRow { grupo_id: string; sku_codigo_omie: string; unidade_base: string; fator_para_base: number; }
+interface EquivRow { grupo_id: string; sku_codigo_omie: string; unidade_base: string; fator_para_base: number; unidades_omie_por_embalagem: number | null; }
 type PrecoRow = Pick<Tables<'sku_preco_fornecedor_capturado'>, 'sku_codigo_omie' | 'preco' | 'capturado_em' | 'status'>;
 
 interface MembroEmbalagem {
@@ -40,6 +40,8 @@ export interface EmbalagemConsultaResult {
 
 export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
   const emp = (empresa ?? '').toLowerCase();
+  // Parâmetros e a view de sugeridos gravam a empresa em MAIÚSCULAS; com 'oben' a leitura volta vazia, sem erro.
+  const empParametros = emp.toUpperCase();
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['embalagem-consulta', emp],
@@ -48,7 +50,7 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
       // 1) Todos os grupos ativos da empresa
       const equivResp = await supabase
         .from('sku_embalagem_equivalencia')
-        .select('grupo_id, sku_codigo_omie, unidade_base, fator_para_base')
+        .select('grupo_id, sku_codigo_omie, unidade_base, fator_para_base, unidades_omie_por_embalagem')
         .eq('empresa', emp)
         .eq('ativo', true);
       if (equivResp.error) throw equivResp.error; // money-path: não degradar silencioso
@@ -95,7 +97,7 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
         const paramResp = await supabase
           .from('sku_parametros')
           .select('sku_codigo_omie, demanda_media_diaria')
-          .eq('empresa', emp)
+          .eq('empresa', empParametros)
           .in('sku_codigo_omie', skuNums);
         // Falha ≠ "SKU sem demanda": o mapa vazio faz a cobertura em dias sumir da opção de
         // embalagem, e a comparação entre embalagens sai como se o giro fosse desconhecido.
@@ -106,7 +108,7 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
         const cmResp = await supabase
           .from('v_sku_parametros_sugeridos')
           .select('sku_codigo_omie, custo_capital_efetivo_perc')
-          .eq('empresa', emp)
+          .eq('empresa', empParametros)
           .in('sku_codigo_omie', skuNums);
         // Falha ≠ "custo de capital zero": o custo de capital é o que penaliza a embalagem
         // grande (mais estoque parado). Sem ele a economia do lote maior sai INFLADA.
@@ -152,12 +154,12 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
             capturado_em: p?.capturado_em ?? null,
           };
         });
-        // Demanda do conteúdo = soma das demandas dos membros convertidas p/ unidade-base.
-        let demanda_base: number | null = null;
-        for (const m of membros) {
-          const dm = demandaMap.get(m.sku_codigo_omie);
-          if (dm != null) demanda_base = (demanda_base ?? 0) + dm * m.fator_para_base;
-        }
+        // Demanda do conteúdo = soma das demandas dos membros (unidade do Omie) convertida p/ unidade-base.
+        const demanda_base = giroEmUnidadeBase(membrosOrd.map((m) => ({
+          fator_para_base: Number(m.fator_para_base),
+          unidades_omie: m.unidades_omie_por_embalagem,
+          demanda_omie: demandaMap.get(m.sku_codigo_omie) ?? null,
+        })));
         const cmRaw = membros.map((m) => cmMap.get(m.sku_codigo_omie)).find((v) => v != null && Number(v) > 0);
         const cm_disponivel = cmRaw != null;
         grupos.push({
