@@ -1004,6 +1004,7 @@ export const MODULOS: ModuloApp[] = [
       "src/pages/__tests__/AdminRoutePlanner.erro-honesto.test.tsx",
       "src/hooks/__tests__/useRoutePlanner.tipo-de-parada.test.ts",
       "src/pages/__tests__/RotaPropostas.erro-honesto.test.tsx",
+      "src/pages/__tests__/RotaPropostas.virada-do-dia.test.tsx",
       "src/pages/__tests__/Telefonia.test.tsx",
       "src/pages/__tests__/Telefonia.fase43.test.tsx",
       "src/utils/__tests__/whatsappShare.test.ts",
