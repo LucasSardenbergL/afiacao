@@ -114,7 +114,7 @@ export default function FinanceiroAnalise() {
       <KpiCards empresa={empresa} />
 
       <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
-        <TabsList className="grid grid-cols-2 sm:grid-cols-5 w-full">
+        <TabsList className="grid grid-cols-2 sm:grid-cols-5 w-full h-auto">
           <TabsTrigger value="exploracao">Exploração</TabsTrigger>
           <TabsTrigger value="intercompany">Intercompany</TabsTrigger>
           <TabsTrigger value="tributario">Tributário</TabsTrigger>

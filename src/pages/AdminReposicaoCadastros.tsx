@@ -169,7 +169,7 @@ export default function AdminReposicaoCadastros() {
         <KpiCards />
 
         <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
-          <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full">
+          <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full h-auto">
             <TabsTrigger value="pedidos">
               <ShoppingCart className="h-4 w-4 mr-1" /> Pedidos
             </TabsTrigger>

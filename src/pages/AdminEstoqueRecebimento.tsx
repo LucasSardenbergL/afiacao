@@ -319,7 +319,7 @@ export default function AdminEstoqueRecebimento() {
       <KpiCards warehouseId={armazem.id} />
 
       <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
-        <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full">
+        <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full h-auto">
           <TabsTrigger value="nfes">NF-es</TabsTrigger>
           <TabsTrigger value="conferencia">Em Conferência</TabsTrigger>
           <TabsTrigger value="historico">Histórico</TabsTrigger>

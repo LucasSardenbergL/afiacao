@@ -117,7 +117,7 @@ export default function TintIntegracao() {
       <KpiCards />
 
       <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
-        <TabsList className={`grid grid-cols-2 w-full ${isMaster ? "sm:grid-cols-6" : "sm:grid-cols-5"}`}>
+        <TabsList className={`grid grid-cols-2 w-full h-auto ${isMaster ? "sm:grid-cols-6" : "sm:grid-cols-5"}`}>
           <TabsTrigger value="importar">Produtos Omie</TabsTrigger>
           <TabsTrigger value="integracoes">Integrações</TabsTrigger>
           <TabsTrigger value="sync-runs">Sync Runs</TabsTrigger>
