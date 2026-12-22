@@ -2,7 +2,9 @@
  * Aceite de divergência: a NF que o Omie mostra RECEBIDA e diferente do que o app pediu. A proposta vem da edge
  * (`aceite` na resposta) e só vale inteira: forma inesperada = sem proposta, nunca número inventado.
  */
-export const JUSTIFICATIVA_MIN = 15;
+const JUSTIFICATIVA_MIN = 15;
+/** Quantos caracteres faltam (≤ 0 = basta). Por caractere, como o banco conta. */
+export const faltamNaJustificativa = (texto: string) => JUSTIFICATIVA_MIN - [...texto.trim()].length;
 
 interface LadoAceite {
   produto: number;

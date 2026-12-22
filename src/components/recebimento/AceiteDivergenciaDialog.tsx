@@ -7,9 +7,10 @@ import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useAuth } from '@/contexts/AuthContext';
 import { cn } from '@/lib/utils';
-import { CampoJustificativa, faltaJustificar } from '@/components/recebimento/CampoJustificativa';
-import { AvisoDeEspera, useAguardando } from '@/components/recebimento/EsperaDaSaida';
-import { diferencasDoItem, formatarQuantidade, type PropostaAceite } from '@/lib/recebimento/aceite-divergencia';
+import { CampoJustificativa } from '@/components/recebimento/CampoJustificativa';
+import { AvisoDeEspera } from '@/components/recebimento/EsperaDaSaida';
+import { useAguardando } from '@/lib/recebimento/useAguardando';
+import { diferencasDoItem, faltamNaJustificativa, formatarQuantidade, type PropostaAceite } from '@/lib/recebimento/aceite-divergencia';
 
 /**
  * O Omie mostra a NF recebida e diferente do pedido do app. O master aceita, com justificativa, o que está na
@@ -34,7 +35,7 @@ export function AceiteDivergenciaDialog({ numero, proposta, aviso, enviando, onA
   const [ciente, setCiente] = useState(false);
   const { incompleta } = proposta;
   const aguardando = useAguardando(incompleta?.liberadoEm ?? null);
-  const pronto = !faltaJustificar(justificativa) && (!incompleta || (ciente && !aguardando));
+  const pronto = faltamNaJustificativa(justificativa) <= 0 && (!incompleta || (ciente && !aguardando));
   return (
     <Dialog open onOpenChange={(aberto) => { if (!aberto && !enviando) onFechar(); }}>
       <DialogContent className="max-w-2xl">

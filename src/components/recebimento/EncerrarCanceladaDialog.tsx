@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { CampoJustificativa, faltaJustificar } from '@/components/recebimento/CampoJustificativa';
-import { AvisoDeEspera, useAguardando } from '@/components/recebimento/EsperaDaSaida';
+import { CampoJustificativa } from '@/components/recebimento/CampoJustificativa';
+import { AvisoDeEspera } from '@/components/recebimento/EsperaDaSaida';
+import { useAguardando } from '@/lib/recebimento/useAguardando';
 import { useAuth } from '@/contexts/AuthContext';
-import type { PropostaEncerramento } from '@/lib/recebimento/aceite-divergencia';
+import { faltamNaJustificativa, type PropostaEncerramento } from '@/lib/recebimento/aceite-divergencia';
 
 /**
  * O Omie mostra CANCELADA uma NF que o app já conferiu. O master encerra: a NF sai do recebimento, sem escrever no
@@ -48,7 +49,7 @@ export function EncerrarCanceladaDialog({ numero, proposta, aviso, enviando, onE
         {aviso && <p role="status" className="text-sm text-status-warning">{aviso}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={onFechar} disabled={enviando}>{isMaster ? 'Cancelar' : 'Fechar'}</Button>
-          {isMaster && <Button onClick={() => onEncerrar(justificativa.trim())} disabled={enviando || aguardando || faltaJustificar(justificativa)}>
+          {isMaster && <Button onClick={() => onEncerrar(justificativa.trim())} disabled={enviando || aguardando || faltamNaJustificativa(justificativa) > 0}>
             {enviando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             {enviando ? 'Relendo o Omie (até 1 min)' : 'Encerrar NF cancelada'}
           </Button>}
