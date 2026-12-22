@@ -45,9 +45,9 @@ export interface AvaliacaoOpcao {
   preco_status: StatusPreco;
 }
 
-/** Dias até a sobra acabar: primeiro sai o que já estava na prateleira. */
-function diasEscoamento(excedente: number, giro: number, estoque: number | null | undefined): number {
-  return excedente > 0 ? (Math.max(0, estoque ?? 0) + excedente) / giro : 0;
+/** Dias até a sobra acabar: a compra vai para a prateleira, então antes dela saem o estoque atual E a necessidade. */
+function diasEscoamento(excedente: number, giro: number, estoque: number | null | undefined, necessidade: number): number {
+  return excedente > 0 ? (Math.max(0, estoque ?? 0) + necessidade + excedente) / giro : 0;
 }
 
 export function avaliarOpcao(
@@ -68,7 +68,7 @@ export function avaliarOpcao(
   const temEscoamento = params.demanda_base_diaria != null && d > 0;
   let capital_carrego: number | null;
   if (temEscoamento) {
-    const dias_escoa = diasEscoamento(excedente_base, d, params.estoque_base);
+    const dias_escoa = diasEscoamento(excedente_base, d, params.estoque_base, necessidadeBase);
     capital_carrego = excedente_base * custo_por_base * params.custo_capital_anual * (dias_escoa / 365);
   } else {
     capital_carrego = null;
@@ -103,7 +103,7 @@ export interface DecisaoEmbalagem {
   recomendada: string | null;          // sku_codigo_omie quando a compra é de UMA embalagem; null na mistura
   compra: ItemCompra[];                // o que comprar (fonte da verdade; vazio se indisponível)
   custo_direto: number;                // R$ a pagar pela compra recomendada
-  planos: PlanoCompra[];               // todas as compras comparadas, da melhor p/ a pior
+  planos: PlanoCompra[];               // todas as compras comparadas, por custo total ajustado
   opcoes: AvaliacaoOpcao[];            // cada embalagem sozinha
   excedente_base: number;              // da opção recomendada
   capital_estimado: number | null;     // da opção recomendada
@@ -162,14 +162,19 @@ export function escolherEmbalagemEconomica(input: {
   const planos = [...puros, ...misturas(necessidade_base, validas, params, precoReposicaoPorBase)]
     .sort((a, b) => a.custo_total_ajustado - b.custo_total_ajustado || a.excedente_base - b.excedente_base);
 
-  const melhor = planos[0];
+  // Pagar mais no caixa para levar menos (ou o mesmo) nunca é recomendação, por mais que a sobra demore a girar.
+  const pior = (a: PlanoCompra) =>
+    planos.some((b) => b.custo_direto < a.custo_direto - 0.005 && b.excedente_base >= a.excedente_base);
+  const viaveis = planos.filter((a) => !pior(a));
+
+  const melhor = viaveis[0];
   let status: StatusDecisao = 'ok';
   let escolhido = melhor;
 
   // Guard de overbuy marginal (só com giro): se a melhor gera sobra e ganha da compra de MENOR sobra por menos que
   // o limiar, não vale. Menor sobra, e não sobra zero: com necessidade fracionária nenhuma casa exato. [codex P1]
   if (temEscoamento && melhor.excedente_base > 0) {
-    const conservadora = planos.reduce((best, a) => (a.excedente_base < best.excedente_base ? a : best), melhor);
+    const conservadora = viaveis.reduce((best, a) => (a.excedente_base < best.excedente_base ? a : best), melhor);
     if (
       conservadora !== melhor &&
       conservadora.custo_total_ajustado - melhor.custo_total_ajustado < params.limiar_minimo_economia_rs
@@ -185,7 +190,9 @@ export function escolherEmbalagemEconomica(input: {
   // Vantagem da escolhida sobre a melhor alternativa (clamp 0: no caso marginal a escolhida é a mais cara).
   const alternativa = planos.find((p) => p !== escolhido);
   const economia_vs_alternativa = alternativa
-    ? Math.max(0, alternativa.custo_total_ajustado - escolhido.custo_total_ajustado)
+    ? Math.max(0, pior(alternativa)
+      ? alternativa.custo_direto - escolhido.custo_direto
+      : alternativa.custo_total_ajustado - escolhido.custo_total_ajustado)
     : 0;
   // Só é dinheiro de caixa quando a diferença é a dos custos diretos; senão embute carrego e sobra estimados.
   if (alternativa && Math.abs(economia_vs_alternativa - (alternativa.custo_direto - escolhido.custo_direto)) > 0.005) {
@@ -196,7 +203,7 @@ export function escolherEmbalagemEconomica(input: {
   if (escolhido.excedente_base > 0 && escolhido.credito_reposicao > 0) flags.push('sobra_antecipa_compra');
   if (temEscoamento && params.estoque_base == null) flags.push('estoque_nao_lido');
   const dias_escoamento_sobra = escolhido.excedente_base > 0 && temEscoamento
-    ? diasEscoamento(escolhido.excedente_base, params.demanda_base_diaria as number, params.estoque_base)
+    ? diasEscoamento(escolhido.excedente_base, params.demanda_base_diaria as number, params.estoque_base, necessidade_base)
     : null;
 
   return {
@@ -225,7 +232,9 @@ function misturas(
       const qtdMaior = Math.floor(necessidade / maior.fator_para_base);
       const resto = necessidade - qtdMaior * maior.fator_para_base;
       if (qtdMaior === 0 || resto <= 0) continue; // cai em compra de uma embalagem só
-      const r = avaliarOpcao(resto, menor, params, precoReposicaoPorBase);
+      // Os galões desta mesma compra também saem antes da sobra do quartinho.
+      const fila = { ...params, estoque_base: Math.max(0, params.estoque_base ?? 0) + necessidade - resto };
+      const r = avaliarOpcao(resto, menor, fila, precoReposicaoPorBase);
       if (!r) continue;
       const custoMaior = qtdMaior * (maior.preco as number);
       planos.push({
@@ -253,7 +262,7 @@ export function descreverCompra(itens: ItemCompra[], rotulo: (sku: string) => st
  * Unidades do Omie (litro, nos WP) por unidade-base (QT = 0,81 L). Mesmo critério de coerência do motor (`conv`): sem a
  * litragem do grupo INTEIRO, ou com u/fator diferente entre os membros, a unidade é desconhecida → null.
  */
-function litragemDaBase(membros: { fator_para_base: number; unidades_omie: number | null }[]): number | null {
+export function litragemDaBase(membros: { fator_para_base: number; unidades_omie: number | null }[]): number | null {
   const porBase = membros.map((m) => (m.unidades_omie ?? NaN) / m.fator_para_base);
   const base = porBase[0];
   return porBase.every((b) => Number.isFinite(b) && b > 0 && Math.abs(b - base) < 1e-9) ? base : null;
@@ -261,6 +270,10 @@ function litragemDaBase(membros: { fator_para_base: number; unidades_omie: numbe
 
 /** O cálculo roda todo dia, mas só regrava SKU com venda em 90 dias; passou disso, o número é de outra época. */
 const GIRO_VALIDADE_DIAS = 3;
+
+export function giroEhAtual(calculado_em: string | null, agoraMs: number): boolean {
+  return calculado_em != null && agoraMs - Date.parse(calculado_em) <= GIRO_VALIDADE_DIAS * 86_400_000;
+}
 
 /**
  * Giro diário do grupo em unidade-base. `sku_parametros.demanda_media_diaria` vem na unidade do Omie, não em embalagens.
@@ -272,8 +285,7 @@ export function giroEmUnidadeBase(
 ): number | null {
   const base = litragemDaBase(membros);
   if (base == null) return null;
-  const atuais = membros.filter((m) => m.demanda_omie != null && m.calculado_em != null
-    && agoraMs - Date.parse(m.calculado_em) <= GIRO_VALIDADE_DIAS * 86_400_000);
+  const atuais = membros.filter((m) => m.demanda_omie != null && giroEhAtual(m.calculado_em, agoraMs));
   if (atuais.length === 0) return null;
   const giro = atuais.reduce((soma, m) => soma + Number(m.demanda_omie), 0) / base;
   return Number.isFinite(giro) && giro >= 0 ? giro : null;

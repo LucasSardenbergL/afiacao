@@ -65,12 +65,24 @@ describe('useEmbalagemConsulta — giro e custo de capital', () => {
     tabelas.sku_parametros = [];
     const g = await ler();
     expect(g.demanda_base).toBeNull();
+    expect(g.sem_giro_motivo).toBe('calculo_parado'); // nenhum SKU recalculado, de grupo nenhum
     expect(g.cm_disponivel).toBe(true); // o custo de capital é da empresa, não some com o giro
   });
 
   it('giro que parou de ser recalculado não conta', async () => {
     tabelas.sku_parametros[0].ultima_atualizacao_calculo = '2026-05-15T09:00:00Z';
     expect((await ler()).demanda_base).toBeCloseTo(4, 6);
+  });
+
+  it('sem giro: distingue falta de venda de litragem ausente', async () => {
+    tabelas.sku_parametros.forEach((p) => { p.demanda_media_diaria = null; });
+    expect((await ler()).sem_giro_motivo).toBe('sem_venda'); // o cálculo rodou hoje
+    tabelas.sku_embalagem_equivalencia[1].unidades_omie_por_embalagem = null;
+    expect((await ler()).sem_giro_motivo).toBe('litragem');
+  });
+
+  it('com giro não há motivo a explicar', async () => {
+    expect((await ler()).sem_giro_motivo).toBeNull();
   });
 
   it('custo de capital incompleto: indisponível, não zero', async () => {

@@ -32,8 +32,8 @@ describe('avaliarOpcao', () => {
 
   it('capital de carrego do excedente é descontado quando há demanda', () => {
     const a = avaliarOpcao(1, { ...GL, preco: 30 }, { custo_capital_anual: 0.5, limiar_minimo_economia_rs: 5, demanda_base_diaria: 0.02 });
-    expect(a!.capital_carrego).toBeCloseTo(3 * 7.5 * 0.5 * (150 / 365), 4);
-    expect(a!.custo_total_ajustado).toBeCloseTo(30 + 3 * 7.5 * 0.5 * (150 / 365), 4);
+    expect(a!.capital_carrego).toBeCloseTo(3 * 7.5 * 0.5 * (200 / 365), 4);
+    expect(a!.custo_total_ajustado).toBeCloseTo(30 + 3 * 7.5 * 0.5 * (200 / 365), 4);
   });
 
   it('retorna null quando preço ausente ou fator inválido', () => {
@@ -186,8 +186,8 @@ const GL_WP01: OpcaoEmbalagem = { sku_codigo_omie: 'GL_WP01', fator_para_base: 4
 const BASE_GL = 306.4977 / 4; // 76.624425 = melhor custo/base do grupo
 const paramsWP01 = (over: Partial<ParamsEmbalagem> = {}): ParamsEmbalagem =>
   ({ custo_capital_anual: 0.3, limiar_minimo_economia_rs: 5, demanda_base_diaria: 0.2244, ...over });
-const carrego = (exc: number, custoBase: number, cm: number, demanda: number) =>
-  exc * custoBase * cm * ((exc / demanda) / 365);
+const carrego = (exc: number, custoBase: number, cm: number, demanda: number, necessidade: number) =>
+  exc * custoBase * cm * ((necessidade + exc) / demanda / 365);
 
 describe('v1.1 — crédito de reposição da sobra', () => {
   it('WP01 real, necessidade 2: GL vence (sobra de 2 QT antecipa a próxima compra)', () => {
@@ -199,7 +199,7 @@ describe('v1.1 — crédito de reposição da sobra', () => {
     expect(r.recomendada).toBe('GL_WP01');
     expect(r.status).toBe('ok');
     expect(r.flags).toContain('sobra_antecipa_compra');
-    const totalGL = 306.4977 + carrego(2, BASE_GL, 0.3, 0.2244) - 2 * BASE_GL;
+    const totalGL = 306.4977 + carrego(2, BASE_GL, 0.3, 0.2244, 2) - 2 * BASE_GL;
     expect(r.economia_vs_alternativa).toBeCloseTo(2 * 81.7068 - totalGL, 4); // ≈ R$9,04
   });
 
@@ -303,7 +303,7 @@ describe('v1.1 — crédito de reposição da sobra', () => {
       opcoes: [QT_WP01, GL_WP01],
       params: paramsWP01(),
     });
-    expect(comSobra.dias_escoamento_sobra).toBeCloseTo(2 / 0.2244, 4);
+    expect(comSobra.dias_escoamento_sobra).toBeCloseTo((2 + 2) / 0.2244, 4);
 
     const marginal = escolherEmbalagemEconomica({
       necessidade_base: 1,
@@ -335,7 +335,7 @@ describe('v1.1 — crédito de reposição da sobra', () => {
     const p: ParamsEmbalagem = { custo_capital_anual: 0.5, limiar_minimo_economia_rs: 5, demanda_base_diaria: 0.02 };
     const a = avaliarOpcao(1, gl, p, 7.5);
     expect(a!.credito_reposicao).toBeCloseTo(3 * 7.5, 6);
-    expect(a!.custo_total_ajustado).toBeCloseTo(30 + carrego(3, 7.5, 0.5, 0.02) - 3 * 7.5, 4);
+    expect(a!.custo_total_ajustado).toBeCloseTo(30 + carrego(3, 7.5, 0.5, 0.02, 1) - 3 * 7.5, 4);
 
     // caller passando preço de reposição acima do custo/base da opção → capado (defesa do invariante)
     const capado = avaliarOpcao(1, gl, { ...p, demanda_base_diaria: 2 }, 99);

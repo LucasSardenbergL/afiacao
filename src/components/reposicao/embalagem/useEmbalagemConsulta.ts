@@ -7,7 +7,7 @@ import type { Tables } from '@/integrations/supabase/types';
 // Spec: docs/superpowers/specs/2026-06-04-embalagem-economica-design.md
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import { estoqueEmUnidadeBase, giroEmUnidadeBase, type StatusPreco } from '@/lib/reposicao/embalagem-helpers';
+import { estoqueEmUnidadeBase, giroEhAtual, giroEmUnidadeBase, litragemDaBase, type StatusPreco } from '@/lib/reposicao/embalagem-helpers';
 
 interface EquivRow { grupo_id: string; sku_codigo_omie: string; unidade_base: string; fator_para_base: number; unidades_omie_por_embalagem: number | null; }
 type PrecoRow = Pick<Tables<'sku_preco_fornecedor_capturado'>, 'sku_codigo_omie' | 'preco' | 'capturado_em' | 'status'>;
@@ -27,6 +27,7 @@ export interface GrupoEmbalagem {
   titulo: string;
   membros: MembroEmbalagem[];         // ordenado por fator ascendente
   demanda_base: number | null;        // giro ATUAL do grupo em unidade-base/dia (null = sem giro recente)
+  sem_giro_motivo: 'litragem' | 'calculo_parado' | 'sem_venda' | null; // null = há giro
   estoque_base: number | null;        // estoque físico do grupo em unidade-base (null = não lido)
   custo_capital_anual: number;        // decimal (0 quando indisponível)
   cm_disponivel: boolean;
@@ -151,6 +152,9 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
         porGrupo.set(e.grupo_id, a);
       }
 
+      // Nenhum SKU recalculado, de grupo nenhum: suspeita do cálculo diário, não de falta de venda.
+      const algumGiroAtual = [...paramMap.values()].some((p) => giroEhAtual(p.calculado_em, agoraMs));
+
       const grupos: GrupoEmbalagem[] = [];
       for (const [grupo_id, membrosRaw] of porGrupo) {
         if (membrosRaw.length < 2) continue; // grupo de 1 → sem decisão de embalagem
@@ -173,12 +177,16 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
           calculado_em: paramMap.get(m.sku_codigo_omie)?.calculado_em ?? null,
           estoque_omie: estoqueMap.get(m.sku_codigo_omie) ?? null,
         }));
+        const demanda_base = giroEmUnidadeBase(conv, agoraMs);
         grupos.push({
           grupo_id,
           unidade_base: membrosOrd[0].unidade_base,
           titulo: descMap.get(membrosOrd[0].sku_codigo_omie) ?? `Grupo ${grupo_id.slice(0, 8)}`,
           membros,
-          demanda_base: giroEmUnidadeBase(conv, agoraMs),
+          demanda_base,
+          sem_giro_motivo: demanda_base ? null
+            : litragemDaBase(conv) == null ? 'litragem'
+            : algumGiroAtual ? 'sem_venda' : 'calculo_parado',
           estoque_base: estoqueEmUnidadeBase(conv),
           custo_capital_anual: cm_disponivel ? Number(cmPerc) / 100 : 0,
           cm_disponivel,
