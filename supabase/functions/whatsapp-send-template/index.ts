@@ -192,6 +192,11 @@ Deno.serve(async (req) => {
   }>;
   if (linhas.length !== 1) return json({ error: "falha ao reservar envio", detail: "reserva ambígua" }, 500);
   const r = linhas[0];
+  // Virada do dia (SP) durante a decisão (migration 20261222030000): nada reservado, repetir em seguida é seguro.
+  // 429 de propósito: quem ainda não conhece o motivo trata como "tente depois", nunca como enviado/terminal.
+  if (r.resultado === "virada_do_dia") {
+    return json({ error: "virada_do_dia", detail: "o dia virou durante a reserva — nada foi enviado; tente de novo" }, 429);
+  }
   if (r.resultado === "teto_excedido") {
     return json({ error: "teto_diario", detail: "teto diário de templates atingido — tente amanhã" }, 429);
   }

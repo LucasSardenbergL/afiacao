@@ -92,6 +92,8 @@ Deno.test("desfecho: duplicata é terminal e NÃO conta como enviado", () => {
 
 Deno.test("desfecho: só libera o que provadamente não saiu (teto, template inativo)", () => {
   eq(desfechoDoEnvio(429, { error: "teto_diario" }), { desfecho: null, motivo: "teto_diario" });
+  // virada do dia na reserva: motivo PRÓPRIO, retentável (não fingir teto estourado)
+  eq(desfechoDoEnvio(429, { error: "virada_do_dia" }), { desfecho: null, motivo: "virada_do_dia" });
   eq(desfechoDoEnvio(409, { error: "template inativo (aguardando aprovação Meta?)" }), { desfecho: null, motivo: "template_inativo" });
 });
 

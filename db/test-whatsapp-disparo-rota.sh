@@ -225,6 +225,8 @@ INSERT INTO public.user_roles VALUES ('$S','employee'),('$U','customer'),('$M','
 SQL
 
 MIG="$REPO_ROOT/supabase/migrations/20261213120000_whatsapp_disparo_rota.sql"
+# follow-up: motivo próprio da virada do dia na reserva (WT432 ⇒ virada_do_dia), aplicada logo depois da do PR-6
+MIG_VIRADA="$REPO_ROOT/supabase/migrations/20261222030000_whatsapp_reserva_virada_do_dia.sql"
 QUIETO=0; PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); [ "$QUIETO" = 1 ] || echo "  ✅ $1"; }
 bad() { FAIL=$((FAIL+1)); [ "$QUIETO" = 1 ] || echo "  ❌ $1"; }
@@ -270,6 +272,10 @@ if P -q -1 -f "$MIG" > "$SAB/g.log" 2>&1; then bad "G PRE não pegou corpo alhei
 else tem "G PRE aborta com corpo alheio vivo" "$(cat "$SAB/g.log")" "PRE FALHOU: public.whatsapp_disparo_rota_reservar"; fi
 q "DROP FUNCTION public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[]);" >/dev/null
 P -q -1 -f "$MIG" >/dev/null
+P -q -1 -f "$MIG_VIRADA" > "$SAB/v.log" 2>&1 || { bad "A0c migration da virada do dia falhou: $(grep -m3 -E 'ERROR|FALHOU' "$SAB/v.log")"; exit 1; }
+ok "A0c migration da virada do dia aplica sobre a do PR-6 (PRE + corpo + PÓS)"
+if P -q -1 -f "$MIG_VIRADA" > "$SAB/v2.log" 2>&1; then ok "A0d re-aplicação da migration da virada idempotente"
+else bad "A0d re-aplicação da virada falhou: $(head -c 600 "$SAB/v2.log")"; fi
 
 # ══════════════════════════════════════════════════════════════════
 # ZONA 3 — SEEDS (base limpa por check)
@@ -1747,13 +1753,14 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   base; o=$(fuso_vespera); instr 4 "$o"; ate_vespera "$o"
   eq "D4.W14b proposta: o dia vira DURANTE a espera pós-v_ref ⇒ prazo_divergente (revisão PR-6)" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:prazo_divergente"
   desinstr
-  # Codex D4-r10 #2: nas demais origens, a virada do dia na espera pós-v_ref recusa RETENTÁVEL (WT429 ⇒ teto_excedido)
+  # Codex D4-r10 #2: nas demais origens, a virada do dia na espera pós-v_ref recusa RETENTÁVEL — com motivo PRÓPRIO
+  # (WT432 ⇒ virada_do_dia, migration 20261222030000; antes saía como teto_excedido)
   base; instr 4 "$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 3600 + 43200) % 86400) - 43200")"
   eq "D4.W20 controle: rota com espera pós-v_ref, meia-noite (fuso de teste) longe ⇒ reservado" "$(tpl "rota:20" "$K1" "+55$K1" rota "$S" colacor_terceiro)" "reservado"
   desinstr
   base; o=$(fuso_vespera); instr 4 "$o"; ate_vespera "$o"
   eq "D4.W20b rota: o dia vira DURANTE a espera pós-v_ref ⇒ recusa retentável, nada gravado (Codex D4-r10 #2)" \
-     "$(tpl "rota:20" "$K1" "+55$K1" rota "$S" colacor_terceiro)/$(q "SELECT count(*) FROM public.whatsapp_template_sends WHERE dedupe_key = 'rota:20'")" "teto_excedido/0"
+     "$(tpl "rota:20" "$K1" "+55$K1" rota "$S" colacor_terceiro)/$(q "SELECT count(*) FROM public.whatsapp_template_sends WHERE dedupe_key = 'rota:20'")" "virada_do_dia/0"
   desinstr
   # Codex D4-r10 #1: o portão do motor reconfere a dispensa pelo limite inferior (retry recente sobre 1ª reserva vencida)
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
