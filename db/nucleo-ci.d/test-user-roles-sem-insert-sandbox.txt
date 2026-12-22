@@ -1,0 +1,3 @@
+# Autorização: sandbox_exec* (LOGIN+BYPASSRLS) criava master por INSERT em user_roles. Login real antes/depois, app
+# preservado, PÓS recusa PUBLIC/papel novo/sem RLS/vazio. 8 sabotagens INLINE com controle antes/depois.
+db/test-user-roles-sem-insert-sandbox.sh 35

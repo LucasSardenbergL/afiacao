@@ -43,3 +43,11 @@ Aplico `db/aplicar-sql-acl-allowlist.sql` pelo `db:aplicar` **depois do merge**,
 ## Codex
 
 Fecho de autorização no caminho mais poderoso do banco: **revisão independente pendente** junto com a da fila (#2702), quando a cota reabrir (03/10 19:11). Caminho B: a prova PG17 falsificável cobre o intervalo.
+
+## Continuação (2026-12-22): `user_roles` também herdou o INSERT
+
+O mesmo default ACL deu `INSERT` em `public.user_roles` aos dois `sandbox_exec*`. Com BYPASSRLS e sem trigger na tabela, quem usa esses papéis **cria um master**. Medido em prod pelo psql-ro e provado no PG17 com login real (`db/test-user-roles-sem-insert-sandbox.sh`, 35 asserts, dois locales). Sem sinal de uso: havia 1 master, de 2026-04-21.
+
+- **Fecho:** `db/2026-12-22-user-roles-sem-insert-sandbox.sql` revoga só esse INSERT. O SELECT deles e o caminho do app ficam.
+- **Quem usa os papéis:** o nome e o ref do projeto apontam para o builder do Lovable, mas não há prova de uso: `pg_stat_statements` é negado ao `claude_ro` e a busca na web não achou o papel. O `query_database` do MCP entra como `postgres`, então não é afetado.
+- **Continua aberto:** `INSERT` em `profiles` com `is_employee = true` faz `auto_assign_user_role()` conceder `employee` (assert B10); o papel com o ref executa 533 funções SECURITY DEFINER de `public`, não auditadas; e o default ACL segue dando INSERT em toda tabela nova.
