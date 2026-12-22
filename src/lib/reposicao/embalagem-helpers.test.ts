@@ -72,8 +72,20 @@ describe('escolherEmbalagemEconomica', () => {
   });
 
   it('escoamento lento: o carrego come o crédito da sobra → QT', () => {
-    // GL absoluto mais barato (9 < 10), MAS demanda quase nula → a sobra leva ~3000
-    // dias a escoar → carrego (R$27,7) engole o crédito (R$6,75) → conservador.
+    // GL mais barato por unidade-base (3 < 10), MAS demanda quase nula → a sobra leva ~4000
+    // dias a escoar → carrego (R$49) engole o crédito (R$9) → conservador.
+    const r = escolherEmbalagemEconomica({
+      necessidade_base: 1,
+      opcoes: [
+        { sku_codigo_omie: 'QT', fator_para_base: 1, preco: 10, preco_status: 'ok' },
+        { sku_codigo_omie: 'GL', fator_para_base: 4, preco: 12, preco_status: 'ok' },
+      ],
+      params: params({ custo_capital_anual: 0.5, demanda_base_diaria: 0.001 }),
+    });
+    expect(r.recomendada).toBe('QT');
+  });
+
+  it('piso: galão mais barato que UM quartinho vence mesmo com escoamento lento', () => {
     const r = escolherEmbalagemEconomica({
       necessidade_base: 1,
       opcoes: [
@@ -82,7 +94,8 @@ describe('escolherEmbalagemEconomica', () => {
       ],
       params: params({ custo_capital_anual: 0.5, demanda_base_diaria: 0.001 }),
     });
-    expect(r.recomendada).toBe('QT');
+    expect(r.recomendada).toBe('GL');
+    expect(r.status).toBe('ok');
   });
 
   it('economia abaixo do limiar não empurra overbuy (marginal → recomenda a sem excedente)', () => {

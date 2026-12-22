@@ -71,7 +71,7 @@ describe('estoque atual entra no prazo da sobra', () => {
     expect(compra(wp69(11))).toBe('2× GL + 3× QT');
   });
   it('na mistura, os galões da própria compra também saem antes da sobra do quartinho', () => {
-    const d = decidir(5.5, 90, 330, 0.5, 2);
+    const d = decidir(5.5, 90, 355, 0.5, 2);
     expect(compra(d)).toBe('1× GL + 2× QT');
     expect(d.excedente_base).toBeCloseTo(0.5, 9);
     expect(d.dias_escoamento_sobra).toBeCloseTo((2 + 5.5 + 0.5) / 0.5, 6);
