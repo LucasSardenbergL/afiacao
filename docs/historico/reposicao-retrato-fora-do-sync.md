@@ -179,3 +179,25 @@ O SKU a menos não vem da correção: dos 116 retratos com mais de 24 h, 0 são 
 nada foi suprimido. O provável é um item sem preço (o total não mudou e agora nenhum item está sem preço), mas **não
 foi identificado**: cada run apaga e refaz os pedidos do dia. O primeiro clique, às 14:58Z, falhou no sync de estoque
 (Omie `REDUNDANT`, pág. 55/75) e o botão não recalculou, como desenhado.
+
+## Revisão retroativa com o Fable e a saída que faltava na tela (2026-12-22)
+
+Revisão adversarial do motor inteiro pelo Fable, a pedido do founder, sem as conclusões anteriores no briefing: **0 P1,
+1 P2 novo**, 1 P2 já aceito acima (membro ativo com posição congelada) e 6 P3. Nenhum caminho de compra a mais. Fable
+também é Claude: a do Codex continua pendente.
+
+**P2 novo, a tela mandava fazer o que ela não fazia.** O alerta dizia "desative o membro em Embalagem econômica", mas
+nada no app escrevia em `sku_embalagem_equivalencia`: grupo travado só saía por SQL. Agora:
+- Embalagem econômica marca o membro inativo ou com número velho e tem **Desativar no grupo**, com confirmação que mostra
+  o último número lido (o motor deixa de contá-lo) e avisa se o catálogo ainda está ativo, caso em que o cron diário
+  `reposicao-embalagem-cadastro-wp-daily` recoloca o membro. A menor embalagem do grupo (âncora) nunca ganha o botão.
+- O alerta de Pedidos aponta **qual** embalagem tem o número velho e desde quando. A regra é
+  `src/lib/reposicao/membro-embalagem-retrato.ts`, espelho do voto do motor: **mudou o voto, mude o espelho**.
+- `inventory_position` só é lida por quem tem capacidade de custo; sem ela a posição congelada não aparece e o aviso diz isso.
+
+Prova de que a saída destrava: bloco `S1` do harness do gate (desativou → compra 10; voltou → trava de novo).
+
+**P3 abertos, 0 caso em prod, para uma migration única junto com o Codex:** estoque sem data e alto não loga
+(`sku_estoque_atual.ultima_sincronizacao` NULL); com `v_retrato_ref` NULL a posição sem data de inativo ainda vota; seed
+fresco e alto calado; data no futuro vira referência e suprime quase tudo; inativo zerado e velho com pedido recente do app
+trava mesmo sem a janela recuar; o assert `suprimidos_n = log` é tautológico e a 2ª camada não tem prova isolada.

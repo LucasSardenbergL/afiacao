@@ -20,6 +20,8 @@ import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { EmptyState } from '@/components/EmptyState';
 import { escolherEmbalagemEconomica } from '@/lib/reposicao/embalagem-helpers';
 import { useEmbalagemConsulta, type GrupoEmbalagem } from '@/components/reposicao/embalagem/useEmbalagemConsulta';
+import { MembroRetratoAcoes } from '@/components/reposicao/embalagem/MembroRetratoAcoes';
+import { useMembrosRetrato, type MembroRetrato } from '@/components/reposicao/embalagem/useMembrosRetrato';
 import { PrecoEmbalagemDialog } from '@/components/reposicao/embalagem/PrecoEmbalagemDialog';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 
@@ -30,7 +32,12 @@ function formatBRL(v: number | null | undefined) {
   return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(v ?? 0));
 }
 
-function GrupoCard({ grupo, limiar }: { grupo: GrupoEmbalagem; limiar: number }) {
+function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
+  grupo: GrupoEmbalagem;
+  limiar: number;
+  retratos: MembroRetrato[];
+  podeAgir: boolean;
+}) {
   const [necessidadeStr, setNecessidadeStr] = useState('1');
   const [dialogOpen, setDialogOpen] = useState(false);
   const necessidade = Number(necessidadeStr.replace(',', '.'));
@@ -91,6 +98,9 @@ function GrupoCard({ grupo, limiar }: { grupo: GrupoEmbalagem; limiar: number })
                 )}
                 {m.preco_status === 'stale' && <span className="text-status-warning text-xs"> · ⚠ desatualizado</span>}
               </div>
+              {retratos.filter((r) => r.sku_codigo_omie === m.sku_codigo_omie).map((r) => (
+                <MembroRetratoAcoes key={r.sku_codigo_omie} empresa={EMPRESA} membro={r} podeAgir={podeAgir} />
+              ))}
             </div>
           ))}
         </div>
@@ -177,6 +187,7 @@ function GrupoCard({ grupo, limiar }: { grupo: GrupoEmbalagem; limiar: number })
 
 export default function AdminReposicaoEmbalagem() {
   const { grupos, limiar, isLoading, isError } = useEmbalagemConsulta(EMPRESA);
+  const { data: retratos, isError: retratosFalhou } = useMembrosRetrato(EMPRESA);
   const { isStaff } = useAuth();
   const queryClient = useQueryClient();
 
@@ -308,8 +319,19 @@ export default function AdminReposicaoEmbalagem() {
         />
       ) : (
         <div className="space-y-3">
+          {retratosFalhou && (
+            <div className="text-status-warning text-sm">
+              Não foi possível ler a situação das embalagens no Omie. Recarregue para ver as inativas e poder desativá-las.
+            </div>
+          )}
           {grupos.map((g) => (
-            <GrupoCard key={g.grupo_id} grupo={g} limiar={limiar} />
+            <GrupoCard
+              key={g.grupo_id}
+              grupo={g}
+              limiar={limiar}
+              retratos={(retratos ?? []).filter((r) => r.grupo_id === g.grupo_id)}
+              podeAgir={isStaff}
+            />
           ))}
         </div>
       )}

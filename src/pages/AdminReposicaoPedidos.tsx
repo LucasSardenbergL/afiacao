@@ -27,6 +27,7 @@ import { estadoDeLeitura, naoConsegui, desatualizado, type EstadoSemLeitura } fr
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
 import { toast } from 'sonner';
 import { useMutationComRegistro } from '@/components/execucoes/useMutationComRegistro';
+import { AvisoGrupoRetratoAntigo } from '@/components/reposicao/pedidos/AvisoGrupoRetratoAntigo';
 import { UltimaExecucao } from '@/components/execucoes/UltimaExecucao';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -838,7 +839,9 @@ export default function AdminReposicaoPedidos() {
     retrato: supRetratoQtd,
   } = contarSuprimidosPorMotivo(supUltimoRun);
   // Grupo travado por membro fora do sync: Sincronizar NÃO resolve (o sync não renova membro que saiu da listagem nem o que tem saldo ou item de PO ilegível).
-  const supGrupoRetratoQtd = supUltimoRun.filter((s) => s.motivo === 'grupo_membro_retrato_fora_do_sync').length;
+  const ancorasGrupoRetrato = supUltimoRun
+    .filter((s) => s.motivo === 'grupo_membro_retrato_fora_do_sync')
+    .map((s) => String(s.sku_codigo_omie));
   const supTotal24h = suprimidos?.total24h ?? 0;
   const ultimoSupEm = supUltimoRun[0]?.criado_em ?? null;
 
@@ -1334,14 +1337,7 @@ export default function AdminReposicaoPedidos() {
               que tiverem saldo real entram no ciclo; os genuinamente zerados voltam a comprar sozinhos assim que o
               sync confirmar.
             </p>
-            {supGrupoRetratoQtd > 0 && (
-              <p className="mb-2 text-sm">
-                <strong>Grupo com retrato antigo:</strong> o sync deixou de renovar um equivalente (galão) por um de
-                dois motivos. Se ele saiu do Omie, desative o membro em Reposição → Embalagem econômica ou corrija o
-                cadastro no Omie. Se ele tem saldo ou item de pedido de compra aberto com quantidade que o
-                sync não consegue ler, corrija a quantidade no Omie. Até lá, o grupo seguirá fora da compra.
-              </p>
-            )}
+            <AvisoGrupoRetratoAntigo empresa={EMPRESA} ancoras={ancorasGrupoRetrato} />
             <ul className="list-disc pl-5 space-y-0.5 text-sm">
               {supUltimoRun.slice(0, 10).map((s) => (
                 <li key={s.sku_codigo_omie}>
