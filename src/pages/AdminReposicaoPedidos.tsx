@@ -1,6 +1,6 @@
 import type { Tables } from '@/integrations/supabase/types';
 import { linhasCom, type ComColunas } from '@/lib/reposicao/linha-view';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -58,6 +58,7 @@ import { ehAcessoNegado, frescorDoDetector, normalizarCandidatos, normalizarMarc
 import { useAuth } from '@/contexts/AuthContext';
 import { track } from '@/lib/analytics';
 import { createLeadingTrailingThrottle } from '@/lib/leading-trailing-throttle';
+import { afetadaPorEventoDePedido, intervaloDeContingencia } from '@/components/reposicao/pedidos/cadencia';
 import { mesclarAprovadosSemDisparo, ordenarFilaDoDia, resumirFilaDoDia } from '@/components/reposicao/pedidos/fila-do-dia';
 import { DataHealthBanner } from '@/components/dataHealth/DataHealthBanner';
 import { ForaDoMotorBadge } from '@/components/reposicao/foraDoMotor/ForaDoMotorBadge';
@@ -118,6 +119,68 @@ function FrescorEstoqueLive({ ultimaSync, semLeitura }: { ultimaSync: string | n
 /** Marca no `history.state` da entrada que ESTA tela empurrou ao abrir o detalhe. */
 const DETALHE_EMPILHADO = 'detalhePedidoEmpilhado';
 
+/**
+ * Card do PO sumido COM o relógio do frescor do detector. O tique de 60s mora AQUI, não na página:
+ * antes, `setAgoraMs` na página re-renderizava a tela inteira (fila, atenção, portal) a cada minuto só
+ * para a idade deste card andar (revisão Codex 2026-12-19, velocidade). O cálculo é o mesmo.
+ */
+function PoSumidoCardLive({
+  candidatos,
+  falhaApuracao,
+  apurando,
+  negado,
+  posSumidos,
+  marcador,
+  marcadorFalhou,
+  listaAtualizadaEm,
+  marcadorAtualizadoEm,
+}: {
+  candidatos: PoCandidato[];
+  falhaApuracao: boolean;
+  apurando: boolean;
+  negado: boolean;
+  posSumidos: PoCandidato[] | undefined;
+  marcador: MarcadorPos | null | undefined;
+  marcadorFalhou: boolean;
+  listaAtualizadaEm: number;
+  marcadorAtualizadoEm: number;
+}) {
+  // [FRESCOR] Tique próprio para a idade do marcador AVANÇAR sem depender de resposta do servidor.
+  // O TanStack pausa o polling quando a aba fica oculta ou a rede cai — a query fica `paused`, NÃO
+  // vira `error`, e o dado anterior permanece; refetch-on-focus está desligado no app inteiro. Sem
+  // este tique, o card exibiria "22h" indefinidamente enquanto o detector envelhece de verdade.
+  // 60s é a granularidade do refetch e sobra para uma medida em horas.
+  // O estado É o relógio (e não um contador de tiques): assim ele é usado de verdade no cálculo.
+  const [agoraMs, setAgoraMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setAgoraMs(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Há quanto tempo a resposta mais VELHA das duas chegou (relógio local dos dois lados, então imune
+  // ao offset da máquina). A mais velha, e não a da fonte exata, de propósito: quando divergem, o
+  // pessimista grita mais cedo — o lado certo para errar aqui. `dataUpdatedAt` é 0 antes da primeira
+  // resposta; aí não há deriva a somar.
+  const carimbos = [listaAtualizadaEm, marcadorAtualizadoEm].filter((t) => t > 0);
+  // `Math.max(0, …)` porque `agoraMs` só anda de 60 em 60s: numa resposta recém-chegada ele ainda é
+  // o relógio do tique anterior, e a diferença sairia negativa.
+  const derivaLocalMs = carimbos.length > 0 ? Math.max(0, agoraMs - Math.min(...carimbos)) : 0;
+  const frescor: Frescor = negado
+    ? { estado: 'nao_autorizado' }
+    : frescorDoDetector(
+        // Com a lista em FALHA, o carimbo que veio com ela descreve o passado: `apurado_em` ficou
+        // congelado no cache da última apuração bem-sucedida, então a idade calculada seria a
+        // DAQUELE instante e subestimaria a de agora — justamente quando o detector está pior.
+        // Aí só o marcador, lido nesta rodada, responde.
+        falhaApuracao ? [] : (posSumidos ?? []),
+        marcadorFalhou ? null : (marcador ?? null),
+        derivaLocalMs,
+      );
+  return (
+    <PoSumidoCard candidatos={candidatos} frescor={frescor} falhaApuracao={falhaApuracao} apurando={apurando} />
+  );
+}
+
 /* ─── Página principal ─── */
 export default function AdminReposicaoPedidos() {
   const queryClient = useQueryClient();
@@ -163,6 +226,10 @@ export default function AdminReposicaoPedidos() {
     return () => clearInterval(t);
   }, []);
 
+  // Estado do canal Realtime (efeito mais abaixo). Enquanto ele está de pé, o polling das leituras
+  // que ele cobre vira contingência espaçada; caído ou ainda conectando, volta à cadência curta.
+  const [realtimeConectado, setRealtimeConectado] = useState(false);
+
   const { data: pedidos, isLoading, status: statusPedidos, fetchStatus: fetchPedidos } = useQuery({
     queryKey: ['pedidos-ciclo', dataHoje],
     queryFn: async () => {
@@ -204,7 +271,7 @@ export default function AdminReposicaoPedidos() {
         dataHoje,
       );
     },
-    refetchInterval: 30_000,
+    refetchInterval: intervaloDeContingencia(realtimeConectado, 30_000),
   });
   // A FATIA, não a query: `estadoDeLeitura` é estrutural (`{status, fetchStatus}`) de propósito, e
   // guardar o resultado inteiro num `const q = useQuery(…)` custaria caro por um motivo que não é
@@ -247,7 +314,7 @@ export default function AdminReposicaoPedidos() {
         (p) => p.status !== 'cancelado' && p.status !== 'cancelado_humano',
       ) as PedidoSugerido[];
     },
-    refetchInterval: 30_000,
+    refetchInterval: intervaloDeContingencia(realtimeConectado, 30_000),
     staleTime: 15_000,
   });
 
@@ -255,26 +322,34 @@ export default function AdminReposicaoPedidos() {
   // O pai não tem ação útil e seu valor_total é a SOMA dos filhos → exibi-lo junto dos
   // filhos dobraria o "valor do ciclo". Os filhos (status normal) seguem visíveis.
   // Usar essa lista derivada tanto no render quanto no contador (consistente).
-  const pedidosCiclo = pedidosVisiveis(pedidos ?? []);
+  // Memoizado (revisão 2026-12-19, velocidade): ordenar/particionar só quando a LISTA muda — não a cada
+  // render da página (abrir uma prévia, um diálogo) — e `ativos` estável deixa o `PedidoRow` memo agir.
+  const pedidosCiclo = useMemo(() => pedidosVisiveis(pedidos ?? []), [pedidos]);
 
   // Separa os pedidos do dia em ativos (lista principal) e terminais (Histórico de hoje,
   // recolhido). Os terminais — cancelado/cancelado_humano/expirado_sem_aprovacao — são o
   // "lixo do dia" que a geração não varre; tirá-los da lista principal limpa a poluição
   // sem apagar nada do banco.
-  const { ativos: ativosBrutos, historico } = particionarCicloHoje(pedidosCiclo);
   // Ordem do que falta fazer (a aprovar → falhou → aprovado sem disparo → disparado), não alfabética.
-  const ativos = ordenarFilaDoDia(ativosBrutos);
-  const resumo = resumirFilaDoDia(ativos);
+  const { ativos, historico, resumo } = useMemo(() => {
+    const { ativos: ativosBrutos, historico: hist } = particionarCicloHoje(pedidosCiclo);
+    const ordenados = ordenarFilaDoDia(ativosBrutos);
+    return { ativos: ordenados, historico: hist, resumo: resumirFilaDoDia(ordenados) };
+  }, [pedidosCiclo]);
 
   // Realtime: o cron de geração, o disparo e o retorno do portal mudam `pedido_compra_sugerido`
   // por fora desta tela. Sem isso a lista esperava o poll de 30s — e um botão "Enviando…" ficava
   // travado depois de o portal já ter respondido. Throttle leading+trailing: a geração mexe em
   // LOTE e cada linha é um evento; o flush colapsa a rajada numa revalidação por janela de 2,5s.
-  // O prefixo ['pedidos-ciclo'] cobre lista, atenção, suprimidos e marcador.
+  // Revisão 2026-12-19 (velocidade): o evento recarrega SÓ o que lê pedido (cadencia.ts) — antes ia o
+  // prefixo inteiro, inclusive o marcador do sync de POs e a fila de PO a baixar, que não mudam com
+  // pedido. E o estado do canal governa o polling: de pé, contingência espaçada; caído, cadência curta.
+  // Ao RECONECTAR revalida uma vez: os eventos da queda se perderam.
   useEffect(() => {
     const throttle = createLeadingTrailingThrottle(() => {
-      void queryClient.invalidateQueries({ queryKey: ['pedidos-ciclo'] });
+      void queryClient.invalidateQueries({ predicate: (q) => afetadaPorEventoDePedido(q.queryKey) });
     }, 2500);
+    let jaConectou = false;
     const channel = supabase
       .channel('gerir-pedidos-realtime')
       .on(
@@ -282,7 +357,15 @@ export default function AdminReposicaoPedidos() {
         { event: '*', schema: 'public', table: 'pedido_compra_sugerido', filter: `empresa=eq.${EMPRESA}` },
         () => throttle.fire(),
       )
-      .subscribe();
+      .subscribe((status: string) => {
+        if (status === 'SUBSCRIBED') {
+          if (jaConectou) throttle.fire();
+          jaConectou = true;
+          setRealtimeConectado(true);
+        } else {
+          setRealtimeConectado(false);
+        }
+      });
     return () => {
       throttle.cancel();
       void supabase.removeChannel(channel);
@@ -311,12 +394,14 @@ export default function AdminReposicaoPedidos() {
   // A fila de atenção é cross-ciclo; o pai split (status='split_em_filhos') por
   // construção nunca entra (pedidoPrecisaAtencao só dispara em falha_envio/portal),
   // mas filtramos por defesa em profundidade — coerente com o render do ciclo.
-  const atencaoVisivel = pedidosVisiveis(atencao ?? []);
+  const atencaoVisivel = useMemo(() => pedidosVisiveis(atencao ?? []), [atencao]);
   // A′ (Codex xhigh): parte a fila em ação-real (vermelho) × barrado-por-mínimo
   // (neutro, benigno). O alarme do topo conta SÓ a vermelha — gate de mínimo de
   // faturamento não é pendência que exige o founder (o motor re-sugere sozinho).
-  const { vermelha: atencaoVermelha, abaixoMinimo: atencaoAbaixoMinimo } =
-    particionarAtencao(atencaoVisivel);
+  const { vermelha: atencaoVermelha, abaixoMinimo: atencaoAbaixoMinimo } = useMemo(
+    () => particionarAtencao(atencaoVisivel),
+    [atencaoVisivel],
+  );
   const atencaoCount = atencaoVermelha.length;
 
   // Deep link cross-ciclo: aceita ?id=N (ou ?pedido=N como alias usado por links do
@@ -429,7 +514,8 @@ export default function AdminReposicaoPedidos() {
       if (error) throw error;
       return { linhas: data ?? [], total24h: count ?? 0 };
     },
-    refetchInterval: 60_000,
+    // Escrita pela MESMA geração que muda os pedidos → o evento de pedido a revalida.
+    refetchInterval: intervaloDeContingencia(realtimeConectado, 60_000),
     staleTime: 30_000,
   });
 
@@ -507,20 +593,6 @@ export default function AdminReposicaoPedidos() {
     staleTime: 30_000,
   });
 
-  // [FRESCOR] Tique próprio para a idade do marcador AVANÇAR sem depender de resposta do servidor.
-  // O TanStack pausa o polling quando a aba fica oculta ou a rede cai — a query fica `paused`, NÃO
-  // vira `error`, e o dado anterior permanece; refetch-on-focus está desligado no app inteiro. Sem
-  // este tique, o card exibiria "22h" indefinidamente enquanto o detector envelhece de verdade: o
-  // mesmo congelamento que esta entrega veio denunciar, um andar acima. 60s é a granularidade do
-  // refetch e sobra para uma medida em horas.
-  // O estado É o relógio (e não um contador de tiques): assim ele é usado de verdade no cálculo,
-  // em vez de existir só para forçar render.
-  const [agoraMs, setAgoraMs] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setAgoraMs(Date.now()), 60_000);
-    return () => clearInterval(id);
-  }, []);
-
   // [PO A BAIXAR] Fila só-leitura: PO que o motor conta "a caminho" com NF já recebida + NF pendente no Omie
   // com proposta da sombra (spec baixa-pedido-compra §19). Mesmo contrato de leitura do bloco acima: chave
   // por principal, sem retry, negado para de polar, falha vira aviso (nunca ausência).
@@ -554,26 +626,6 @@ export default function AdminReposicaoPedidos() {
 
   const negadoPosSumidos = ehAcessoNegado(erroPosSumidos) || ehAcessoNegado(erroMarcador);
   const falhouListaPos = erroPosSumidos != null && !ehAcessoNegado(erroPosSumidos);
-  // Há quanto tempo a resposta mais VELHA das duas chegou (relógio local dos dois lados, então imune
-  // ao offset da máquina). A mais velha, e não a da fonte exata, de propósito: as duas queries têm o
-  // mesmo intervalo e param juntas, e quando divergem o pessimista grita mais cedo — o lado certo
-  // para errar aqui. `dataUpdatedAt` é 0 antes da primeira resposta; aí não há deriva a somar.
-  const carimbos = [listaAtualizadaEm, marcadorAtualizadoEm].filter((t) => t > 0);
-  // `Math.max(0, …)` porque `agoraMs` só anda de 60 em 60s: numa resposta recém-chegada ele ainda é
-  // o relógio do tique anterior, e a diferença sairia negativa.
-  const derivaLocalMs = carimbos.length > 0 ? Math.max(0, agoraMs - Math.min(...carimbos)) : 0;
-  const frescorDetector: Frescor = negadoPosSumidos
-    ? { estado: 'nao_autorizado' }
-    : frescorDoDetector(
-        // Com a lista em FALHA, o carimbo que veio com ela descreve o passado: `apurado_em` ficou
-        // congelado no cache da última apuração bem-sucedida, então a idade calculada seria a
-        // DAQUELE instante e subestimaria a de agora — justamente quando o detector está pior.
-        // Aí só o marcador, lido nesta rodada, responde.
-        falhouListaPos ? [] : (posSumidos ?? []),
-        erroMarcador != null ? null : (marcadorPos ?? null),
-        derivaLocalMs,
-      );
-
   // [FILA] o ÚLTIMO recálculo do motor (limpo OU com supressão), carimbado em reposicao_motor_run pela RPC. A fila
   // ancora AQUI: se o último run teve suprimidos_n=0 (sync já confirmou), a mensagem some na hora — em vez de mostrar
   // o último run que teve supressão, que só grava exceções e ficava preso na janela de 24h. Codex 2026-07-08 (Opção 2).
@@ -590,7 +642,8 @@ export default function AdminReposicaoPedidos() {
       if (error) throw error;
       return (data) ?? null;
     },
-    refetchInterval: 60_000,
+    // Idem: o run do motor nasce na geração do ciclo, junto com os pedidos.
+    refetchInterval: intervaloDeContingencia(realtimeConectado, 60_000),
     staleTime: 30_000,
   });
 
@@ -811,9 +864,14 @@ export default function AdminReposicaoPedidos() {
   // protocolo e valor legítimos por causa de um erro transitório. Sumir não é mais honesto que
   // avisar — o card diz que a informação pode estar desatualizada.
   const poSumidoCard = (
-    <PoSumidoCard
+    <PoSumidoCardLive
       candidatos={poSumidoCandidatos}
-      frescor={frescorDetector}
+      negado={negadoPosSumidos}
+      posSumidos={posSumidos}
+      marcador={marcadorPos}
+      marcadorFalhou={erroMarcador != null}
+      listaAtualizadaEm={listaAtualizadaEm}
+      marcadorAtualizadoEm={marcadorAtualizadoEm}
       falhaApuracao={falhouListaPos}
       // As DUAS apurações entram no "apurando…": se a lista já voltou vazia mas o marcador ainda
       // está em voo, o frescor seria lido como não-apurado e o card diria "não foi possível
