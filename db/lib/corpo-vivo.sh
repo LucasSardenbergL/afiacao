@@ -218,6 +218,10 @@ CV_PREDECESSORAS=(
 #     whatsapp_conversations/whatsapp_template_sends, mas a PRE exige a LINHA do template colacor_proposta_recompra
 #     (seed de dados do PR-1) e o md5 dos corpos que ela mesma cria — o snapshot traz schema, não dados. Prova que
 #     cobre: db/test-whatsapp-disparo-rota.sh (portão, consentimento, tier e ACL reais, com sabotagens, nos dois locales).
+#   · 20261221190000 (reposição · retrato fora do sync no motor) recria gerar_pedidos_sugeridos_ciclo, mas a PRE exige o
+#     corpo de prod da 20261205160000 (md5 f2a94b6d…), que está FORA (acima) — a cadeia chega com o da 20261118
+#     (48ae5fd1…) e a PRE recusa, como deve. Prova que cobre: db/test-gate-estoque-nao-confirmado.sh (fixture viva =
+#     esta migration do CREATE ao fim, 49 asserts, 12 sabotagens) e as irmãs que carregam db/embalagem-motor-rpc.sql.
 CV_FORA=(
   "20261111100000_radar_acompanhamento_pacote_g.sql"
   "20261111134000_radar_posse_pacote_l.sql"
@@ -230,6 +234,7 @@ CV_FORA=(
   "20261205200000_recibo_b1a_edicao_cancelamento_exclusao.sql"
   "20261208230000_recibo_b8_conflito_sem_segundo_pv.sql"
   "20261213120000_whatsapp_disparo_rota.sql"
+  "20261221190000_reposicao_motor_retrato_fora_do_sync.sql"
 )
 _cv_fora() {
   local x
