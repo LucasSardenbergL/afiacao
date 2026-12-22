@@ -79,11 +79,13 @@ export default function AdminReposicaoOportunidades() {
   const [apenasComEconomia, setApenasComEconomia] = useState(true);
   const [ignoradosLocal, setIgnoradosLocal] = useState<Set<number>>(new Set());
   const { embutido, irPara } = useAbasMercado();
-  // Volta ao recorte padrão (todos os cenários, todos os fornecedores, sem exigir economia).
+  // Volta ao recorte padrão (todos os cenários, todos os fornecedores, sem exigir economia) e
+  // desfaz o "Ignorar" local — senão, com todos ignorados, o botão não traz nenhuma linha de volta.
   const limparFiltros = () => {
     setCenariosSelecionados(new Set(CENARIOS.map((c) => c.value)));
     setFiltroFornecedor(ALL);
     setApenasComEconomia(false);
+    setIgnoradosLocal(new Set());
   };
   const [drawerSku, setDrawerSku] = useState<OportunidadeComDecisao | null>(null);
   const [confirmCicloOpen, setConfirmCicloOpen] = useState(false);

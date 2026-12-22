@@ -111,7 +111,6 @@ function KpiCards({ irPara }: { irPara: (aba: AbaMercado) => void }) {
       <button
         type="button"
         onClick={() => irPara("oportunidades")}
-        aria-label="Abrir a aba Oportunidades"
         data-testid="kpi-link-oportunidades-ativas"
         className="text-left rounded-lg transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
@@ -123,11 +122,11 @@ function KpiCards({ irPara }: { irPara: (aba: AbaMercado) => void }) {
           tone="text-status-success"
           border="border-status-success/40"
         />
+        <span className="sr-only">Abrir a aba Oportunidades</span>
       </button>
       <button
         type="button"
         onClick={() => irPara("promocoes")}
-        aria-label="Abrir a aba Promoções"
         data-testid="kpi-link-promocoes-vigentes"
         className="text-left rounded-lg transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
@@ -139,11 +138,11 @@ function KpiCards({ irPara }: { irPara: (aba: AbaMercado) => void }) {
           tone="text-primary"
           border="border-primary/40"
         />
+        <span className="sr-only">Abrir a aba Promoções</span>
       </button>
       <button
         type="button"
         onClick={() => irPara("aumentos")}
-        aria-label="Abrir a aba Aumentos"
         data-testid="kpi-link-aumentos-30d"
         className="text-left rounded-lg transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
@@ -155,11 +154,11 @@ function KpiCards({ irPara }: { irPara: (aba: AbaMercado) => void }) {
           tone="text-status-warning"
           border="border-status-warning/40"
         />
+        <span className="sr-only">Abrir a aba Aumentos</span>
       </button>
       <button
         type="button"
         onClick={() => irPara("negociacao")}
-        aria-label="Abrir a aba Negociação Paralela"
         data-testid="kpi-link-negociacoes-sugeridas"
         className="text-left rounded-lg transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
@@ -171,6 +170,7 @@ function KpiCards({ irPara }: { irPara: (aba: AbaMercado) => void }) {
           tone="text-primary"
           border="border-primary/40"
         />
+        <span className="sr-only">Abrir a aba Negociação Paralela</span>
       </button>
     </div>
   );
