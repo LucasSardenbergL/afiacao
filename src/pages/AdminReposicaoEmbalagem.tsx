@@ -1,7 +1,7 @@
 // Tela avulsa "Embalagem econômica" — consulta de compra MANUAL.
 // Para itens comprados fora do ciclo automático de reposição (ex.: concentrados WP
 // da Sayerlack, que existem em quart e galão): informa-se quanto precisa e o app
-// recomenda qual embalagem sai mais barata por unidade-base. É uma calculadora de
+// recomenda o que comprar (uma embalagem ou a mistura) pelo custo total. É uma calculadora de
 // decisão — a compra é feita no Omie; esta tela não fecha o ciclo (decisão de design,
 // confirmada por consult Codex: não fingir automação que não existe).
 // Spec: docs/superpowers/specs/2026-06-04-embalagem-economica-design.md
@@ -18,7 +18,7 @@ import { Badge } from '@/components/ui/badge';
 import { Package, Info, RefreshCw, Download } from 'lucide-react';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { EmptyState } from '@/components/EmptyState';
-import { escolherEmbalagemEconomica } from '@/lib/reposicao/embalagem-helpers';
+import { descreverCompra, escolherEmbalagemEconomica } from '@/lib/reposicao/embalagem-helpers';
 import { useEmbalagemConsulta, type GrupoEmbalagem } from '@/components/reposicao/embalagem/useEmbalagemConsulta';
 import { EmbalagensDesativadas } from '@/components/reposicao/embalagem/EmbalagensDesativadas';
 import { MembroRetratoAcoes } from '@/components/reposicao/embalagem/MembroRetratoAcoes';
@@ -32,6 +32,8 @@ const EMPRESA = 'oben';
 function formatBRL(v: number | null | undefined) {
   return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(v ?? 0));
 }
+
+const formatQtd = (v: number) => v.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
 
 function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
   grupo: GrupoEmbalagem;
@@ -62,13 +64,13 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
           custo_capital_anual: grupo.custo_capital_anual,
           limiar_minimo_economia_rs: limiar,
           demanda_base_diaria: grupo.cm_disponivel ? grupo.demanda_base : null,
+          estoque_base: grupo.estoque_base,
         },
       }),
     [grupo, necessidade, limiar],
   );
 
-  const recAval = decisao.opcoes.find((o) => o.sku_codigo_omie === decisao.recomendada);
-  const recDesc = decisao.recomendada ? descPorSku[decisao.recomendada] ?? decisao.recomendada : null;
+  const rotulo = (sku: string) => descPorSku[sku] ?? sku;
 
   return (
     <Card>
@@ -132,35 +134,34 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
           </div>
         ) : (
           <div className="rounded-md bg-muted/40 border p-3 text-sm space-y-1">
-            <div className="font-medium">
-              Compre {recAval?.qtd_embalagens ?? 1}× {recDesc}
-            </div>
+            <div className="font-medium">Compre {descreverCompra(decisao.compra, rotulo)}</div>
             <div className="text-muted-foreground">
-              custo {formatBRL(recAval?.custo_direto)}
+              custo {formatBRL(decisao.custo_direto)}
               {decisao.economia_vs_alternativa > 0 && (
-                <> · economiza {formatBRL(decisao.economia_vs_alternativa)} vs a outra embalagem
-                  {decisao.flags.includes('sobra_antecipa_compra') ? ' (ao preço de hoje, contando a sobra como estoque)' : ''}</>
+                <> · {decisao.flags.includes('economia_estimada')
+                  ? `vantagem estimada de ${formatBRL(decisao.economia_vs_alternativa)} sobre a 2ª opção, contando a sobra e o capital parado`
+                  : `${formatBRL(decisao.economia_vs_alternativa)} a menos que a 2ª opção`}</>
               )}
               {decisao.excedente_base > 0 && (
                 <>
-                  {' '}· sobra {decisao.excedente_base} {grupo.unidade_base}
-                  {decisao.flags.includes('sobra_antecipa_compra') && decisao.dias_escoamento_sobra != null
-                    ? ` — vira estoque, escoa em ~${Math.ceil(decisao.dias_escoamento_sobra)}d`
+                  {' '}· sobra {formatQtd(decisao.excedente_base)} {grupo.unidade_base}
+                  {decisao.dias_escoamento_sobra != null
+                    ? ` — acaba em ~${Math.ceil(decisao.dias_escoamento_sobra)}d ${decisao.flags.includes('estoque_nao_lido') ? '(sem contar o estoque atual, que não foi lido)' : 'contando o estoque atual'}`
                     : ''}
                 </>
               )}
             </div>
             <div className="flex flex-wrap gap-2 pt-1">
-              {decisao.opcoes.map((o) => (
-                <Badge key={o.sku_codigo_omie} variant={o.sku_codigo_omie === decisao.recomendada ? 'default' : 'outline'}>
-                  {descPorSku[o.sku_codigo_omie] ?? o.sku_codigo_omie}: {formatBRL(o.custo_por_base)}/{grupo.unidade_base}
-                  {o.preco_status === 'stale' ? ' ⚠' : ''}
+              {decisao.planos.map((p) => (
+                <Badge key={descreverCompra(p.itens, String)} variant={p.itens === decisao.compra ? 'default' : 'outline'}>
+                  {descreverCompra(p.itens, rotulo)}: {formatBRL(p.custo_direto)}
+                  {p.excedente_base > 0 ? ` · sobra ${formatQtd(p.excedente_base)}` : ''}
                 </Badge>
               ))}
             </div>
             {decisao.status === 'marginal' && (
               <div className="text-status-warning text-xs">
-                Ganho marginal — a embalagem maior quase não compensa pra essa quantidade; confira.
+                Quase empate — levar mais renderia menos que {formatBRL(limiar)}, então a indicação é a de menor sobra.
               </div>
             )}
             {decisao.flags.includes('preco_desatualizado') && (
@@ -168,7 +169,9 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
             )}
             {decisao.flags.includes('escoamento_nao_estimado') && (
               <div className="text-muted-foreground text-xs">
-                Sem giro registrado — recomendação pelo menor custo por unidade-base (não estima o carrego da sobra); confira se o item gira antes de levar a embalagem maior.
+{grupo.cm_disponivel
+                  ? 'Sem giro recente de venda — a sobra não entra na conta; a indicação é a compra de menor custo hoje.'
+                  : 'Custo de capital da empresa não cadastrado — a sobra não entra na conta; a indicação é a compra de menor custo hoje.'}
               </div>
             )}
           </div>
@@ -269,7 +272,7 @@ export default function AdminReposicaoEmbalagem() {
         <div>
           <h1 className="text-2xl font-display tracking-tight">Embalagem econômica</h1>
           <p className="text-muted-foreground text-sm">
-            Compare embalagens (ex.: quart × galão) pelo menor custo por unidade-base. Para a compra manual dos concentrados,
+            Compare embalagens (ex.: quart × galão) pelo custo total da compra, sozinhas ou misturadas. Para a compra manual dos concentrados,
             fora do ciclo automático de reposição.
           </p>
         </div>
@@ -304,7 +307,8 @@ export default function AdminReposicaoEmbalagem() {
         <div>
           Os preços vêm do <strong>portal Sayerlack</strong> — “Atualizar do portal” captura todos de uma vez; dá pra
           ajustar manualmente em cada grupo. A quantidade é sempre em <strong>unidade-base</strong> (a menor embalagem).
-          A compra é feita no Omie; esta tela só recomenda <strong>qual embalagem</strong> sai mais barata.
+          A compra é feita no Omie; esta tela só recomenda <strong>o que comprar</strong>. O giro
+          considera só notas de venda: o consumo da tintometria não entra.
         </div>
       </div>
 
