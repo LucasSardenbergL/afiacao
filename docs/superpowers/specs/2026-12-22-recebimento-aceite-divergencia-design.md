@@ -67,8 +67,8 @@ lado `null`, nunca zero. O `pedido` vem **do banco** (itens da intenção), não
 
 RLS ligada, com a regra de armazém do ledger (1.7). ACL por allowlist (`aclexplode`), não por lista de papéis:
 `authenticated`, `service_role` e `claude_ro` só SELECT (GRANT explícito); ninguém mais tem nada. A PÓS prova os dois
-lados: o SELECT de `authenticated` existe e a escrita não. **Contrato com o C2b-ii:** o INSERT acontece com a linha
-da NF já travada (`FOR UPDATE`), porque ele pendura um trigger AFTER INSERT aqui.
+lados: o SELECT de `authenticated` existe e a escrita não. O INSERT acontece com a linha da NF já
+travada (`FOR UPDATE`).
 
 ### 4.2 RPC `aceitar_divergencia_recebimento_nfe`
 
@@ -87,8 +87,8 @@ SECURITY DEFINER, EXECUTE só `service_role`. Numa transação, com a NF em `FOR
 7. intenção de referência = Concluir mais recente, senão Alterar mais recente, com itens (RCB29);
 8. itens do Omie: array não vazio, chaves em conjunto fechado (§5), sequência inteira única, todo campo presente e
    finito (RCB29). Campo ausente num item ativo é leitura inconclusiva: recusa;
-9. o banco calcula e grava as diferenças sobre os mesmos campos do confronto. Sem nenhuma, recusa (RCB33): o
-   caminho é a reconciliação. Teste de paridade: toda divergência conclusiva da edge dá ≥ 1 diferença aqui (P1-2);
+9. o banco calcula e grava as diferenças pela **régua única** (§4.5). Qualquer motivo de inconclusão → recusa
+   (RCB29), mesmo com diferença provada. Nenhuma diferença → recusa (RCB33): o caminho é a reconciliação. Teste de paridade: toda divergência conclusiva da edge dá ≥ 1 diferença aqui (P1-2);
    calcula também `concluir_sem_desfecho` (Concluir pedido sem decisão `nao_enviado` — P1-5);
 10. grava o aceite, a linha `divergencia_aceita` no ledger e o `efetivado`.
 
@@ -100,10 +100,22 @@ SECURITY DEFINER, EXECUTE só `service_role`. Numa transação, com a NF em `FOR
 - `nfe_conferencia_guarda_nf`: `divergencia_aceita_em` só muda por função do dono (REC25), para `authenticated` e
   `service_role`. Não uso `nfe_efetivacao_controle_guarda`, que o C2b-ii recria.
 
+**PRÉ por md5, em toda função recriada:** aborta se o corpo vivo não for o predecessor revisado nem o desta migration.
+Sem isso, reaplicar esta depois da do C2b-ii apagaria o que ela acrescenta em `ler_estado_efetivacao_nfe`.
+
 ### 4.4 Fechar a forja
 
 Arquivo próprio, aplicável sozinho e **antes** do aceite: `db/2026-12-22-recebimento-ledger-sem-insert-sandbox.sql`,
 provado por `db/test-recebimento-ledger-sem-insert-sandbox.sh`.
+
+### 4.5 Régua única (compartilhada com o resolver do C2b-ii)
+
+`nfe_confrontar_itens_recebimento(p_pedido jsonb, p_lido jsonb) RETURNS jsonb`, IMMUTABLE, sem EXECUTE para papel do
+app. Devolve, em separado, `diferencas` e `inconclusivos`, além de `integro` e `itens` (pedido × lido por sequência).
+A tabela de casos é a da §5 do desenho v3 do C2b-ii: conjunto não íntegro não prova diferença; tolerância 1e-9;
+unidade por `upper(btrim())`; `cNaoGerarMovEstoque='S'` é diferença. Acréscimos: unidade em branco vale como ausente;
+pedido malformado lança (a intenção é imutável e já validada). A edge v2.5 conta campo ausente como divergência; aqui
+ele é inconclusão, e é a régua do banco que decide o aceite.
 
 ## 5. Edge `omie-nfe-recebimento`
 
