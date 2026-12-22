@@ -20,6 +20,7 @@ import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { EmptyState } from '@/components/EmptyState';
 import { escolherEmbalagemEconomica } from '@/lib/reposicao/embalagem-helpers';
 import { useEmbalagemConsulta, type GrupoEmbalagem } from '@/components/reposicao/embalagem/useEmbalagemConsulta';
+import { EmbalagensDesativadas } from '@/components/reposicao/embalagem/EmbalagensDesativadas';
 import { MembroRetratoAcoes } from '@/components/reposicao/embalagem/MembroRetratoAcoes';
 import { useMembrosRetrato, type MembroRetrato } from '@/components/reposicao/embalagem/useMembrosRetrato';
 import { PrecoEmbalagemDialog } from '@/components/reposicao/embalagem/PrecoEmbalagemDialog';
@@ -202,6 +203,7 @@ export default function AdminReposicaoEmbalagem() {
     },
     onSuccess: (r) => {
       queryClient.invalidateQueries({ queryKey: ['embalagem-consulta'] });
+      queryClient.invalidateQueries({ queryKey: ['embalagem-membros-retrato'] });
       toast.success('Cadastro sincronizado', {
         description: `${r.cores_elegiveis} cores conferidas · ${r.linhas_inseridas} novas embalagens cadastradas.`,
       });
@@ -329,12 +331,13 @@ export default function AdminReposicaoEmbalagem() {
               key={g.grupo_id}
               grupo={g}
               limiar={limiar}
-              retratos={(retratos ?? []).filter((r) => r.grupo_id === g.grupo_id)}
+              retratos={(retratos?.ativos ?? []).filter((r) => r.grupo_id === g.grupo_id)}
               podeAgir={isStaff}
             />
           ))}
         </div>
       )}
+      <EmbalagensDesativadas membros={retratos?.desativados ?? []} podeAgir={isStaff} />
     </div>
   );
 }
