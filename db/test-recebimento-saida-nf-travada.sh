@@ -39,7 +39,7 @@ tint "nr.cancelada_encerrada_em IS NOT NULL THEN 'nf_cancelada_apos_conferida'"
 pg createdb -T prove $MODELO
 
 # Cenário numa transação desfeita: a ÚLTIMA linha, ou "ERROR:  <sqlstate>".
-C() { local a=(); for s in "$@"; do a+=(-c "$s"); done; PGOPTIONS="-c client_min_messages=error" Pq -v VERBOSITY=sqlstate -c BEGIN "${a[@]}" -c ROLLBACK 2>&1 | grep -vxE 'BEGIN|ROLLBACK|SET|RESET|DO|(INSERT|UPDATE|DELETE|ALTER|CREATE|DROP).*' | tail -1; }
+C() { local a=(); for s in "$@"; do a+=(-c "$s"); done; PGOPTIONS="-c client_min_messages=error -c lc_messages=C" Pq -v VERBOSITY=sqlstate -c BEGIN "${a[@]}" -c ROLLBACK 2>&1 | grep -vxE 'BEGIN|ROLLBACK|SET|RESET|DO|(INSERT|UPDATE|DELETE|ALTER|CREATE|DROP).*' | tail -1; }
 # Linha do ledger há <min> minutos: n operação exec min [detalhe a mais]
 L() { local d="${5:-}"; [ -n "$d" ] || d='{}'; echo "INSERT INTO nfe_efetivacao_tentativas (nfe_recebimento_id,operacao,sucesso,fase,detalhe,execucao_id,epoca,created_at) SELECT id,'$2',true,'resultado',jsonb_build_object('execucao','$3','epoca',greatest(efetivacao_epoca,1))||'$d'::jsonb,'$3',greatest(efetivacao_epoca,1),clock_timestamp()-interval '$4 minutes' FROM nfe_recebimentos WHERE id=$(nf "$1")"; }
 VC() { L "$1" omie_cancelada_vista "$2" "$3" "{\"chave\":\"${5:-${CHP}0$1}\",\"nIdReceb\":${6:-900$1},\"recebido\":\"${4:-N}\"}"; }
@@ -202,7 +202,7 @@ EN_='(FUNCTION public\.encerrar_nfe_cancelada_omie\(.*?'; AC_='(FUNCTION public\
 sabota desde-chave    "S6"          "s/t\.detalhe ->> 'chave' = n\.chave_acesso AND //"
 sabota desde-receb    "S7"          "s/ AND t\.detalhe ->> 'nIdReceb' = n\.omie_id_receb::text, false/, false/"
 sabota desde-interr   "S3 S4 S8 A8 S11 S13" "s/l\.created_at > coalesce\(i\.em, '-infinity'::timestamptz\)/true/"
-sabota desde-mesma    "S2 S10 E1"   "s/NOT EXISTS \(SELECT 1 FROM leituras e WHERE e\.evidencia AND e\.execucao_id = l\.execucao_id\)/true/"
+sabota desde-mesma    "S2 S5 S10"   "s/NOT EXISTS \(SELECT 1 FROM leituras e WHERE e\.evidencia AND e\.execucao_id = l\.execucao_id\)/true/"
 sabota desde-falha    "S9"          "s/ AND t\.sucesso IS TRUE\n       AND t\.operacao IN \('consultar'/\n       AND t.operacao IN ('consultar'/"
 sabota desde-completa "S12"         "s/ OR \(p_situacao = 'incompleta' AND l\.operacao <> 'consultar'\)//"
 sabota a-posse        "A14"         "s/${EN_}) AND n\.efetivacao_lock_at = p_lock_ts/\$1/s"
