@@ -3,6 +3,8 @@
 # PROVA PG17 — Canal WhatsApp PR-6, follow-up do Codex (commit 97a5216c1): vínculo conversa→cliente ESTRITO e ÚNICO.
 # Migration sob prova: 20261221170000_whatsapp_vinculo_telefone_cliente.sql, sobre a REAL do PR-6 (20261213120000) e o
 # mesmo ambiente do db/test-whatsapp-disparo-rota.sh (o setup é lido de lá até a ZONA 2, para não divergir).
+# + 20261222120000_whatsapp_vinculo_serie6.sql (a variante do 9 não prova titular na série 6): os cenários e a
+# falsificação rodam sobre o corpo VIGENTE, com as duas migrations aplicadas.
 # Rode: bash db/test-whatsapp-vinculo-telefone-cliente.sh > /tmp/t.log 2>&1; echo $?
 # Locale: LC_ALL_TESTE=pt_BR.UTF-8 bash db/test-whatsapp-vinculo-telefone-cliente.sh
 # ╚═════════════════════════════════════════════════════════════════
@@ -19,6 +21,7 @@ sed -n "1,$((LIM - 2))p" "$BASE" | grep -v '^REPO_ROOT=' > "$SETUP"
 rm -f "$SETUP"
 
 NOVA="$REPO_ROOT/supabase/migrations/20261221170000_whatsapp_vinculo_telefone_cliente.sql"
+SERIE6="$REPO_ROOT/supabase/migrations/20261222120000_whatsapp_vinculo_serie6.sql"
 REG="public.whatsapp_inbound_registrar(text,text,text,text,text,timestamptz,text,boolean)"
 CLI="public.whatsapp_cliente_do_telefone(text)"
 MD5_REG=8eb69a01b17fabf4550aaaea25ab18c6
@@ -51,6 +54,22 @@ if P -q -1 -f "$NOVA" > "$SAB/g2.log" 2>&1; then bad "A8 PRE não pegou RPC alhe
 else tem "A8 PRE aborta com RPC alheia viva" "$(cat "$SAB/g2.log")" "PRE FALHOU: whatsapp_cliente_do_telefone"; fi
 alheio "$CLI" 'WITH /* alheio */ v AS' 'WITH v AS'
 eq "A9 corpos restaurados" "$(md5de "$REG")|$(md5de "$CLI")" "$MD5_REG|$MD5_CLI"
+
+# a migration da série 6 por cima. ANTES dela o defeito existe (linha de base: sem isto o B17 não provaria a correção)
+fixo6() { q "INSERT INTO public.profiles (user_id, name, phone) VALUES ('$C2', 'x', '(37) 6123-4567')" >/dev/null
+  q "SELECT COALESCE(public.whatsapp_cliente_do_telefone('37961234567')::text, 'NULO')"; q "DELETE FROM public.profiles WHERE user_id = '$C2'" >/dev/null; }
+eq "A10 linha de base: o corpo antigo liga o fixo (37) 6123-4567 ao celular (37) 96123-4567" "$(fixo6)" "$C2"
+if P -q -1 -f "$SERIE6" > "$SAB/n6.log" 2>&1; then ok "A11 migration da série 6 aplica"
+else bad "A11 migration da série 6 falhou: $(head -c 600 "$SAB/n6.log")"; exit 1; fi
+if P -q -1 -f "$SERIE6" > "$SAB/n6b.log" 2>&1; then ok "A12 série 6: re-aplicação idempotente"
+else bad "A12 série 6: re-aplicação falhou: $(head -c 600 "$SAB/n6b.log")"; fi
+MD5_CLI=12970a46a4c33b29d4f18bf48107c8a0
+eq "A13 corpo vigente = o da série 6; registrar intacto" "$(md5de "$REG")|$(md5de "$CLI")" "$MD5_REG|$MD5_CLI"
+eq "A14 série 6: ACL fechado" "$(acl "$CLI")" "falsefalsetrue"
+alheio "$CLI" 'WITH v AS' 'WITH /* alheio */ v AS'
+if P -q -1 -f "$SERIE6" > "$SAB/g3.log" 2>&1; then bad "A15 PRE da série 6 não pegou RPC alheia"
+else tem "A15 PRE da série 6 aborta com RPC alheia viva" "$(cat "$SAB/g3.log")" "PRE FALHOU: corpo alheio vivo"; fi
+alheio "$CLI" 'WITH /* alheio */ v AS' 'WITH v AS'
 
 # ── cenários ───────────────────────────────────────────────────────────────────────────────
 limpa() { q "TRUNCATE public.profiles, public.customer_contacts, public.carteira_assignments, public.whatsapp_consentimentos, public.whatsapp_consentimento_revogacoes, public.whatsapp_messages, public.whatsapp_conversations CASCADE;" >/dev/null; }
@@ -92,6 +111,17 @@ cenarios() {
   eq "$1 B15 chave não canônica (com máscara) ⇒ NULL" "$(cli "'(37) 99999-0001'")" "NULO"
   limpa; perfil "$C1" '(20) 99999-0001'
   eq "$1 B16 DDD inexistente ⇒ NULL" "$(cli "'20999990001'")" "NULO"
+  # série 6: o número curto pode ser fixo de outra pessoa ⇒ só a chave exata prova
+  limpa; perfil "$C2" '(37) 6123-4567'
+  eq "$1 B17 cadastro (37) 6123-4567 NÃO casa o celular (37) 96123-4567" "$(cli "'37961234567'")" "NULO"
+  eq "$1 B18 série 6 casa o PRÓPRIO número" "$(cli "'3761234567'")" "$C2"
+  limpa; perfil "$C1" '(37) 96123-4567'
+  eq "$1 B19 celular 96… casa a própria chave" "$(cli "'37961234567'")" "$C1"
+  eq "$1 B20 celular 96… NÃO casa a chave curta (37) 6123-4567" "$(cli "'3761234567'")" "NULO"
+  limpa; perfil "$C1" '(37) 96123-4567'; perfil "$C2" '(37) 6123-4567'
+  eq "$1 B21 os dois cadastrados: a série 6 ainda VETA ⇒ sem vínculo" "$(cli "'37961234567'")" "NULO"
+  limpa; perfil "$C1" '(37) 7123-4567'
+  eq "$1 B22 série 7 sem o 9 segue provando o celular (vizinho da fronteira)" "$(cli "'37971234567'")" "$C1"
 
   echo "  ── inbound (whatsapp_inbound_registrar cria a conversa com o vínculo da RPC)"
   limpa; perfil "$C1" '(37) 99999-0001'
@@ -111,6 +141,10 @@ cenarios() {
   q "SELECT 1 FROM public.whatsapp_inbound_registrar('w4', '5533987654321', 'text', 'oi', NULL, NULL, 'Fulano', true)" >/dev/null
   eq "$1 C4 inbound: cadastro francês não vira dono do (33) 98765-4321" \
      "$(q "SELECT COALESCE(customer_user_id::text,'NULO') FROM public.whatsapp_conversations WHERE phone_key = '33987654321'")" "NULO"
+  limpa; perfil "$C2" '(37) 6123-4567'
+  q "SELECT 1 FROM public.whatsapp_inbound_registrar('w5', '5537961234567', 'text', 'oi', NULL, NULL, 'Fulano', true)" >/dev/null
+  eq "$1 C5 inbound: fixo da série 6 não vira dono do celular 96…" \
+     "$(q "SELECT COALESCE(customer_user_id::text,'NULO') FROM public.whatsapp_conversations WHERE phone_key = '37961234567'")" "NULO"
 }
 echo "── ZONA B/C — vínculo estrito e único"
 cenarios "OK"
@@ -151,9 +185,19 @@ sabota "D5 sem a variante simétrica do 9"; restaura D5
 # D6: o registrar com o SELECT antigo (a RPC certa, mas o inbound não a usa)
 alheio "$REG" 'v_cliente := public.whatsapp_cliente_do_telefone(v_chave);' 'SELECT pr.user_id INTO v_cliente FROM public.profiles pr WHERE pr.phone IS NOT NULL AND public.whatsapp_phone_candidates(pr.phone) && public.whatsapp_phone_candidates(v_chave) ORDER BY pr.user_id LIMIT 1;'
 sabota "D6 inbound com o primeiro casamento"; restaura D6
+# D9: sem a guarda da série 6. Exige o valor ERRADO exato, não "algum vermelho" (função quebrada também daria vermelho)
+alheio "$CLI" "OR left(right(p_chave, 8), 1) <> '6')" 'OR true)'
+limpa; perfil "$C2" '(37) 6123-4567'
+eq "D9 sem a guarda, o fixo da série 6 volta a casar o celular" "$(cli "'37961234567'")" "$C2"
+sabota "D9b sem a guarda da série 6"; restaura D9
+# D10: a guarda larga demais (nenhuma variante prova) mata o recall legítimo da série 7-9
+alheio "$CLI" "<> '6')" "NOT IN ('6','7','8','9'))"
+limpa; perfil "$C1" '(37) 7123-4567'
+eq "D10 guarda larga demais perde a série 7" "$(cli "'37971234567'")" "NULO"
+sabota "D10b guarda larga demais"; restaura D10
 cenarios "CTL"   # controle verde na mesma invocação
 # D7: a PÓS pega um corpo errado (espelho da migration, nunca supabase/migrations/)
-python3 - "$NOVA" "$SAB/sab.sql" <<'PY'
+python3 - "$SERIE6" "$SAB/sab.sql" <<'PY'
 import sys
 t = open(sys.argv[1], encoding="utf-8").read()
 velho = "WHEN (SELECT count(*) FROM titular) = 1"
@@ -161,7 +205,7 @@ assert t.count(velho) == 1, "espelho: âncora não encontrada 1x"
 open(sys.argv[2], "w", encoding="utf-8").write(t.replace(velho, "WHEN (SELECT count(*) FROM titular) >= 1"))
 PY
 if P -q -1 -f "$SAB/sab.sql" > "$SAB/s.log" 2>&1; then bad "D7 PÓS não pegou corpo errado"
-else tem "D7 PÓS aborta com corpo errado" "$(cat "$SAB/s.log")" "FALHOU"; fi
+else tem "D7 PÓS aborta com corpo errado" "$(cat "$SAB/s.log")" "PÓS FALHOU: corpo"; fi
 eq "D8 rollback do espelho manteve os corpos certos" "$(md5de "$REG")|$(md5de "$CLI")" "$MD5_REG|$MD5_CLI"
 
 echo
