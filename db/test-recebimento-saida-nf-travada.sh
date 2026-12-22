@@ -285,9 +285,8 @@ sabota pre_corante    "s/RAISE EXCEPTION 'PRE FALHOU: aplique antes db\/2026-12-
 
 ( prova "$SAIDA" "CONTROLE" ctl ) > "$RAIZW/ctl.log" 2>&1 &
 i=1
-for par in $SABOTAGENS; do
-  nome="${par%%:*}"
-  [ -f "$RAIZW/sab-$nome.sql" ] || { echo "INFRA: '$nome' está na lista e não tem sabotagem"; exit 3; }
+for arq in "$RAIZW"/sab-*.sql; do
+  nome="$(basename "$arq" .sql)"; nome="${nome#sab-}"
   ( prova "$RAIZW/sab-$nome.sql" "SABOTAGEM $nome" "s$i" ) > "$RAIZW/sab-$nome.log" 2>&1 &
   i=$((i+1)); [ $((i % 6)) -eq 0 ] && wait
 done
@@ -296,6 +295,7 @@ if grep -q '^FIM [0-9]* OK / 0 FAIL' "$RAIZW/ctl.log"; then echo "CONTROLE verde
 else echo "CONTROLE vermelho"; grep FAIL "$RAIZW/ctl.log" || tail -5 "$RAIZW/ctl.log"; F=$((F+1)); fi
 for par in $SABOTAGENS; do
   nome="${par%%:*}"; alvos="${par#*:}"
+  [ -f "$RAIZW/sab-$nome.log" ] || { echo "INFRA: '$nome' está na lista e não rodou"; exit 3; }
   log="$RAIZW/sab-$nome.log"; falta=""
   grep -q '^FIM ' "$log" || falta="não terminou"
   # A guarda da própria migration (POS) é o alvo quando o assert é o B0; nas demais ela TEM de aplicar.
