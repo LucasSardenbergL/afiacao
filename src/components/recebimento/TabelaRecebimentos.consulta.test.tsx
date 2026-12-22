@@ -10,7 +10,7 @@ import { TabelaRecebimentos, type NfeDaLista } from './TabelaRecebimentos';
 const nf = (status: string): NfeDaLista => ({
   id: `nf-${status}`, numero_nfe: '000123', serie_nfe: '1', razao_social_emitente: 'Fornecedor', cnpj_emitente: '1',
   chave_acesso: '4'.repeat(44), data_emissao: '2026-12-10', valor_total: 10, status, omie_id_receb: 77,
-  warehouse_id: 'w', efetivacao_erro: null, nfe_recebimento_itens: [], cte_associados: [],
+  warehouse_id: 'w', efetivacao_erro: null, divergencia_aceita_em: null, nfe_recebimento_itens: [], cte_associados: [],
 });
 const STATUS = ['conferido', 'falha_efetivacao', 'efetivacao_parcial', 'pendente'];
 

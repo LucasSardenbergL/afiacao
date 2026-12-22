@@ -51,6 +51,8 @@ function cenario(over: {
   consultaExtra?: () => Record<string, unknown> | null;
   /** A requisição entrou N ms antes da execução (ex.: o lock demorou) — Codex 1.5-B P1.6. */
   inicioAtras?: number;
+  /** Quem chama é master (aceite de divergência). Padrão: ausente. */
+  master?: boolean;
 } = {}) {
   const omie: OmieSim = {
     cRecebido: "N", cCancelada: "N", cEtapa: "10", nIdReceb: 777, chave: CHAVE,
@@ -107,7 +109,10 @@ function cenario(over: {
     treguaReservar: (_metodo: string, _param: Record<string, unknown>): { ok: boolean; esperaMs: number } | "erro" | undefined => undefined,
     /** Liberar a trégua lança. */
     treguaLiberar: false,
+    /** RPC do aceite: `perdida` = grava e a resposta se perde; `recusa` = RCB33; `null` = posse perdida. */
+    aceitar: "normal" as "normal" | "perdida" | "recusa" | "null",
   };
+  const aceites: { justificativa: string; impressao: string; impressaoVersao: number; lido: unknown }[] = [];
   let relogio = Date.parse("2026-12-15T12:00:00Z");
   let ordem = 0;
   let execucoes = 0;
@@ -137,6 +142,7 @@ function cenario(over: {
   const deps: DepsEfetivacao = {
     ...(over.escrita === "producao" ? {} : { armazensComEscrita: over.escrita ?? ["OB"] }),
     ...(over.inicioAtras !== undefined ? { inicio: relogio - over.inicioAtras } : {}),
+    ...(over.master !== undefined ? { autorMaster: over.master } : {}),
     omieProduto: (param, _cred, _conta, deadline) => {
       const id = param.codigo_produto as number;
       ganchos["antes:ConsultarProduto"]?.();
@@ -255,6 +261,19 @@ function cenario(over: {
         ganchos["depois:naoEnviado"]?.();
         return Promise.resolve({ efetivacaoErro: nfe.efetivacao_erro, pendenciaFechada: aberta });
       },
+      aceitarDivergencia: (posse, tentativa, pedido) => {
+        // Espelho de `aceitar_divergencia_recebimento_nfe`: posse, evidência desta execução com a mesma impressão, atômico.
+        posses.push({ metodo: "aceitarDivergencia", posse });
+        if (falhas.aceitar === "null" || !possui(posse)) return Promise.resolve(null);
+        if (falhas.aceitar === "recusa") return Promise.resolve({ tipo: "recusado", codigo: "RCB33", erro: "o Omie bate com o pedido" });
+        const vista = ledger.some((x) => x.operacao === "omie_recebida_vista" && asRecordT(x.detalhe).execucao === exec0() && asRecordT(x.detalhe).impressao === pedido.impressao);
+        if (!vista) return Promise.resolve({ tipo: "recusado", codigo: "RCB28", erro: "o Omie não foi lido nesta chamada com estes números" });
+        aceites.push(pedido);
+        nfe.status = "efetivado"; nfe.efetivacao_erro = null;
+        ledger.push({ tentativa, operacao: "divergencia_aceita", sucesso: true, fase: "resultado", id: crypto.randomUUID(), epoca: posse.epoca, detalhe: { execucao: exec0(), epoca: posse.epoca, impressao: pedido.impressao, lido: JSON.parse(JSON.stringify(pedido.lido)) }, ordem: ordem++ });
+        if (falhas.aceitar === "perdida") return Promise.reject(new Error("fetch failed (resposta perdida depois do COMMIT)"));
+        return Promise.resolve({ tipo: "aceito", concluirSemDesfecho: true });
+      },
       treguaReservar: (_conta, metodo, param, chamada) => {
         tregua.push({ acao: "reservar", metodo, param, chamada });
         const r = falhas.treguaReservar(metodo, param);
@@ -321,7 +340,7 @@ function cenario(over: {
         const falhaHist = falhas.historico();
         if (falhaHist) return Promise.reject(new Error(falhaHist));
         const { efetivacao_lock_at: _l, efetivacao_epoca: _e, ...atual } = nfe;
-        const novos = ledger.filter((l) => ["alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista", "consulta_pendente", "consulta_resolvida", "retomada_encerrada"].includes(l.operacao))
+        const novos = ledger.filter((l) => ["alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista", "consulta_pendente", "consulta_resolvida", "retomada_encerrada", "divergencia_aceita"].includes(l.operacao))
           .map((l) => ({ id: l.id, operacao: l.operacao, fase: l.fase, sucesso: l.sucesso, detalhe: l.detalhe ?? null }));
         // Pareamento como na RPC: só UUID VÁLIDO, comparação exata, pendente+resolvida da mesma execução saem.
         const todos = [...novos.reverse(), ...historicoInicial];
@@ -344,7 +363,7 @@ function cenario(over: {
   /** Execução no MESMO instante da anterior (mesmo `lockTs`): simula duas chamadas no mesmo milissegundo. */
   const rodarMesmoInstante = (corpo: Record<string, unknown> = { acao: "efetivar" }) => { execucoes++; return efetivarNfe(corpo, nfe.id, deps); };
   const escritas = () => chamadas.filter((c) => ESCRITAS.includes(c.metodo)).map((c) => c.metodo);
-  return { omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, consultaComCorpo, produtoFault, ganchos, falhas, rodar, rodarMesmoInstante, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio, decisoes, posses, tregua, tentativasIntencao };
+  return { aceites, omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, consultaComCorpo, produtoFault, ganchos, falhas, rodar, rodarMesmoInstante, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio, decisoes, posses, tregua, tentativasIntencao };
 }
 /**
  * 1ª execução até os SETs (contrato "cadastro nesta chamada", 1.5-B 5ª rodada): a consulta decisora dos SETs
@@ -2836,4 +2855,147 @@ Deno.test("C2b-i D-TRG-40 (R5): 40 produtos com a trégua no banco custando 100 
   c.falhas.treguaReservar = () => { c.avancar(100); return undefined; };
   await ateOsSets(c);
   igual(c.tregua.filter((x) => x.metodo === "ConsultarProduto" && x.acao === "reservar").length, 40, "40 reservas de cadastro");
+});
+
+// ── Aceite de divergência (db/2026-12-22-recebimento-aceite-divergencia.sql) ──
+const JUST_ACEITE = "Conferido com o fornecedor: chegaram 2 baldes";
+/** O app pediu 3; o Omie mostra RECEBIDA com 2 (ou o que o caso mudar). */
+function divergente(over: { item?: Partial<ItemOmieSim>; op?: string; master?: boolean; detalhe?: Record<string, unknown>; status?: string; omie?: Partial<OmieSim> } = {}) {
+  return cenario({
+    semTrava: true, master: over.master ?? true, nfe: { status: over.status ?? "efetivacao_parcial" },
+    omie: { cRecebido: "S", cEtapa: "80", ...over.omie }, omieItens: [{ qRec: 2, ...over.item }],
+    ledger: [{ id: "00000000-0000-4000-8000-000000000001", operacao: over.op ?? "concluir_recebimento", fase: "intencao", sucesso: null,
+      detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE, itens: ITENS_OK, ...over.detalhe } }],
+  });
+}
+const oferta = (b: Record<string, unknown>) => asRecordT(b.aceite);
+const aceitar = (impressao: unknown, justificativa: unknown = JUST_ACEITE) => ({ acao: "aceitar_divergencia", justificativa, impressao });
+const opsDo = (c: ReturnType<typeof cenario>, op: string) => c.ledger.filter((l) => l.operacao === op);
+
+Deno.test("aceite: a consulta oferece pedido × lido, e o aceite com a mesma impressão efetiva", async () => {
+  const c = divergente();
+  const r1 = await c.rodar({});
+  igual(r1.body.modo, "efetivacao_parcial", "1ª chamada continua parcial");
+  const o = oferta(r1.body);
+  igual(o.concluir_sem_desfecho, true, "Concluir pedido e sem resposta");
+  const it = asRecordT((o.itens as unknown[])[0]);
+  igual([asRecordT(it.pedido).nQtdeRecebida, asRecordT(it.lido).nQtdeRecebida], [3, 2], "pedido × lido");
+  const r2 = await c.rodar(aceitar(o.impressao));
+  igual([r2.http, r2.body.success, r2.body.modo, r2.body.concluir_sem_desfecho], [200, true, "divergencia_aceita", true], "aceito");
+  igual(c.nfe.status, "efetivado", "estado terminal");
+  igual(c.aceites.map((a) => [a.justificativa, a.impressao]), [[JUST_ACEITE, o.impressao as string]], "uma RPC, com o conferido");
+  igual(opsDo(c, "reconciliado").filter((l) => l.sucesso === true).length, 0, "nunca vira confirmação que bateu");
+  igual(c.escritas(), [], "nada escrito no Omie");
+});
+Deno.test("aceite: Alterar rejeitado, sem Concluir, também é oferecido, sem o aviso de duas entradas", async () => {
+  const r = await divergente({ op: "alterar_recebimento" }).rodar({});
+  igual(oferta(r.body).concluir_sem_desfecho, false, "nenhuma conclusão pedida");
+});
+Deno.test("aceite: quem não é master é recusado antes do lock e do Omie", async () => {
+  for (const master of [false, undefined]) {
+    const semMaster = cenario({ ...(master === undefined ? {} : { master }), nfe: { status: "efetivacao_parcial" } });
+    const r = await semMaster.rodar(aceitar("a".repeat(64)));
+    igual([r.http, r.body.modo], [403, "aceite_proibido"], `master=${master}`);
+    igual([semMaster.chamadas.length, semMaster.ledger.length, semMaster.nfe.efetivacao_epoca], [0, 0, 0], "nada tocado");
+    igual(semMaster.aceites.length, 0, "sem RPC");
+  }
+});
+Deno.test("aceite: justificativa curta ou impressão malformada → 400, nada consultado", async () => {
+  for (const corpo of [aceitar("a".repeat(64), "ok"), aceitar("a".repeat(64), " ".repeat(40)), aceitar("xyz"), aceitar(undefined)]) {
+    const c = divergente();
+    const r = await c.rodar(corpo);
+    igual([r.http, r.body.modo, c.chamadas.length, c.nfe.efetivacao_epoca], [400, "aceite_invalido", 0, 0], "recusa de entrada");
+  }
+});
+Deno.test("aceite: o Omie mudou entre a tela e o clique → mostra os números novos e não aceita", async () => {
+  const c = divergente();
+  const o1 = oferta((await c.rodar({})).body);
+  c.omie.itens[0].qRec = 1;
+  const r = await c.rodar(aceitar(o1.impressao));
+  igual([r.body.success, r.body.modo, c.aceites.length, c.nfe.status], [false, "divergencia_mudou", 0, "efetivacao_parcial"], "não aceitou");
+  igual(asRecordT(asRecordT((oferta(r.body).itens as unknown[])[0]).lido).nQtdeRecebida, 1, "número novo");
+  if (oferta(r.body).impressao === o1.impressao) throw new Error("a impressão tinha de mudar");
+});
+Deno.test("aceite: leitura inconclusiva não é oferecida nem aceita", async () => {
+  const casos: [string, Parameters<typeof divergente>[0]][] = [
+    ["quantidade ausente", { item: { qRec: null } }], ["unidade ausente", { item: { uEst: null } }], ["local ausente", { item: { local: null } }],
+    ["movimento ausente", { item: { mov: null } }], ["cancelamento ausente", { omie: { cCancelada: null } }],
+    ["pedido de outra conta", { detalhe: { conta: "CC" } }], ["pedido ilegível", { detalhe: { itens: [] } }],
+  ];
+  for (const [nome, over] of casos) {
+    const c = divergente(over);
+    const r1 = await c.rodar({});
+    igual("aceite" in r1.body, false, `${nome}: sem oferta`);
+    const r2 = await c.rodar(aceitar("a".repeat(64)));
+    igual([r2.body.success, c.aceites.length, c.nfe.status], [false, 0, "efetivacao_parcial"], `${nome}: sem aceite`);
+  }
+});
+Deno.test("aceite: item que não movimentou estoque é divergência aceitável e aparece no lido", async () => {
+  const r = await divergente({ item: { qRec: 3, mov: "S" } }).rodar({});
+  igual(asRecordT(asRecordT((oferta(r.body).itens as unknown[])[0]).lido).cNaoGerarMovEstoque, "S", "a tela vê");
+});
+Deno.test("aceite: corrigiram no Omie antes do clique → reconciliação normal, sem aceite", async () => {
+  const c = divergente();
+  const o = oferta((await c.rodar({})).body);
+  c.omie.itens[0].qRec = 3;
+  const r = await c.rodar(aceitar(o.impressao));
+  igual([r.body.modo, c.aceites.length, c.nfe.status], ["reconciliado", 0, "efetivado"], "bateu");
+});
+Deno.test("aceite: Omie ainda aberto → não aceita e não muda o status", async () => {
+  const c = divergente({ omie: { cRecebido: "N", cEtapa: "40" } });
+  const r = await c.rodar(aceitar("a".repeat(64)));
+  igual([r.body.success, c.aceites.length, c.nfe.status, c.escritas()], [false, 0, "efetivacao_parcial", []], "nada aceito nem escrito");
+});
+Deno.test("aceite: resposta perdida depois do COMMIT → a próxima consulta confirma, sem segundo aceite", async () => {
+  const c = divergente();
+  const o = oferta((await c.rodar({})).body);
+  c.falhas.aceitar = "perdida";
+  const r = await c.rodar(aceitar(o.impressao));
+  igual([r.body.success, r.body.modo], [false, "aceite_nao_confirmado"], "não afirma nada");
+  const r2 = await c.rodar({});
+  igual([r2.body.success, r2.body.modo, c.aceites.length], [true, "divergencia_aceita", 1], "idempotente");
+});
+Deno.test("aceite: NF já aceita e consulta ao Omie falha → não volta à orientação de retomada", async () => {
+  const c = divergente();
+  await c.rodar(aceitar(oferta((await c.rodar({})).body).impressao));
+  igual(c.nfe.status, "efetivado", "pré: aceita");
+  c.falhas.treguaReservar = (metodo) => (metodo === "ConsultarRecebimento" ? { ok: false, esperaMs: 200_000 } : undefined);
+  const r = await c.rodar({});
+  igual([r.body.modo, r.body.em_retomada ?? false, c.nfe.status], ["throttle", false, "efetivado"], "trégua");
+  igual(/NÃO receba manualmente/.test(String(c.nfe.efetivacao_erro ?? "")), false, "motivo não é de retomada");
+});
+Deno.test("aceite: Omie em trégua no clique → não aceita, status intacto", async () => {
+  const c = divergente();
+  const o = oferta((await c.rodar({})).body);
+  c.falhas.treguaReservar = (metodo) => (metodo === "ConsultarRecebimento" ? { ok: false, esperaMs: 200_000 } : undefined);
+  const r = await c.rodar(aceitar(o.impressao));
+  igual([r.body.success, r.body.modo, c.nfe.status, c.aceites.length], [false, "throttle", "efetivacao_parcial", 0], "trégua");
+});
+Deno.test("aceite: banco recusou ou posse perdida → recusado, status intacto", async () => {
+  for (const modo of ["recusa", "null"] as const) {
+    const c = divergente();
+    const o = oferta((await c.rodar({})).body);
+    c.falhas.aceitar = modo;
+    const r = await c.rodar(aceitar(o.impressao));
+    igual([r.body.success, r.body.modo, c.nfe.status], [false, "aceite_recusado", "efetivacao_parcial"], modo);
+  }
+});
+Deno.test("aceite: NF aceita que o Omie mudou depois → aceite_desatualizado, mesmo se passou a bater ou ficou inconclusiva", async () => {
+  for (const qRec of [1, 3, null]) {
+    const c = divergente();
+    await c.rodar(aceitar(oferta((await c.rodar({})).body).impressao));
+    igual(c.nfe.status, "efetivado", "pré: aceita");
+    c.omie.itens[0].qRec = qRec;
+    const r = await c.rodar({});
+    igual([r.body.success, r.body.modo, c.nfe.status], [false, "aceite_desatualizado", "efetivado"], `qRec=${qRec}`);
+    igual(opsDo(c, "reconciliado").filter((l) => l.sucesso === true).length, 0, "nunca reconciliado");
+  }
+});
+Deno.test("aceite: evidência leva a impressão só quando a leitura é conclusiva", async () => {
+  const com = divergente(); const sem = divergente({ item: { qRec: null } });
+  const o = oferta((await com.rodar({})).body); await sem.rodar({});
+  igual(asRecordT(opsDo(com, "omie_recebida_vista")[0].detalhe).impressao, o.impressao, "a mesma da oferta");
+  igual("impressao" in asRecordT(opsDo(sem, "omie_recebida_vista")[0].detalhe), false, "inconclusiva: sem impressão");
+  const canc = divergente({ omie: { cCancelada: null } }); await canc.rodar({});
+  igual("impressao" in asRecordT(opsDo(canc, "omie_recebida_vista")[0].detalhe), false, "cancelamento desconhecido: sem impressão");
 });

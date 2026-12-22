@@ -28,6 +28,8 @@ teste do aceite tem de incluir este cenário.
   item, ele justifica e confirma; o app relê o Omie na hora e só aceita os números que ele viu.
 - O aceite vale **sem encerramento prévio** quando o app concluiu a NF e o Omie a mostra recebida com quantidade ou
   local diferente, com as mesmas travas (resposta dada na sessão do 1.5-C2 e repassada por ela).
+- Vale **também** quando o Omie rejeitou o pedido, sem Concluir, e a NF foi recebida lá antes do encerramento
+  (respondido nesta sessão, com as mesmas travas).
 - 2ª opinião do Fable no lugar do Codex. O Codex fica pendente, a fazer antes de ligar a escrita.
 
 ## 3. Estado terminal
@@ -78,8 +80,8 @@ SECURITY DEFINER, EXECUTE só `service_role`. Numa transação, com a NF em `FOR
 2. posse: lock **e** época, dentro de 7 min; senão NULL;
 3. `p_executado_por` tem papel `master` no banco (RCB25) — além do gate da edge;
 4. status `efetivacao_parcial` ou `falha_efetivacao` (RCB26);
-5. existe `retomada_encerrada` **ou** intenção de Concluir sem decisão `nao_enviado` (RCB27). Sem nenhum dos dois,
-   nada muda em relação a hoje. Sem encerramento, a última intenção tem de ter ≥ 30 min, a mesma espera do
+5. existe intenção de escrita do app nesta NF (RCB27), encerrada ou não. Sem intenção não há pedido a confrontar:
+   segue a reconciliação de hoje. Sem encerramento, a última intenção tem de ter ≥ 30 min, a mesma espera do
    encerramento (RCB27). Envio em andamento: quem envia segura o lock, e o aceite exige o próprio lock e época; a
    espera cobre a execução que morreu depois de enviar;
 6. existe `omie_recebida_vista` **desta** execução e época com `detalhe.impressao = p_impressao` (RCB28): amarra a
@@ -120,7 +122,7 @@ ele é inconclusão, e é a régua do banco que decide o aceite.
 ## 5. Edge `omie-nfe-recebimento`
 
 - `acao: "aceitar_divergencia"` com `justificativa` e `impressao`. Papel ≠ master → 403 antes de lock e Omie.
-- Na bifurcação `recebida`, com `encerrada` ou Concluir pedido (passo 5 da §4.2), confronto não confirmado e leitura **conclusiva**:
+- Na bifurcação `recebida`, com intenção no histórico (passo 5 da §4.2), confronto não confirmado e leitura **conclusiva**:
   - `reconciliar`/`efetivar`: tudo como hoje, e a resposta ganha
     `aceite: {impressao, itens}` para a tela mostrar;
   - `aceitar_divergencia`: `impressao` igual → RPC; diferente → `modo: "divergencia_mudou"` com os números novos e
@@ -142,12 +144,15 @@ ele é inconclusão, e é a régua do banco que decide o aceite.
 
 ## 6. Tela
 
+**Ordem de deploy:** a lista lê `nfe_recebimentos.divergencia_aceita_em`. Publish antes da migration quebra a lista (42703).
+
 - `Já recebida no Omie?` e `Reprocessar` caem no mesmo ramo. Resposta com `aceite`: master vê o diálogo (tabela
   pedido × recebido × diferença, justificativa, confirmar); os demais veem que o responsável precisa aceitar.
 - Lista: badge **"Efetivado com divergência"** para NF com aceite; `null` aparece como "não consta".
 - `concluir_sem_desfecho` → aviso próprio no diálogo: o app pediu a conclusão e não teve resposta; confira no Omie se
   há **uma só** entrada. O badge e o funil distinguem o caso.
-- O diálogo usa o papel real de `useAuth()`, não o da lente "Ver como". `RecebimentoConferencia.tsx` recebe o badge.
+- O diálogo usa o papel real de `useAuth()`, não o da lente "Ver como". `RecebimentoConferencia.tsx`
+  não exibe status da NF: não recebe badge.
 - O `aceite` da 1ª chamada vem em corpo ≠2xx: `VereditoEfetivacao` passa a carregá-lo, com teste por esse caminho.
 - Sensor: `recebimento.aceitar_divergencia` com o resultado, sem justificativa nem valores.
 
@@ -183,13 +188,22 @@ durável e `resolver_confirmacao_nfe` (C2b-ii).
 Continuam presos, por desenho: leitura do Omie incompleta de forma persistente; `cRecebido=S` sem `cCancelada`; NF
 cancelada no Omie depois de encerrada; histórico com identidade contraditória.
 
-**Resto da P1-3, sem decisão:** Alterar rejeitado, **sem** Concluir pedido, e a NF recebida no Omie com outra quantidade
-antes do encerramento. RCB09 recusa encerrar e RCB27 recusa aceitar. A resposta do Lucas foi sobre NF que o app
-concluiu; este caso não foi perguntado.
-
 ## 11. Revisões
 
 - **Fable, desenho v1 (2026-12-22): APROVADO COM RESSALVAS, sem P0.** P1-1 `efetivado_at`; P1-2 campos do confronto;
-  P1-3 ordem inversa; P1-4 marcador na linha; P1-5 Concluir sem desfecho. Incorporadas acima; a P1-3, na
-  parte que o Lucas decidiu (§2). Das P2, entraram evidência amarrada, trégua, versão da impressão, ACL por allowlist e rollback.
+  P1-3 ordem inversa; P1-4 marcador na linha; P1-5 Concluir sem desfecho. Incorporadas acima; a P1-3, pelas
+  duas decisões do Lucas (§2). Das P2, entraram evidência amarrada, trégua, versão da impressão, ACL por allowlist e rollback.
 - **Codex: pendente**, a fazer antes de ligar a escrita.
+
+## 2ª opinião do código (Fable, 2026-12-22): aprovado com ressalvas, nenhum P0
+
+- **Corrigido:** borda da tolerância (a régua SQL passou a usar a aritmética da edge); NF aceita não volta à
+  orientação de retomada; justificativa contada por caractere e zerada quando os números mudam; funil com a NF
+  aceita fora das duas colunas de efetivadas; dono da RPC conferido na PÓS; sabotagens que faltavam.
+- **Ordem de deploy (P1):** o PR fica em draft até a migration do aceite estar aplicada e conferida.
+- **Aceito como está:** o banco confere a impressão contra a evidência, mas não recalcula o hash de `p_lido`
+  (só o `service_role` chama a RPC); a impressão cobre o lado do Omie, não o pedido de referência, porque
+  trocá-lo com a NF recebida exigiria reabri-la no Omie e enviar uma intenção nova.
+- **Sem cobertura:** ramo INSERT da marca e caminho `authenticated` da guarda da NF. O funil não distingue o
+  aceite com Concluir sem desfecho (fica em `nfe_divergencia_aceita`).
+- **Codex:** pendente, antes de ligar a escrita.

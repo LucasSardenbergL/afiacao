@@ -216,6 +216,8 @@ Deno.serve(async (req) => {
       inicio: inicioRequisicao,
       agora: () => new Date(),
       dormir: (ms) => new Promise((res) => setTimeout(res, ms)),
+      // Aceite de divergência: só master. O banco confere de novo (RCB25).
+      autorMaster: (callerRoles ?? []).some((r: { role: string }) => r.role === "master"),
     });
     return jsonRes({ ...r.body, execucao_id: execucaoId }, r.http);
   } catch (err) {
@@ -290,6 +292,23 @@ function criarRepo(
         throw new Error("registrar_concluir_nao_enviado_nfe: resposta fora do contrato");
       }
       return { efetivacaoErro: r.efetivacao_erro, pendenciaFechada: r.pendencia_fechada };
+    },
+    async aceitarDivergencia(posse, tentativa, pedido) {
+      const { data, error } = await supabase.rpc("aceitar_divergencia_recebimento_nfe", {
+        p_nfe_id: nfeId, p_lock_ts: posse.lockTs, p_epoca: posse.epoca, p_execucao_id: execucao.execucaoId, p_tentativa: tentativa,
+        p_justificativa: pedido.justificativa, p_impressao: pedido.impressao, p_impressao_versao: pedido.impressaoVersao,
+        p_lido: pedido.lido, p_executado_por: execucao.executadoPor, p_versao: VERSAO,
+      });
+      if (error) {
+        // Só o código do banco prova a recusa. Qualquer outra falha pode ter gravado: lança, e a tela consulta de novo.
+        const codigo = (error as { code?: string }).code ?? "";
+        if (/^RCB[0-9]{2}$/.test(codigo) || codigo === "22023") return { tipo: "recusado", codigo, erro: error.message };
+        throw new Error(`aceitar_divergencia_recebimento_nfe: ${error.message}`);
+      }
+      if (data === null) return null;
+      const r = objeto(data);
+      if (!r || r.status !== "efetivado" || typeof r.concluir_sem_desfecho !== "boolean") throw new Error("aceitar_divergencia_recebimento_nfe: resposta fora do contrato");
+      return { tipo: "aceito", concluirSemDesfecho: r.concluir_sem_desfecho };
     },
     async treguaReservar(conta, metodo, param, chamada) {
       const { data, error } = await supabase.rpc("omie_tregua_reservar", {

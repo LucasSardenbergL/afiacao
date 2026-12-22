@@ -35,6 +35,8 @@ import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
 import { UltimaExecucao } from '@/components/execucoes/UltimaExecucao';
 import { ULTIMA_EXECUCAO_QUERY_KEY } from '@/components/execucoes/tipos';
 import { SaudeRecebimento } from '@/components/recebimento/SaudeRecebimento';
+import { AceiteDivergenciaDialog } from '@/components/recebimento/AceiteDivergenciaDialog';
+import type { PropostaAceite } from '@/lib/recebimento/aceite-divergencia';
 import { track } from '@/lib/analytics';
 
 /**
@@ -70,6 +72,9 @@ export default function Recebimento({
   const [importing, setImporting] = useState(false);
   const [efetivando, setEfetivando] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  // Aceite de divergência: o diálogo decide o que mostrar pelo papel; a edge e o banco conferem de novo.
+  const [aceite, setAceite] = useState<{ nfeId: string; numero: string; proposta: PropostaAceite; aviso: string | null } | null>(null);
+  const [aceitando, setAceitando] = useState(false);
   // A0 — diagnóstico read-only do estado real no Omie (destrava o mapeamento de campos da Fase A1)
   const [diagnosticando, setDiagnosticando] = useState<string | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
@@ -199,9 +204,13 @@ export default function Recebimento({
       if (veredito.modo === 'aberta_no_omie') toast.info('A NF-e ainda não foi recebida no Omie — receba-a no Omie e use "Já recebida no Omie?" de novo.');
       // 1.5: escrita do app no Omie desligada — a NF segue conferida; recebimento é no Omie (P1.1).
       else if (veredito.modo === 'escrita_desligada') toast.info('Escrita no Omie pelo app ainda desligada: receba a NF no Omie e use "Já recebida no Omie?".');
+      else if (veredito.tipo === 'parcial' && veredito.aceite) {
+        setAceite({ nfeId, numero: nfes?.find((n) => n.id === nfeId)?.numero_nfe ?? '', proposta: veredito.aceite, aviso: null });
+      }
       else if (veredito.tipo === 'falha') toast.error('Não efetivada: ' + veredito.mensagem);
       else if (veredito.tipo === 'parcial') toast.warning('Efetivação parcial: ' + veredito.mensagem);
       else if (veredito.modo === 'reconciliado') toast.success('NF-e reconciliada — já estava recebida no Omie.');
+      else if (veredito.modo === 'divergencia_aceita') toast.success('NF-e já efetivada com divergência aceita — o Omie segue igual ao aceito.');
       else toast.success('NF-e efetivada no Omie!');
       queryClient.invalidateQueries({ queryKey: ['nfe_recebimentos'] });
       queryClient.invalidateQueries({ queryKey: ['nfe_pending_counts'] });
@@ -211,6 +220,34 @@ export default function Recebimento({
       toast.error('Erro ao efetivar: ' + (message || 'Tente novamente'));
     } finally {
       setEfetivando(null);
+    }
+  };
+
+  const handleAceitar = async (justificativa: string) => {
+    if (!aceite) return;
+    setAceitando(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const veredito = await interpretarRespostaEfetivacao(await supabase.functions.invoke('omie-nfe-recebimento', {
+        body: { nfe_recebimento_id: aceite.nfeId, acao: 'aceitar_divergencia', justificativa, impressao: aceite.proposta.impressao },
+        headers: { Authorization: `Bearer ${session?.access_token}` },
+      }));
+      track('recebimento.aceitar_divergencia', { resultado: veredito.modo ?? veredito.tipo });
+      if (veredito.tipo === 'sucesso') {
+        setAceite(null);
+        toast.success(veredito.modo === 'divergencia_aceita' ? 'Divergência aceita e registrada.' : 'O Omie agora bate com o pedido: NF-e reconciliada, sem aceite.');
+      } else {
+        // Trégua ou recusa: o diálogo fica, com a justificativa e o motivo. Números novos zeram a justificativa (a `key`).
+        const nova = veredito.aceite;
+        setAceite((a) => a && { ...a, proposta: nova ?? a.proposta, aviso: veredito.mensagem });
+      }
+      queryClient.invalidateQueries({ queryKey: ['nfe_recebimentos'] });
+      queryClient.invalidateQueries({ queryKey: ['nfe_pending_counts'] });
+    } catch (err) {
+      track('recebimento.aceitar_divergencia', { resultado: 'excecao' });
+      setAceite((a) => a && { ...a, aviso: mensagemDeErro(err) ?? 'Não sei se o aceite foi gravado. Feche e use "Já recebida no Omie?" para conferir.' });
+    } finally {
+      setAceitando(false);
     }
   };
 
@@ -501,6 +538,13 @@ export default function Recebimento({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {aceite && (
+        <AceiteDivergenciaDialog
+          key={`${aceite.nfeId}:${aceite.proposta.impressao}`} numero={aceite.numero} proposta={aceite.proposta} aviso={aceite.aviso}
+          enviando={aceitando} onAceitar={handleAceitar} onFechar={() => setAceite(null)}
+        />
+      )}
 
       {/* Diagnóstico read-only do Omie (Fase A0) */}
       <Dialog open={diagOpen} onOpenChange={setDiagOpen}>
