@@ -239,6 +239,9 @@ T0 -q --single-transaction -f "$BASE" >/dev/null
 # psql-ro 2026-10-28). Aplicar as duas aqui põe o template no estado da prod antes da migration sob prova.
 T0 -q -f "$REPO_ROOT/supabase/migrations/20261020202720_analytics_ledger_venda_cliente.sql" >/dev/null
 T0 -q -f "$REPO_ROOT/supabase/migrations/20261028031612_analytics_ledger_financeiro_ciclo_aberto.sql" >/dev/null
+# A consulta lê o aceite de divergência (db/2026-12-22-recebimento-aceite-divergencia.sql, em prod desde 2026-12-22),
+# que o snapshot ainda não traz. Só a coluna: a consulta não usa mais nada daquela migration.
+T0 -q -c "ALTER TABLE public.nfe_recebimentos ADD COLUMN IF NOT EXISTS divergencia_aceita_em timestamptz" >/dev/null
 T0 -q <<'SQL' >/dev/null
 -- Os 14 WP da linha de base (§3 da spec), pelos códigos reais.
 UPDATE omie_products op SET descricao = c.wp || '.3900QT CORANTE'
@@ -411,6 +414,22 @@ v="$(veredito "$db")" || return 1
 PA -d "$db" -q -c "SELECT _t_assert('R8.conferencia_parcial_nao_medido', '$v' = 'nao_medido', '$v')"
 }
 
+# R9 — NF aceita com divergência: a conferência fecha (1 de 1), mas o Omie recebeu outra quantidade → nao_medido.
+cen_R9() { local db=$1 v
+PA -d "$db" -q <<'SQL' || return 1
+SELECT _r_wp('WP01', 10, 4.11, 13);
+SELECT _r_wp('WP02', 5, 1.43, 6);
+SELECT _r_wp('WP03', 4, 2.67, 5);
+SELECT _r_wp('WP08', 2, 3.48, 4);
+SELECT _r_wp('WP12', 3, 6.91, 4);
+SELECT _r_wp('WP87', 0, 5.34, 3);
+UPDATE nfe_recebimentos r SET divergencia_aceita_em = r.efetivado_at
+  FROM nfe_recebimento_itens i WHERE i.nfe_recebimento_id = r.id AND i.produto_omie_id = _r_cod('WP01');
+SQL
+v="$(veredito "$db")" || return 1
+PA -d "$db" -q -c "SELECT _t_assert('R9.nf_aceita_nao_medido', '$v' = 'nao_medido', '$v')"
+}
+
 # L — o sensor da aba no ledger: o corpo vivo do snapshot é o predecessor; o evento novo é aceito; o
 # desconhecido volta 22023.
 cen_L() { PA -d "$1" -q <<'SQL'
@@ -428,8 +447,8 @@ SELECT _t_assert('L.fora_da_allowlist_22023', (SELECT fora FROM _l) = '22023', (
 SQL
 }
 
-CENARIOS="R1 R2 R3 R4 R5 R6 R7 R8 L"
-NESP=11   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+CENARIOS="R1 R2 R3 R4 R5 R6 R7 R8 R9 L"
+NESP=12   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
 
 # PRE do ledger: o snapshot vivo traz o predecessor revisado (asserção, não suposição).
 PRED="$(PA -d tpl -tA -c "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.analytics_ledger_registrar(text,text,jsonb)'::regprocedure")"
@@ -500,12 +519,13 @@ falsq() {
 }
 
 echo "════ FALSIFICAÇÕES ════"
-falsq "Fr1 sem o piso de elegibilidade (2 L)" "R4.quatro_elegiveis_nao_medido R7.estoque_ausente_nao_medido R8.conferencia_parcial_nao_medido" 's/(p.retirado_l >= 2) AS elegivel/(p.retirado_l IS NOT NULL) AS elegivel/'
+falsq "Fr1 sem o piso de elegibilidade (2 L)" "R4.quatro_elegiveis_nao_medido R7.estoque_ausente_nao_medido R8.conferencia_parcial_nao_medido R9.nf_aceita_nao_medido" 's/(p.retirado_l >= 2) AS elegivel/(p.retirado_l IS NOT NULL) AS elegivel/'
 falsq "Fr2 dosado em ml (sem ÷ 1000)" "R1.consistente_passou" 's/COALESCE(sum(c.qtd_ml), 0) \/ 1000 AS dosado_l/COALESCE(sum(c.qtd_ml), 0) AS dosado_l/'
-falsq "Fr3 elegível sem medida não derruba o veredito" "R5.capacidade_desconhecida_nao_medido R7.estoque_ausente_nao_medido R8.conferencia_parcial_nao_medido" 's/WHEN a.n_elegiveis < 5 OR a.algum_sem_medida THEN/WHEN a.n_elegiveis < 5 THEN/'
+falsq "Fr3 elegível sem medida não derruba o veredito" "R5.capacidade_desconhecida_nao_medido R7.estoque_ausente_nao_medido R8.conferencia_parcial_nao_medido R9.nf_aceita_nao_medido" 's/WHEN a.n_elegiveis < 5 OR a.algum_sem_medida THEN/WHEN a.n_elegiveis < 5 THEN/'
 falsq "Fr4 sem a tolerância individual" "R6.desvios_opostos_reprovou" 's/              ELSE abs(p.dosado_l - p.retirado_l) <= p.capacidade_canister_ml \/ 1000 + 0.81$/              ELSE true/; s/                   AND abs(p.dosado_l - p.retirado_l) <= 0.25 \* p.retirado_l END AS passa/                   END AS passa/'
-falsq "Fr5 elegibilidade desconhecida ignorada" "R7.estoque_ausente_nao_medido R8.conferencia_parcial_nao_medido" 's/bool_or(elegivel IS NULL OR (elegivel AND passa IS NULL)) AS algum_sem_medida/bool_or(elegivel AND passa IS NULL) AS algum_sem_medida/'
-falsq "Fr6 recebido pela NF, sem exigir a conferência" "R8.conferencia_parcial_nao_medido" 's/                           OR n.quantidade_conferida IS DISTINCT FROM n.quantidade_esperada)/                           )/'
+falsq "Fr5 elegibilidade desconhecida ignorada" "R7.estoque_ausente_nao_medido R8.conferencia_parcial_nao_medido R9.nf_aceita_nao_medido" 's/bool_or(elegivel IS NULL OR (elegivel AND passa IS NULL)) AS algum_sem_medida/bool_or(elegivel AND passa IS NULL) AS algum_sem_medida/'
+falsq "Fr6 recebido pela NF, sem exigir a conferência" "R8.conferencia_parcial_nao_medido" 's/                           OR n.quantidade_conferida IS DISTINCT FROM n.quantidade_esperada$//'
+falsq "Fr7 aceite de divergência ignorado" "R9.nf_aceita_nao_medido" 's/                           OR n.divergencia_aceita_em IS NOT NULL)/                           )/'
 perl -0pe "s/'financeiro.ciclo_aberto', 'reposicao.corantes_aberta'\) THEN/'financeiro.ciclo_aberto') THEN/" "$MIG" > "$TMP/fl.sql"
 if cmp -s "$MIG" "$TMP/fl.sql"; then echo "✗ sabotagem no-op (allowlist)"; exit 1; fi
 fals "Fl ledger sem o evento novo (a PÓS do md5 aborta o apply)" "APPLY" "$TMP/fl.sql" ""
