@@ -65,3 +65,20 @@ Aplicada em 2026-12-22 (recibo #2037) e conferida por `psql-ro`: 0 de 14 para os
 - **Fechar só o helper não fecha a família:** função SECURITY DEFINER chama o helper como dono. A PÓS procura pelo nome **e**
   pelo corpo.
 - **42501 pode vir do gate do corpo, não do ACL:** a prova de `copiar()` só discrimina com o uid do master na sessão.
+
+## Continuação (2026-12-22): a origem, o default ACL de `public`
+
+`db/2026-12-22-default-acl-sem-escrita-sandbox.sql` tira do default ACL do `postgres` em `public` o `INSERT` em tabela e o
+`EXECUTE` em função para os dois `sandbox_exec*`. O `SELECT`, as sequências e os objetos que já existiam ficam como estavam.
+Prova: `db/test-default-acl-sem-escrita-sandbox.sh` (46 asserts e 18 sabotagens, C e pt_BR). **Estado: escrita e provada, não
+aplicada.**
+
+- **Função nova só nasce fechada se a migration dela tirar o `PUBLIC`.** O PostgreSQL dá `EXECUTE` a `PUBLIC` em toda função,
+  e o default por schema só soma ao global, não subtrai. Fechar isso exige
+  `ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`, sem `IN SCHEMA`: vale para todos os
+  schemas e tira também de `claude_ro`, `claude_rw` e `authenticator`. Ficou fora, à espera de decisão do founder.
+- **O que muda na prática:** o ritual `REVOKE ... FROM PUBLIC, anon, authenticated` passa a fechar também para
+  `sandbox_exec_<ref>`. Antes, ele sobrava na função fechada. Não precisa mais citá-lo pelo nome.
+- **Ficam abertos:** os defaults de `auth`, `storage` e `extensions`, e os objetos já existentes de `public`.
+- **Revisão independente (Fable, 2026-12-22):** aprovada com ressalvas, sem P0/P1. Reproduziu o apply com `postgres`
+  não-superuser, via SECURITY DEFINER. A PÓS passou a ver também papel alcançável só por `SET ROLE`. Codex pendente.
