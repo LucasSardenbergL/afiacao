@@ -39,6 +39,11 @@ describe('Embalagem econômica — o que a tela recomenda', () => {
     expect(screen.getByText(/Custo de capital da empresa não cadastrado/)).toBeTruthy();
     expect(screen.queryByText(/Sem giro recente/)).toBeNull();
   });
+  it.each([['litragem', /Litragem das embalagens/], ['calculo_parado', /cálculo diário pode ter parado/]])('motivo %s: não diz que falta venda', (motivo, texto) => {
+    abrir(566.0743, 2178.4411, { sem_giro_motivo: motivo });
+    expect(screen.getByText(texto)).toBeTruthy();
+    expect(screen.queryByText(/Sem giro recente/)).toBeNull();
+  });
   it('5 unidades de WP02: recomenda a mistura', () => {
     abrir(90.8587, 330.417, { demanda_base: 0.0137 }, '5');
     expect(screen.getByText('Compre 1× Galao + 1× Quartinho')).toBeTruthy();
@@ -47,6 +52,7 @@ describe('Embalagem econômica — o que a tela recomenda', () => {
   it('o estoque atual entra no prazo da sobra', () => {
     abrir(81.7068, 306.4977, { demanda_base: 0.4, estoque_base: 2 }, '2');
     expect(screen.getByText('Compre 1× Galao')).toBeTruthy();
-    expect(screen.getByText(/acaba em ~10d contando o estoque atual/)).toBeTruthy();
+    expect(screen.getByText(/vantagem estimada de/)).toBeTruthy();
+    expect(screen.getByText(/acaba em ~15d contando o estoque atual e esta compra/)).toBeTruthy();
   });
 });
