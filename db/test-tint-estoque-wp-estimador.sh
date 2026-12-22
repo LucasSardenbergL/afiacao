@@ -42,12 +42,14 @@ EST_BASE="$REPO_ROOT/supabase/migrations/20261205110000_tint_estoque_wp_estimado
 COR="$REPO_ROOT/supabase/migrations/20261205180000_tint_estoque_wp_estimador_corretiva.sql"   # aplicada (#1796)
 A2="$REPO_ROOT/supabase/migrations/20261206200000_tint_estimador_m02_taxa_emprestada.sql"     # aplicada (#1802)
 MIG="$REPO_ROOT/supabase/migrations/20261207090000_tint_estimador_wp_p2s_fable.sql"           # sob prova
+# Por cima da pilha, à parte (suite_aceite): NF aceita com divergência = quantidade desconhecida. SO_ACEITE=1 roda só ela.
+ACE="$REPO_ROOT/db/2026-12-22-tint-corante-nf-aceita-divergencia.sql"
 export LC_ALL=C LANG=C
 
 [ -f "$SNAP" ] || { echo "INFRA: snapshot ausente: $SNAP"; exit 1; }
 [ -f "$BASE" ] || { echo "migration-base ausente: $BASE"; exit 1; }
 [ -f "$EST_BASE" ] || { echo "migration-base do estimador ausente: $EST_BASE"; exit 1; }
-for f in "$COR" "$A2" "$MIG"; do [ -f "$f" ] || { echo "migration ausente: $f"; exit 1; }; done
+for f in "$COR" "$A2" "$MIG" "$ACE"; do [ -f "$f" ] || { echo "migration ausente: $f"; exit 1; }; done
 
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMP" "$SOCK"; }
 trap cleanup EXIT
@@ -1402,7 +1404,175 @@ suite() {
   done
 }
 
+# ── NF aceita com divergência (db/2026-12-22-tint-corante-nf-aceita-divergencia.sql) ──
+# WP01 aceita (a conferência BATE com a nota: só o aceite a denuncia) · WP08 gêmea sem aceite, que segue creditando ·
+# WP69 aceita E com unidade ilegível (o aceite vem antes) · WP02 pendente que vira aceita no meio do cenário.
+cen_NA() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_contar('11111111-0000-0000-0000-000000000a01', _t0() - interval '5 days', 'WP01', 0, 0, 0, 0);
+SELECT _t_contar('11111111-0000-0000-0000-000000000a02', _t0() - interval '5 days', 'WP08', 0, 0, 0, 0);
+SELECT _t_contar('11111111-0000-0000-0000-000000000a03', _t0() - interval '5 days', 'WP69', 0, 0, 0, 0);
+SELECT _t_contar('11111111-0000-0000-0000-000000000a04', _t0() - interval '5 days', 'WP02', 0, 0, 0, 0);
+CREATE TEMP TABLE n AS
+  SELECT 'WP01' AS wp, _t_nf(1001, 2.43, 'efetivado', _t0() - interval '3 days', _t0() - interval '3 days', 'L', 'OB', NULL, 'conferido', 3) AS item
+  UNION ALL SELECT 'WP08', _t_nf(8001, 2.43, 'efetivado', _t0() - interval '3 days', _t0() - interval '3 days', 'L', 'OB', NULL, 'conferido', 3)
+  UNION ALL SELECT 'WP69', _t_nf(6901, 0.81, 'efetivado', _t0() - interval '3 days', _t0() - interval '3 days', 'CX', 'OB', NULL, 'conferido', 1)
+  UNION ALL SELECT 'WP02', _t_nf(201, 0.81, 'efetivacao_parcial', _t0() - interval '3 days', NULL, 'L', 'OB', NULL, 'conferido', 1);
+CREATE FUNCTION pg_temp.linhas(p_fn text, p_wp text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+BEGIN RETURN QUERY EXECUTE format('SELECT f::text FROM %I($1, $2, $3, $4) f', p_fn) USING 'OBEN', _t_wp(p_wp), '-infinity'::timestamptz, _t0(); END $$;
+CREATE FUNCTION pg_temp.dif(p_wp text) RETURNS bigint LANGUAGE sql AS $$
+  SELECT (SELECT count(*) FROM (SELECT pg_temp.linhas('tint_entrada_wp_nfs', p_wp) EXCEPT ALL SELECT pg_temp.linhas('_t_nfs_antiga', p_wp)) a)
+       + (SELECT count(*) FROM (SELECT pg_temp.linhas('_t_nfs_antiga', p_wp) EXCEPT ALL SELECT pg_temp.linhas('tint_entrada_wp_nfs', p_wp)) b) $$;
+CREATE FUNCTION pg_temp.nf(p_wp text) RETURNS text LANGUAGE sql AS $$
+  SELECT string_agg(COALESCE(f.ml::int::text, 'NULL') || '/' || COALESCE(f.desconhecido, '-'), ',')
+    FROM tint_entrada_wp_nfs('OBEN', _t_wp(p_wp), '-infinity', _t0()) f $$;
+-- Sem nenhum aceite, a função é a mesma linha a linha, e há linhas para comparar.
+SELECT _t_eq('NA.sem_aceite_linhas', (SELECT count(*) FROM unnest(ARRAY['WP01','WP08','WP69','WP02']) w, pg_temp.linhas('tint_entrada_wp_nfs', w)), 4);
+SELECT _t_eq('NA.sem_aceite_identica', (SELECT sum(pg_temp.dif(w)) FROM unnest(ARRAY['WP01','WP08','WP69','WP02']) w), 0);
+SELECT _t_eq('NA.antes_creditava_a_faturada', _t_en('WP01', _t0(), 'entradas_ml'), 2430);
+SELECT _t_eq('NA.wp02_antes_a_caminho', _t_en('WP02', _t0(), 'a_caminho_ml'), 810);
+UPDATE nfe_recebimentos nr SET status = 'efetivado', efetivado_at = _t0() - interval '2 days', divergencia_aceita_em = _t0() - interval '2 days'
+  FROM nfe_recebimento_itens i JOIN n ON n.item = i.id WHERE nr.id = i.nfe_recebimento_id AND n.wp <> 'WP08';
+SELECT _t_eqt('NA.item_desconhecido', pg_temp.nf('WP01'), 'NULL/nf_aceita_com_divergencia');
+SELECT _t_eqt('NA.aceite_antes_da_unidade', pg_temp.nf('WP69'), 'NULL/nf_aceita_com_divergencia');
+SELECT _t_eqt('NA.pendente_que_virou_aceita', pg_temp.nf('WP02'), 'NULL/nf_aceita_com_divergencia');
+SELECT _t_eqt('NA.gemea_sem_aceite_credita', pg_temp.nf('WP08'), '2430/-');
+SELECT _t_eq('NA.gemea_identica', pg_temp.dif('WP08'), 0);
+SELECT _t_eqt('NA.wp01_desconhecido', _t_e('WP01', _t0(), 'estado'), 'desconhecido');
+SELECT _t_assert('NA.wp01_motivo_publico', _t_e('WP01', _t0(), 'motivos') LIKE '%nf_recebida_diverge%', _t_e('WP01', _t0(), 'motivos'));
+SELECT _t_eqt('NA.wp02_desconhecido', _t_e('WP02', _t0(), 'estado'), 'desconhecido');
+SELECT _t_assert('NA.wp08_segue_conhecido', _t_e('WP08', _t0(), 'estado') IS DISTINCT FROM 'desconhecido', _t_e('WP08', _t0(), 'estado'));
+SELECT _t_eq('NA.wp08_entradas_2430', _t_en('WP08', _t0(), 'entradas_ml'), 2430);
+-- Recontar NÃO libera enquanto a nota estiver no horizonte do livro: a mesma regra das outras NFs divergentes.
+SELECT _t_contar('11111111-0000-0000-0000-000000000a05', _t0() - interval '1 day', 'WP01', 2, 0, 0, 0);
+SELECT _t_eqt('NA.recontar_nao_libera', _t_e('WP01', _t0(), 'estado'), 'desconhecido');
+SQL
+}
+# NB — o que o "desconhecido" faz com o PEDIDO: a nota sem litros não fecha o pedido casado, que volta ao a caminho.
+# É o comportamento de HOJE das NFs divergentes (WP08, sem aceite), herdado pela aceita (WP01): registrado, não corrigido
+# aqui. Pesa quando a política WP ligar (o físico do Omie já inclui a lata). Leitura anterior ao aceite também muda.
+cen_NB() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_pedido('1001', 3, 'disparado', _t0() - interval '8 days'), _t_pedido('8001', 3, 'disparado', _t0() - interval '8 days');
+SELECT _t_contar('11111111-0000-0000-0000-000000000b01', _t0() - interval '5 days', 'WP01', 0, 0, 0, 0, 0, 0);
+SELECT _t_contar('11111111-0000-0000-0000-000000000b02', _t0() - interval '5 days', 'WP08', 0, 0, 0, 0, 0, 0);
+CREATE TEMP TABLE n AS
+  SELECT _t_nf(1001, 2.43, 'efetivado', _t0() - interval '3 days', _t0() - interval '3 days', 'L', 'OB', NULL, 'conferido', 3) AS item;
+SELECT _t_nf(8001, 2.43, 'efetivado', _t0() - interval '3 days', _t0() - interval '3 days', 'L', 'OB', NULL, 'conferido', 3, 'faltou 1 lata');
+SELECT _t_eq('NB.antes_a_caminho_0', _t_en('WP01', _t0(), 'a_caminho_ml'), 0);
+SELECT _t_assert('NB.antes_conhecido', _t_e('WP01', _t0(), 'estado') IS DISTINCT FROM 'desconhecido', _t_e('WP01', _t0(), 'estado'));
+UPDATE nfe_recebimentos nr SET efetivado_at = _t0() - interval '2 days', divergencia_aceita_em = _t0() - interval '2 days'
+  FROM nfe_recebimento_itens i JOIN n ON n.item = i.id WHERE nr.id = i.nfe_recebimento_id;
+SELECT _t_eq('NB.aceita_pedido_volta_2430', _t_en('WP01', _t0(), 'a_caminho_ml'), 2430);
+SELECT _t_eqt('NB.aceita_desconhecido', _t_e('WP01', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eq('NB.divergente_de_hoje_igual_2430', _t_en('WP08', _t0(), 'a_caminho_ml'), 2430);
+SELECT _t_assert('NB.leitura_anterior_ao_aceite', _t_e('WP01', _t0() - interval '60 hours', 'motivos') LIKE '%nf_recebida_diverge%', _t_e('WP01', _t0() - interval '60 hours', 'motivos'));
+SQL
+}
+NESP_NA=21   # NA + NB
+CEN_ACEITE="D1 D2 D3 L3 L4 L5 L6 L7 H1 CV VF RC BP K2 OV"   # os cenários com NF, repetidos no controle sobre o corpo novo
+
+# neg_aceite <mig> — as guardas de deploy, cada uma pela própria mensagem.
+neg_aceite() {
+  local mig=$1 n prep marca
+  while IFS='|' read -r n prep marca; do
+    PA -q -d postgres -c "DROP DATABASE IF EXISTS tplx" -c "CREATE DATABASE tplx TEMPLATE tplp STRATEGY FILE_COPY" >/dev/null
+    if ! PA -d tplx -q -c "$prep" >/dev/null 2>"$TMP/neg.err"; then echo "RES|NEG.$n|f|perturbação falhou"; continue; fi
+    if PA -d tplx -q --single-transaction -f "$mig" >/dev/null 2>"$TMP/neg.err"; then echo "RES|NEG.$n|f|aplicou"
+    elif grep -qF "$marca" "$TMP/neg.err"; then echo "RES|NEG.$n|t|"
+    else echo "RES|NEG.$n|f|recusou por outro motivo: $(head -c 200 "$TMP/neg.err" | tr '\n' ' ')"; fi
+  done <<'NEG'
+na_corpo|DO $x$ BEGIN EXECUTE replace(pg_get_functiondef('tint_entrada_wp_nfs(text,uuid,timestamptz,timestamptz)'::regprocedure), 'AS $function$', 'AS $function$ -- estranho'); END $x$|PRE FALHOU: corpo vivo
+na_coluna|ALTER TABLE nfe_recebimentos DROP COLUMN divergencia_aceita_em|PRE FALHOU: nfe_recebimentos.divergencia_aceita_em
+na_acl|GRANT EXECUTE ON FUNCTION tint_entrada_wp_nfs(text,uuid,timestamptz,timestamptz) TO authenticated|POS FALHOU: EXECUTE de authenticated
+NEG
+}
+# suite_aceite <mig> <cenários> — sobre a pilha da prod (tplp, montada uma vez). Aplica DUAS vezes: idempotência.
+suite_aceite() {
+  local mig=$1 cens=$2 c db
+  neg_aceite "$mig"
+  PA -q -d postgres -c "DROP DATABASE IF EXISTS tpla" -c "CREATE DATABASE tpla TEMPLATE tplp STRATEGY FILE_COPY" >/dev/null
+  if ! { PA -d tpla -q --single-transaction -f "$mig" && PA -d tpla -q --single-transaction -f "$mig"; } >/dev/null 2>"$TMP/apply.err"; then
+    echo "RES|APPLY_NA|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"; return 0
+  fi
+  for c in $cens; do
+    # shellcheck disable=SC2018,SC2019  # nome de cenário é ASCII fixo
+    db="$(echo "a_$c" | tr 'A-Z' 'a-z')"
+    PA -q -d postgres -c "DROP DATABASE IF EXISTS $db" -c "CREATE DATABASE $db TEMPLATE tpla STRATEGY FILE_COPY" >/dev/null
+    "cen_$c" "$db" >/dev/null 2>"$TMP/$db.err" || echo "RES|$c.EXEC|f|$(head -c 300 "$TMP/$db.err" | tr '\n' ' ')"
+    PA -d "$db" -tA -c "SELECT 'RES|' || nome || '|' || CASE WHEN ok THEN 't' ELSE 'f' END || '|' || COALESCE(detalhe, '') FROM _t_res ORDER BY ord" 2>/dev/null || true
+  done
+}
+# A pilha da prod até os P2s, mais a coluna do aceite e uma cópia do corpo anterior (para comparar linha a linha).
+monta_tplp() {
+  local f
+  PA -q -d postgres -c "DROP DATABASE IF EXISTS tplp" -c "CREATE DATABASE tplp TEMPLATE tpl STRATEGY FILE_COPY" >/dev/null
+  for f in "$COR" "$A2" "$MIG"; do PA -d tplp -q --single-transaction -f "$f" >/dev/null 2>"$TMP/apply.err" || return 1; done
+  PA -d tplp -q >/dev/null <<'SQL'
+ALTER TABLE nfe_recebimentos ADD COLUMN IF NOT EXISTS divergencia_aceita_em timestamptz;
+DO $$ BEGIN EXECUTE replace(pg_get_functiondef('tint_entrada_wp_nfs(text,uuid,timestamptz,timestamptz)'::regprocedure), 'public.tint_entrada_wp_nfs(', 'public._t_nfs_antiga('); END $$;
+SQL
+}
+
 falhas_de() { grep '^RES|' | awk -F'|' '$3 != "t" {print $2}' | sort | tr '\n' ' ' | sed 's/ $//'; }
+
+# ═════════════════════════════ NF ACEITA COM DIVERGÊNCIA (controle e sabotagens) ════════════════════════════
+echo "════ NF ACEITA — migration real ════"
+monta_tplp || { echo "INFRA: pilha da prod não montou: $(head -c 300 "$TMP/apply.err")"; exit 1; }
+CNA="$(suite_aceite "$ACE" "NA NB $CEN_ACEITE")"
+FNA="$(printf '%s\n' "$CNA" | falhas_de)"
+QNA="$(printf '%s\n' "$CNA" | grep -c '^RES|N[AB]\.' || true)"
+QNEG="$(printf '%s\n' "$CNA" | grep -c '^RES|NEG\.na_' || true)"
+QTOT="$(printf '%s\n' "$CNA" | grep -c '^RES|' || true)"
+printf '%s\n' "$CNA" | grep '^RES|' | awk -F'|' '$3 != "t" {print "  ✗ " $2 " — " $4}'
+if [ -n "$FNA" ] || [ "$QNA" -ne "$NESP_NA" ] || [ "$QNEG" -ne 3 ]; then
+  echo "✗ NF ACEITA NÃO-VERDE (falhas: [$FNA] · NA: $QNA de $NESP_NA · guardas: $QNEG de 3)"
+  exit 1
+fi
+echo "  → NF aceita: controle verde, $QTOT asserts ($QNA do cenário, $QNEG guardas, o resto dos cenários com NF)"
+if [ "$MODO" = falsificar ]; then
+  NAF=0; NAV=0
+  # fals_na <nome> <esperado> <âncora> <novo> [<âncora> <novo>] — a régua de md5 da PÓS sai (é guarda de deploy).
+  fals_na() {
+    local nome=$1 esp=$2 got; shift 2
+    python3 - "$ACE" "$TMP/na.sql" "$@" <<'PY' || { echo "✗ sabotagem no-op ($nome)"; exit 1; }
+import sys
+s = open(sys.argv[1]).read()
+def troca(a, b):
+    global s
+    assert a != b and s.count(a) == 1, (s.count(a), a[:80])
+    s = s.replace(a, b)
+a = sys.argv[3:]
+for i in range(0, len(a), 2):
+    troca(a[i], a[i + 1])
+if not any('IF r.corpo' in x for x in a):
+    i = s.index("  IF r.corpo IS DISTINCT FROM '"); j = s.index(' THEN', i)
+    s = s[:i] + '  IF false' + s[j:]
+s = s.replace("IF v_md5 IS NULL OR v_md5 NOT IN (", "IF v_md5 IS NULL OR current_setting('server_version_num')::int > 0 AND obj_description(to_regprocedure('public.tint_entrada_wp_nfs(text,uuid,timestamptz,timestamptz)')) IS DISTINCT FROM 'sab' AND v_md5 NOT IN (")
+s += "\nCOMMENT ON FUNCTION public.tint_entrada_wp_nfs(text, uuid, timestamptz, timestamptz) IS 'sab';\n"
+open(sys.argv[2], 'w').write(s)
+PY
+    got="$(suite_aceite "$TMP/na.sql" "NA NB" | falhas_de)"
+    if [ "$got" = "$esp" ]; then echo "  ✓ $nome: vermelho EXATO [$got]"; NAV=$((NAV + 1))
+    else echo "  ✗ $nome: esperado [$esp], veio [$got]"; NAF=$((NAF + 1)); fi
+  }
+  Q="        WHEN nr.divergencia_aceita_em IS NOT NULL THEN 'nf_aceita_com_divergencia'
+"
+  U="THEN 'nf_unidade_desconhecida'
+"
+  fals_na "NA1 aceite ignorado" "NA.aceite_antes_da_unidade NA.item_desconhecido NA.pendente_que_virou_aceita NA.recontar_nao_libera NA.wp01_desconhecido NA.wp01_motivo_publico NA.wp02_desconhecido NB.aceita_desconhecido NB.aceita_pedido_volta_2430 NB.leitura_anterior_ao_aceite" "$Q" ""
+  fals_na "NA2 aceite depois da unidade" "NA.aceite_antes_da_unidade" "$Q" "" "$U" "$U$Q"
+  fals_na "NA3 aceite que ainda credita os litros" "NA.aceite_antes_da_unidade NA.item_desconhecido NA.pendente_que_virou_aceita NB.aceita_pedido_volta_2430" \
+    "CASE WHEN d.motivo IS NULL THEN" "CASE WHEN d.motivo IS NULL OR d.motivo = 'nf_aceita_com_divergencia' THEN"
+  fals_na "NA4 toda NF efetivada vira desconhecida" "NA.antes_creditava_a_faturada NA.gemea_identica NA.gemea_sem_aceite_credita NA.sem_aceite_identica NA.wp08_entradas_2430 NA.wp08_segue_conhecido NB.antes_a_caminho_0 NB.antes_conhecido" \
+    "WHEN nr.divergencia_aceita_em IS NOT NULL THEN" "WHEN nr.efetivado_at IS NOT NULL THEN"
+  fals_na "NA5 PRE sem a régua do corpo" "NEG.na_corpo" "    RAISE EXCEPTION 'PRE FALHOU: corpo vivo" "    RAISE NOTICE 'PRE FALHOU: corpo vivo"
+  fals_na "NA6 PRE sem a coluna" "NEG.na_coluna" "    RAISE EXCEPTION 'PRE FALHOU: nfe_recebimentos" "    RAISE NOTICE 'PRE FALHOU: nfe_recebimentos"
+  fals_na "NA7 POS sem a ACL" "NEG.na_acl" "      RAISE EXCEPTION 'POS FALHOU: EXECUTE" "      RAISE NOTICE 'POS FALHOU: EXECUTE"
+  echo "  → NF aceita: $NAV sabotagens vermelhas, $NAF falhas (de 7)"
+  if [ "$NAF" -ne 0 ] || [ "$NAV" -ne 7 ]; then exit 1; fi
+fi
+if [ "${SO_ACEITE:-}" = 1 ]; then echo "✅ NF ACEITA OK — só esta camada (SO_ACEITE=1) · locale=$LOC"; exit 0; fi
 
 # ═════════════════════════════ CONTROLE (migration real) ════════════════════════════
 echo "════ CONTROLE — migration real ════"
