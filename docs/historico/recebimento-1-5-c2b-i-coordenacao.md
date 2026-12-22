@@ -126,3 +126,11 @@ Ressalvas abertas (follow-ups, nenhuma move dinheiro):
       - O `parar` com `concluir_recebimento` só roda se houver intenção de Concluir no histórico, e a PRÉ provou que havia zero.
     - **Só o caminho de efetivar quebra:** `registrar_intencao_efetivacao_nfe` recusa com RCB24. Esse caminho fica atrás do gate `escritaHabilitada`, e `ARMAZENS_COM_ESCRITA` está vazia na main, então é inalcançável até a v2.5.
   - Edge no ar ainda v2.4: as RPCs que ela chama mantêm as assinaturas na prod, e `ARMAZENS_COM_ESCRITA` vazia na main. Falta o deploy da edge v2.5 e o merge.
+
+## Merge e deploy da v2.5 (2026-12-22, ordem do founder: "Mergear e deployar")
+
+- **Merge:** #4728 na main, `e2ecb0049`, sem revisão do Codex (sem cota até 26/12); a 2ª opinião foi a do Fable, a pedido do founder.
+- **Deploy:** MCP do Lovable, 12:49 UTC, pacote `dfbb7ef14067` (1 edge, pré-condição de banco satisfeita). O agente reportou 17/17 hashes iguais.
+- **Sonda** (`db/sonda-omie-nfe-recebimento-v25-coordenacao-20261222.sql`, recibo #2015): HTTP 200, `v2.5-coordenacao-epoca-decisao-tregua`, fonte `8f6ba753…`, veredito `DEPLOY CONFIRMADO`.
+- **A janela v2.4 contra o banco novo está fechada.** `ARMAZENS_COM_ESCRITA` segue vazia: nada é escrito no Omie.
+- **Sensor de edição do bot:** exit 0 depois de 5 min do envio, sem commit do `gpt-engineer-app` fora dos gerados tolerados.
