@@ -144,7 +144,7 @@ O desconto efetivo é aditivo: promoção 20% + extra 8% = 28%. Tooltip na tabel
 
 - **data_inicio**: quando promoção começa a valer. Default: segundo dia útil do mês.
 - **data_fim**: quando promoção termina oficialmente. Default: último dia útil do mês.
-- **data_corte_pedido**: último dia para colocar pedido dentro das regras normais. Default: igual data_fim.
+- **data_corte_pedido**: último dia para colocar pedido dentro das regras normais. Default: igual data_fim. No dia seguinte a promoção sai das oportunidades e do preço dos pedidos, mesmo que a campanha ainda esteja vigente.
 - **data_corte_faturamento**: último dia em que a NF deve sair. Pode cair no mês seguinte. Default: último dia do mês subsequente a data_fim.
 
 Você pode esticar `data_corte_pedido` e `data_corte_faturamento` quando negociar com Sayerlack, desde que Sayerlack confirme.

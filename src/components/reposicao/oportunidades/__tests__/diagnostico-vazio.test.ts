@@ -3,6 +3,7 @@ import { explicarVazio, type DiagnosticoVazio } from "../diagnostico-vazio";
 
 const base: DiagnosticoVazio = {
   promocoesVigentes: 0,
+  promocoesPrazoVencido: 0,
   promocoesFuturas: 0,
   ultimaPromocaoFim: null,
   campanhasTotal: 0,
@@ -53,6 +54,14 @@ describe("explicarVazio — a tela vazia diz POR QUE", () => {
     const e = explicarVazio(d({ ultimaPromocaoFim: "2026-06-30", campanhasTotal: 17, campanhasAtivaveis: 2 }));
     expect(e.descricao).toMatch(/30\/06\/2026\); 2 campanhas ainda no prazo aguardam ativação e nenhum aumento/);
     expect(e.acoes[0]).toEqual({ rotulo: "Revisar campanhas", aba: "promocoes" });
+  });
+
+  it("promoção na validade com prazo de pedido vencido: diz isso, não 'nenhuma vigente', e manda revisar", () => {
+    const e = explicarVazio(d({ promocoesPrazoVencido: 1, ultimaPromocaoFim: "2026-12-31", ultimaEncerradaAntes: true, campanhasTotal: 1 }));
+    expect(e.descricao).toMatch(/^A promoção vigente já passou do prazo de pedido e nenhum aumento/);
+    expect(e.descricao).not.toMatch(/encerrada/);
+    expect(e.acoes[0]).toEqual({ rotulo: "Revisar campanhas", aba: "promocoes" });
+    expect(explicarVazio(d({ promocoesPrazoVencido: 2 })).descricao).toMatch(/^As 2 promoções vigentes já passaram do prazo de pedido/);
   });
 
   it("última encerrada à mão antes do prazo: não diz que 'terminou' numa data futura", () => {

@@ -721,3 +721,10 @@ atributo, "Não mandar DR.4403LT" cita para recusar, e o código não diz a quan
 - **Busca** sobe para a URL na pausa (300 ms) ou no blur; input ligado direto à URL perderia o cursor (`v7_startTransition`). A lista anterior fica esmaecida com "Buscando…": com `keepPreviousData` o status é `success` até SEM REDE, por isso `leituraDaLista` olha `isPlaceholderData` primeiro.
 - **Pré-carga das abas** por `prefetchComponente` (`preload-rota`), nunca `import()` solto: chunk ausente num import solto recarrega a página.
 - Leituras das listas em `fetchAllPages`.
+
+### Mercado — prazo de pedido vencido e número negativo (issue 4758, 2026-12-22)
+
+- **Regra:** `promocao_campanha.data_corte_pedido` é o último dia de pedido (manual do app). As duas views `_hoje` só olhavam início/fim; agora a promoção sai no dia seguinte ao corte. Corte NULL = vale até `data_fim`. O aumento do mesmo SKU continua.
+- **Era maior que a tela:** `v_promocao_avaliacao_hoje` alimenta `aplicar_promocoes_no_ciclo`, então o pedido NORMAL também sairia com preço (e, no forward buying, quantidade) de promoção vencida.
+- **Negativo:** `avaliarComprarMais` devolve "Falta dado" para negativo onde só cabe ≥ 0; prazo e dias até o aumento podem ser negativos. `fornecedor_custo_adicional_config.valor` ganhou CHECK.
+- **Achado à parte, NÃO corrigido aqui:** `gerar_pedidos_oportunidade_ciclo` cria um pedido por campanha, mas liga os itens só por fornecedor + tipo. Com 2 campanhas ativas do mesmo fornecedor, cada item entra nos 2 pedidos. Latente: 0 pedidos de oportunidade em prod até 22/12/2026.

@@ -10,7 +10,10 @@ import { formatDate } from "./shared";
 import type { AbaMercado } from "../mercado/abas";
 
 export type DiagnosticoVazio = {
+  /** Ativas, na validade e com o prazo de pedido aberto — o recorte do motor. */
   promocoesVigentes: number;
+  /** Ativas e na validade, mas com data_corte_pedido já passada: o motor não as usa mais. */
+  promocoesPrazoVencido: number;
   promocoesFuturas: number;
   /** data_fim (ISO) da campanha ativa/encerrada já iniciada mais recente; `null` = nenhuma começou. */
   ultimaPromocaoFim: string | null;
@@ -54,7 +57,12 @@ export function explicarVazio(d: DiagnosticoVazio | null): ExplicacaoVazio {
 
   if (d.promocoesVigentes === 0) {
     let m = "Nenhuma promoção vigente";
-    if (d.ultimaPromocaoFim) {
+    if (d.promocoesPrazoVencido > 0) {
+      // Está na validade: dizer "nenhuma vigente" contradiria o indicador do topo.
+      m = d.promocoesPrazoVencido === 1
+        ? "A promoção vigente já passou do prazo de pedido"
+        : `As ${d.promocoesPrazoVencido} promoções vigentes já passaram do prazo de pedido`;
+    } else if (d.ultimaPromocaoFim) {
       m += d.ultimaEncerradaAntes
         ? ` (a última foi encerrada antes do prazo, ${formatDate(d.ultimaPromocaoFim)})`
         : ` (a última terminou em ${formatDate(d.ultimaPromocaoFim)})`;
@@ -70,7 +78,7 @@ export function explicarVazio(d: DiagnosticoVazio | null): ExplicacaoVazio {
     }
     motivos.push(m);
     acoes.push(
-      d.campanhasAtivaveis > 0
+      d.campanhasAtivaveis > 0 || d.promocoesPrazoVencido > 0
         ? { rotulo: "Revisar campanhas", aba: "promocoes" }
         : { rotulo: "Cadastrar promoção", aba: "promocoes" },
     );
@@ -130,8 +138,10 @@ export function useDiagnosticoVazio(empresa: string, enabled: boolean) {
       const hoje = hojeSP();
       const corteVigencia = addDias(hoje, -7);
       const campanhas = () => supabase.from("promocao_campanha").select("id", { count: "exact", head: true }).eq("empresa", empresa);
-      const [vig, fut, ult, tot, ras, aumTot, itens] = await Promise.all([
+      const [vig, venc, fut, ult, tot, ras, aumTot, itens] = await Promise.all([
         campanhas().eq("estado", "ativa").lte("data_inicio", hoje).gte("data_fim", hoje),
+        // Corte NULL = sem corte próprio: o `lt` já o deixa fora, e a campanha segue valendo até data_fim.
+        campanhas().eq("estado", "ativa").lte("data_inicio", hoje).gte("data_fim", hoje).lt("data_corte_pedido", hoje),
         campanhas().eq("estado", "ativa").gt("data_inicio", hoje),
         supabase
           .from("promocao_campanha")
@@ -159,9 +169,9 @@ export function useDiagnosticoVazio(empresa: string, enabled: boolean) {
           "fornecedor_aumento_item/diagnostico-vazio",
         ),
       ]);
-      for (const r of [vig, fut, ult, tot, ras, aumTot]) if (r.error) throw r.error;
+      for (const r of [vig, venc, fut, ult, tot, ras, aumTot]) if (r.error) throw r.error;
       // count null num head:true sem erro é ausência de dado — não vira 0.
-      if ([vig, fut, tot, ras, aumTot].some((r) => r.count == null)) {
+      if ([vig, venc, fut, tot, ras, aumTot].some((r) => r.count == null)) {
         throw new Error("contagem ausente no diagnóstico");
       }
       const aumentosVigentes = new Set<number | string>();
@@ -176,7 +186,8 @@ export function useDiagnosticoVazio(empresa: string, enabled: boolean) {
       }
       const ultimaFim = (ult.data?.[0] as { data_fim: string | null } | undefined)?.data_fim ?? null;
       return {
-        promocoesVigentes: vig.count as number,
+        promocoesVigentes: (vig.count as number) - (venc.count as number),
+        promocoesPrazoVencido: venc.count as number,
         promocoesFuturas: fut.count as number,
         ultimaPromocaoFim: ultimaFim,
         ultimaEncerradaAntes: ultimaFim != null && ultimaFim.slice(0, 10) >= hoje,

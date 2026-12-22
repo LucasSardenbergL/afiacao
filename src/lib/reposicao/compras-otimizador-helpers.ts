@@ -178,26 +178,36 @@ function scoreConfianca(input: { escopo: EscopoPromo; motivos: string[] }): { ni
   return { nivel, motivos: input.motivos };
 }
 
-// Números que ENTRAM na conta e chegaram inválidos (NaN/±Infinity). `null` não é inválido: é ausência
-// legítima, com tratamento próprio. Preço e custo de capital têm guarda e mensagem próprias; frete
+// Números que ENTRAM na conta e chegaram inválidos: NaN/±Infinity em qualquer um, e NEGATIVO nos que só
+// existem de zero para cima (frete % negativo viraria crédito e empurraria para "comprar mais"). Prazo pode ser
+// negativo (desconto à vista) e dias até o aumento também (aumento já em vigor). `null` não é inválido: é
+// ausência legítima, com tratamento próprio. Preço e custo de capital têm guarda e mensagem próprias; frete
 // fixo/taxa são SUNK (fora do net marginal) → inválidos ali não travam a decisão.
 function camposInvalidos(ins: InsumoSku): string[] {
-  const invalido = (v: number | null | undefined) => v != null && !Number.isFinite(v);
-  const campos: Array<[string, boolean]> = [
-    ['demanda diária', invalido(ins.demanda_diaria)],
-    ['quantidade base', invalido(ins.qtde_base)],
-    ['lote mínimo', invalido(ins.lote_minimo_fornecedor)],
-    ['mínimo forçado', invalido(ins.minimo_forcado_manual)],
-    ['prazo padrão', invalido(ins.prazo_padrao_perc)],
-    ['frete %', invalido(ins.frete_perc_valor)],
-    ['aumento anunciado', invalido(ins.aumento_evitado_perc)],
-    ['dias até o aumento', invalido(ins.dias_ate_aumento)],
-    ['dias de ruptura', invalido(ins.ruptura_dias)],
-    ['quantidade da oportunidade', invalido(ins.qtd_oportunidade)],
-    ['curva de desconto', ins.curva_desconto.some((f) =>
-      invalido(f.volume_minimo) || invalido(f.desconto_promo_perc) || invalido(f.prazo_perc))],
+  type Num = number | null | undefined;
+  const invalido = (v: Num) => v != null && !Number.isFinite(v);
+  const negativo = (v: Num) => v != null && v < 0;
+  const comSinal: Array<[string, Num[]]> = [
+    ['prazo padrão', [ins.prazo_padrao_perc]],
+    ['dias até o aumento', [ins.dias_ate_aumento]],
+    ['curva de desconto', ins.curva_desconto.map((f) => f.prazo_perc)],
   ];
-  return campos.filter(([, ruim]) => ruim).map(([nome]) => nome);
+  const semSinal: Array<[string, Num[]]> = [
+    ['demanda diária', [ins.demanda_diaria]],
+    ['quantidade base', [ins.qtde_base]],
+    ['lote mínimo', [ins.lote_minimo_fornecedor]],
+    ['mínimo forçado', [ins.minimo_forcado_manual]],
+    ['frete %', [ins.frete_perc_valor]],
+    ['aumento anunciado', [ins.aumento_evitado_perc]],
+    ['dias de ruptura', [ins.ruptura_dias]],
+    ['quantidade da oportunidade', [ins.qtd_oportunidade]],
+    ['curva de desconto', ins.curva_desconto.flatMap((f) => [f.volume_minimo, f.desconto_promo_perc])],
+  ];
+  const nomes = [
+    ...semSinal.filter(([, vs]) => vs.some((v) => invalido(v) || negativo(v))),
+    ...comSinal.filter(([, vs]) => vs.some(invalido)),
+  ].map(([nome]) => nome);
+  return [...new Set(nomes)];
 }
 
 export function avaliarComprarMais(ins: InsumoSku): DecisaoCompra {
