@@ -710,3 +710,14 @@ atributo, "Não mandar DR.4403LT" cita para recusar, e o código não diz a quan
 - **Abas enxutas:** `mercado/abas.tsx` (`MercadoAbasProvider`/`useAbasMercado`). Dentro do Mercado, as 4 páginas não repetem título/moldura e banner/histórico/estado vazio trocam de ABA em vez de sair da tela. As rotas próprias seguem iguais (sem provider → navega). KPIs do topo clicáveis → abrem a aba.
 - **Revisão Fable da Onda 2 (2026-12-22):** o diagnóstico passou a usar o MESMO recorte do motor (`v_sku_aumento_vigente`: item ativo+confirmado, vigência ≥ hoje−7) — contar aumento só por estado afirmava "há aumento" com aumento morto; "a última terminou em" só olha campanha já terminada (`data_fim < hoje`); rascunhos (prod tinha 2) viram "aguardam ativação" + "Revisar rascunhos"; "Limpar filtros" também desfaz o "Ignorar hoje"; KPI clicável mantém o número no nome acessível (`sr-only` em vez de `aria-label`).
 - **2ª revisão Fable (2026-12-22):** o "2 rascunhos aguardam ativação" acima era FALSO em prod — os dois venceram em 30/04/2026, e ativar não geraria nada. Só rascunho/negociando com `data_fim ≥ hoje` conta. Passou porque o mock do PostgREST ignorava os filtros; agora `abas.test.tsx` os APLICA sobre o recorte de prod. Também: com só um lado faltando, a tela não nega mais o insumo que existe.
+
+### Mercado — Onda 3 (2026-12-22): uma fonte por número, tela mais ágil
+
+- **KPI "Oportunidades ativas" = a tabela da aba.** Lia `v_oportunidade_economica_hoje` com `dias_ate_limite > 0`; a tabela lê `v_otimizador_compras_insumos` sem filtro. Divergia nos DOIS sentidos (conferido no `pg_get_viewdef` de prod): perdia prazo hoje/sem prazo e somava 405ML/450ML, que a tabela exclui. Regra única: a view da tabela, só por empresa.
+- **Negociação = `status 'nova'`** no KPI, no banner e no badge da sidebar (mesma chave, com a empresa: `useSugestoesNovas`).
+- **Contagem nula lança** (`contagemOuErro`, agora em `src/lib/leitura/contagem.ts`, compartilhado com a sidebar).
+- **`invalidarMercado(qc)`** em toda escrita de promoção/aumento/negociação. Cancelar/encerrar no detalhe saía da tela sem invalidar nada.
+- **Filtros na URL** com prefixo por aba (`op_`/`pr_`/`au_`). Armadilhas do `useUrlState`: `false` e lista vazia não são gravados → switch de padrão ligado vai INVERTIDO (`op_sem_economia`) e "nenhum cenário" é valor explícito. "Ignorar hoje" segue local.
+- **Busca** sobe para a URL na pausa (300 ms) ou no blur; input ligado direto à URL perderia o cursor (`v7_startTransition`). A lista anterior fica esmaecida com "Buscando…": com `keepPreviousData` o status é `success` até SEM REDE, por isso `leituraDaLista` olha `isPlaceholderData` primeiro.
+- **Pré-carga das abas** por `prefetchComponente` (`preload-rota`), nunca `import()` solto: chunk ausente num import solto recarrega a página.
+- Leituras das listas em `fetchAllPages`.

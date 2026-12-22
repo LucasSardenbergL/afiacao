@@ -1,30 +1,41 @@
 import { useState, useMemo, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Percent, Upload, FilePlus, Handshake, AlertTriangle } from "lucide-react";
 import { agruparPorMes, chavesUltimosNMeses } from "@/lib/agruparPorMes";
-import { ilikeContainsPattern } from "@/lib/postgrest";
+import { fetchAllPages, ilikeContainsPattern } from "@/lib/postgrest";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { EMPRESA, ALL, type CampanhaComContagem } from "@/components/reposicao/promocoes/types";
+import { EMPRESA, ALL, ESTADOS, type CampanhaComContagem } from "@/components/reposicao/promocoes/types";
 import { useUploadPromocoes } from "@/components/reposicao/promocoes/useUploadPromocoes";
 import { CampanhasFiltros } from "@/components/reposicao/promocoes/CampanhasFiltros";
 import { CampanhasTable } from "@/components/reposicao/promocoes/CampanhasTable";
-import { estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
+import { ListaEmBusca } from "@/components/reposicao/mercado/ListaEmBusca";
 import { UploadDialog } from "@/components/reposicao/promocoes/UploadDialog";
 import { useAbasMercado } from "@/components/reposicao/mercado/abas";
+import { invalidarMercado } from "@/components/reposicao/mercado/invalidar";
+import { comSelecionado, leituraDaLista, useBuscaComPausa, valorConhecido } from "@/components/reposicao/mercado/lista-filtrada";
+import { useUrlState } from "@/hooks/useUrlState";
 
 export default function AdminReposicaoPromocoes() {
   const { embutido } = useAbasMercado();
   const navigate = useNavigate();
   const qc = useQueryClient();
 
-  const [filtroEstado, setFiltroEstado] = useState<string>(ALL);
-  const [filtroFornecedor, setFiltroFornecedor] = useState<string>(ALL);
-  const [busca, setBusca] = useState("");
+  // Filtros na URL com prefixo `pr_`: as 4 abas do Mercado dividem a mesma URL.
+  const [filtros, setFiltros, resetFiltros] = useUrlState({ pr_estado: "", pr_fornecedor: "", pr_busca: "" });
+  const filtroEstado = valorConhecido(filtros.pr_estado, ESTADOS, ALL);
+  const filtroFornecedor = filtros.pr_fornecedor || ALL;
+  const busca = filtros.pr_busca;
+  const campoBusca = useBuscaComPausa(busca, (v) => setFiltros({ pr_busca: v }));
+  const setFiltroEstado = (v: string) => setFiltros({ pr_estado: v === ALL ? "" : v });
+  const limparFiltros = () => {
+    campoBusca.limpar();
+    resetFiltros();
+  };
 
   const [uploadOpen, setUploadOpen] = useState(false);
 
@@ -32,36 +43,36 @@ export default function AdminReposicaoPromocoes() {
   const campanhasQuery = useQuery({
     queryKey: ["promocao-campanhas", filtroEstado, filtroFornecedor, busca],
     queryFn: async () => {
-      let q = supabase
-        .from("promocao_campanha")
-        .select(
-          "id, nome, fornecedor_nome, tipo_origem, data_inicio, data_fim, estado, extracao_confianca, criado_em",
-        )
-        .eq("empresa", EMPRESA)
-        .order("criado_em", { ascending: false });
-
-      if (filtroEstado !== ALL) q = q.eq("estado", filtroEstado);
-      if (filtroFornecedor !== ALL) q = q.eq("fornecedor_nome", filtroFornecedor);
       const buscaPat = ilikeContainsPattern(busca.trim());
-      if (buscaPat) q = q.ilike("nome", buscaPat);
+      const rows = await fetchAllPages((de, ate) => {
+        let q = supabase
+          .from("promocao_campanha")
+          .select(
+            "id, nome, fornecedor_nome, tipo_origem, data_inicio, data_fim, estado, extracao_confianca, criado_em",
+          )
+          .eq("empresa", EMPRESA);
+        if (filtroEstado !== ALL) q = q.eq("estado", filtroEstado);
+        if (filtroFornecedor !== ALL) q = q.eq("fornecedor_nome", filtroFornecedor);
+        if (buscaPat) q = q.ilike("nome", buscaPat);
+        return q.order("criado_em", { ascending: false }).order("id", { ascending: false }).range(de, ate);
+      }, "promocao_campanha/lista");
 
-      const { data, error } = await q;
-      if (error) throw error;
-      const rows = (data || []);
-
-      // Buscar contagem de itens em batch
+      // Contagem de itens em batch. Paginada: acima de 1.000 itens a capa do PostgREST cortava calada e
+      // as campanhas do fim saíam com itens a menos. Falha LANÇA — senão toda campanha saía "0 itens".
       const ids = rows.map((c) => c.id);
       const counts: Record<number, number> = {};
       if (ids.length > 0) {
-        // Lança: com o erro descartado, toda campanha saía "0 itens" como se fosse fato.
-        const { data: itens, error: erroItens } = await supabase
-          .from("promocao_item")
-          .select("campanha_id")
-          .in("campanha_id", ids);
-        if (erroItens) throw erroItens;
-        ((itens || []) as Array<{ campanha_id: number }>).forEach((it) => {
-          counts[it.campanha_id] = (counts[it.campanha_id] || 0) + 1;
-        });
+        const itens = await fetchAllPages(
+          (de, ate) =>
+            supabase
+              .from("promocao_item")
+              .select("id, campanha_id")
+              .in("campanha_id", ids)
+              .order("id", { ascending: true })
+              .range(de, ate),
+          "promocao_item/contagem",
+        );
+        for (const it of itens) counts[it.campanha_id] = (counts[it.campanha_id] || 0) + 1;
       }
 
       return rows.map<CampanhaComContagem>((c) => ({
@@ -69,27 +80,33 @@ export default function AdminReposicaoPromocoes() {
         num_itens: counts[c.id] || 0,
       }));
     },
+    placeholderData: keepPreviousData,
   });
 
   const { isLoading } = campanhasQuery;
-  const campanhas = useMemo(() => campanhasQuery.data ?? [], [campanhasQuery.data]);
-  // Falha sem dado em mãos ≠ "nenhuma campanha": a tela avisa em vez de mostrar a lista vazia.
-  const estadoCampanhas = estadoDeLeitura(campanhasQuery);
-  const campanhasSemLeitura =
-    campanhasQuery.data === undefined && naoConsegui(estadoCampanhas) ? estadoCampanhas : null;
+  // Falha sem resposta para este filtro ≠ "nenhuma campanha": a tela avisa em vez de mostrar a lista.
+  const { semLeitura: campanhasSemLeitura, velha: campanhasVelhas, buscando } = leituraDaLista(campanhasQuery);
+  const campanhas = useMemo(
+    () => (campanhasSemLeitura ? [] : (campanhasQuery.data ?? [])),
+    [campanhasQuery.data, campanhasSemLeitura],
+  );
+  const filtrado = filtroEstado !== ALL || filtroFornecedor !== ALL || busca.trim() !== "";
 
   const { data: fornecedores = [] } = useQuery({
     queryKey: ["promocao-fornecedores", EMPRESA],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("promocao_campanha")
-        .select("fornecedor_nome")
-        .eq("empresa", EMPRESA);
-      if (error) throw error;
+      const rows = await fetchAllPages(
+        (de, ate) =>
+          supabase
+            .from("promocao_campanha")
+            .select("id, fornecedor_nome")
+            .eq("empresa", EMPRESA)
+            .order("id", { ascending: true })
+            .range(de, ate),
+        "promocao_campanha/fornecedores",
+      );
       const set = new Set<string>();
-      ((data || []) as Array<{ fornecedor_nome: string | null }>).forEach((r) => {
-        if (r.fornecedor_nome) set.add(r.fornecedor_nome);
-      });
+      for (const r of rows) if (r.fornecedor_nome) set.add(r.fornecedor_nome);
       return Array.from(set).sort();
     },
   });
@@ -118,7 +135,7 @@ export default function AdminReposicaoPromocoes() {
   }, []);
 
   // ============ UPLOAD MULTIPLO ============
-  const upload = useUploadPromocoes(() => qc.invalidateQueries({ queryKey: ["promocao-campanhas"] }));
+  const upload = useUploadPromocoes(() => void invalidarMercado(qc));
 
   const fecharModal = () => {
     if (upload.processando) return;
@@ -134,7 +151,7 @@ export default function AdminReposicaoPromocoes() {
     }
     setUploadOpen(false);
     upload.resetUpload();
-    qc.invalidateQueries({ queryKey: ["promocao-campanhas"] });
+    void invalidarMercado(qc);
   };
 
   return (
@@ -214,10 +231,11 @@ export default function AdminReposicaoPromocoes() {
             filtroEstado={filtroEstado}
             setFiltroEstado={setFiltroEstado}
             filtroFornecedor={filtroFornecedor}
-            setFiltroFornecedor={setFiltroFornecedor}
-            busca={busca}
-            setBusca={setBusca}
-            fornecedores={fornecedores}
+            setFiltroFornecedor={(v) => setFiltros({ pr_fornecedor: v === ALL ? "" : v })}
+            busca={campoBusca.rascunho}
+            setBusca={campoBusca.setRascunho}
+            onBuscaBlur={campoBusca.subirJa}
+            fornecedores={comSelecionado(fornecedores, filtroFornecedor, ALL)}
           />
 
           {campanhasSemLeitura ? (
@@ -228,14 +246,26 @@ export default function AdminReposicaoPromocoes() {
               testId="aviso-leitura-campanhas"
             />
           ) : (
+          <>
+          {campanhasVelhas && (
+            <AvisoLeituraFalhou
+              oque="a atualização das campanhas (a lista abaixo é da leitura anterior)"
+              estado={campanhasVelhas}
+              testId="aviso-campanhas-desatualizadas"
+            />
+          )}
+          <ListaEmBusca buscando={buscando}>
           <CampanhasTable
             isLoading={isLoading}
+            onLimparFiltros={filtrado ? limparFiltros : undefined}
             grupos={grupos}
             isCollapsed={isCollapsed}
             toggleMes={toggleMes}
             onOpenUpload={() => setUploadOpen(true)}
             onNavigate={(id) => navigate(`/admin/reposicao/promocoes/${id}`)}
           />
+          </ListaEmBusca>
+          </>
           )}
         </CardContent>
       </Card>

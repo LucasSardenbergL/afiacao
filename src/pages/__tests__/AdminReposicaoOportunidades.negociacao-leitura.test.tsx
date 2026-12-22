@@ -26,7 +26,7 @@ const OK_VAZIO: Resposta = { data: [], error: null, count: 0 };
 
 function builder(resposta: () => Resposta) {
   const q: Record<string, unknown> = {};
-  for (const m of ['select', 'order', 'limit', 'eq', 'in', 'gte', 'lte']) q[m] = () => q;
+  for (const m of ['select', 'order', 'limit', 'eq', 'in', 'gte', 'lte', 'range']) q[m] = () => q;
   q.then = (ok: (r: Resposta) => unknown) => Promise.resolve(resposta()).then(ok);
   return q;
 }
@@ -71,7 +71,7 @@ describe('AdminReposicaoOportunidades — o queryFn do banner precisa PROPAGAR o
 
     // O assert que impede o fix inerte: sem isto, a UI nunca teria como saber que falhou.
     await waitFor(() => {
-      const estado = qc.getQueryState(['negociacao-paralela-sugestoes-count']);
+      const estado = qc.getQueryState(['negociacao-paralela-sugestoes-count', 'OBEN']);
       expect(estado?.status).toBe('error');
     });
   });

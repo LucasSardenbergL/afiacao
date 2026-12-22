@@ -1,3 +1,4 @@
+import { invalidarMercado } from "@/components/reposicao/mercado/invalidar";
 // Célula de status do mapeamento SKU fornecedor → SKU Omie, com busca/vínculo manual.
 // Extraída de src/pages/AdminReposicaoPromocaoDetail.tsx (god-component split).
 import { useState, useEffect } from "react";
@@ -408,6 +409,7 @@ export function MapeamentoStatusCell({
                     toast.success("Produto vinculado");
                   }
                   qc.invalidateQueries({ queryKey: ["promocao-itens", String(item.campanha_id)] });
+                  void invalidarMercado(qc);
                   setSelectedSkus({});
                   setSearchOpen(false);
                 } catch (e) {

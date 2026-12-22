@@ -83,7 +83,7 @@ describe('AdminReposicaoMercado — indisponível é "—" com motivo, não 0 (C
 
   it('ERRO nos 3 irmãos: o render comum também diz "—", não "0" com ressalva', async () => {
     porTabela = {
-      v_oportunidade_economica_hoje: FALHA,
+      v_otimizador_compras_insumos: FALHA,
       fornecedor_aumento_anunciado: FALHA,
       v_sugestao_negociacao_ativa: FALHA,
     };
@@ -92,6 +92,22 @@ describe('AdminReposicaoMercado — indisponível é "—" com motivo, não 0 (C
       const card = await screen.findByTestId(id);
       await waitFor(() => expect(card.getAttribute('data-estado')).toBe('erro'));
       expect(within(card).getByText('—')).toBeTruthy();
+      expect(within(card).queryByText('0')).toBeNull();
+    }
+  });
+
+  it('contagem NULA sem erro é ausência de dado: os 4 dizem "—", nenhum fabrica 0', async () => {
+    const SEM_CONTAGEM: Resposta = { data: null, error: null, count: null };
+    porTabela = {
+      v_otimizador_compras_insumos: SEM_CONTAGEM,
+      promocao_campanha: SEM_CONTAGEM,
+      fornecedor_aumento_anunciado: SEM_CONTAGEM,
+      v_sugestao_negociacao_ativa: SEM_CONTAGEM,
+    };
+    renderPagina();
+    for (const id of ['kpi-oportunidades-ativas', 'kpi-promocoes-vigentes', 'kpi-aumentos-30d', 'kpi-negociacoes-sugeridas']) {
+      const card = await screen.findByTestId(id);
+      await waitFor(() => expect(card.getAttribute('data-estado')).toBe('erro'));
       expect(within(card).queryByText('0')).toBeNull();
     }
   });

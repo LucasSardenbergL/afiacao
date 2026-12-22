@@ -59,7 +59,7 @@ describe('AdminReposicaoMercado — KPIs recortados pela empresa do módulo', ()
   it('os 4 KPIs filtram empresa = OBEN', async () => {
     renderPagina();
     for (const t of [
-      'v_oportunidade_economica_hoje',
+      'v_otimizador_compras_insumos',
       'promocao_campanha',
       'fornecedor_aumento_anunciado',
       'v_sugestao_negociacao_ativa',
