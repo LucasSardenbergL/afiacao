@@ -5,7 +5,7 @@
 
 const LIMIAR_MS = 24 * 3_600_000;
 
-export type MotivoRetrato = 'retrato_antigo' | 'retrato_antigo_zerado' | 'posicao_congelada';
+type MotivoRetrato = 'retrato_antigo' | 'retrato_antigo_zerado' | 'posicao_congelada';
 
 export interface LeituraMembro {
   /** sku_status_omie.ativo_no_omie; ausente (null) conta como ativo, como no motor. */

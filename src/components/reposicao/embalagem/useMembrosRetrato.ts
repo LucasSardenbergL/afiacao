@@ -55,7 +55,12 @@ export function useMembrosRetrato(empresa: string, enabled = true) {
           .in('account', ['vendas', emp]).in('omie_codigo_produto', skuNums)
           .order('synced_at', { ascending: false, nullsFirst: false }),
       ]);
-      for (const r of [ref, estoque, status, catalogo, posicao]) if (r.error) throw r.error;
+      // Falha ≠ "embalagem sem problema": qualquer leitura perdida esconderia a culpada.
+      if (ref.error) throw ref.error;
+      if (estoque.error) throw estoque.error;
+      if (status.error) throw status.error;
+      if (catalogo.error) throw catalogo.error;
+      if (posicao.error) throw posicao.error;
 
       const refSync = ref.data?.[0]?.ultima_sincronizacao ?? null;
       const estoquePorSku = new Map((estoque.data ?? []).map((e) => [String(e.sku_codigo_omie), e]));
