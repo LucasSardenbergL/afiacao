@@ -73,6 +73,20 @@ SELECT public.recebimento_encerrar_retomada_nfe(
 3. **A trégua serializa só pelo `FOR UPDATE`.** O INSERT da linha da trégua roda apenas quando ela não existe; um `ON CONFLICT` incondicional também esperava a transação alheia e mascarava a falta da trava (a 1ª falsificação o mostrou verde).
 4. **`naoEnviado` do transporte depois da autorização não vira prova.** O briefing dizia "só com `naoEnviado` do transporte, `registrar_concluir_nao_enviado_nfe`"; o banco recusa a prova depois da autorização (RCB20, DEC-1) e o desenho §2 manda gravar `nao_enviado_transporte`. A prova de não envio sai só do portão pós-intenção, antes da autorização. Pergunta ao Codex se a ordem deve mudar.
 
+## Revisão Fable (2ª opinião no lugar do Codex, por decisão do founder em 21/12)
+
+Dois revisores Fable independentes, só leitura: **desenho = APROVADO COM RESSALVAS** · **código = APROVADO COM RESSALVAS**. Nenhum achou intercalação que leve a dupla escrita ou dupla conclusão no Omie.
+
+Consertado neste PR (com falsificação, 16/16 nos dois locales):
+- **`parar` rebaixava a NF em retomada** para `falha_efetivacao` (Omie rejeita a escrita logo depois da 1ª intenção). O motivo mandava não receber no Omie e o encerramento do dono recusava (RCB09). Agora, em retomada, o status fica `efetivacao_parcial`.
+- **A recusa do `efetivar` com retomada encerrada gravava `retomada_encerrada`**, operação que a guarda de INSERT reserva à RPC do dono (RCB05). O insert falhava calado e a recusa não ficava auditada; o teste passava porque o banco falso não espelhava a guarda. Agora grava `recusa_retomada_encerrada` (fora do `ler_estado`), e o falso espelha a guarda.
+
+Ressalvas abertas (follow-ups, nenhuma move dinheiro):
+- A tela não mostra `causa`; NF presa em retomada por causa permanente só mostra "use Reprocessar". Escalar a orientação para "acione o responsável" depois de N tentativas iguais.
+- A trégua chaveia `ConsultarRecebimento` pelo parâmetro (3 formatos para a mesma NF) e não cobre o diagnóstico nem o cron `omie-nfe-reconcile`; o comentário do fluxo diz que a trava do Omie é por método e conta. Degrada para throttle.
+- `omie_tregua_canonizar` exige conta `^[A-Z]{2,10}$` sem `trim` na edge (código fora do padrão vira 429 eterno em vez de erro de configuração); `liberarTregua` manda `chamou=true` mesmo sem chamada (61 s de trégua à toa); falha ao liberar custa até ~241 s.
+- O encerramento confia só no runbook humano para o Concluir indeterminado (endurecer: exigir consulta posterior à última intenção mostrando a NF aberta).
+
 ## Follow-ups delimitados
 
 - `incrementar_tentativa_efetivacao_nfe` de 2 argumentos fica para o `omie-nfe-reconcile` legado (soma e libera por timestamp; não escreve no Omie).
