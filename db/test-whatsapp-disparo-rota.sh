@@ -274,6 +274,8 @@ q "DROP FUNCTION public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[
 P -q -1 -f "$MIG" >/dev/null
 P -q -1 -f "$MIG_VIRADA" > "$SAB/v.log" 2>&1 || { bad "A0c migration da virada do dia falhou: $(grep -m3 -E 'ERROR|FALHOU' "$SAB/v.log")"; exit 1; }
 ok "A0c migration da virada do dia aplica sobre a do PR-6 (PRE + corpo + PÓS)"
+if P -q -1 -f "$MIG_VIRADA" > "$SAB/v2.log" 2>&1; then ok "A0d re-aplicação da migration da virada idempotente"
+else bad "A0d re-aplicação da virada falhou: $(head -c 600 "$SAB/v2.log")"; fi
 
 # ══════════════════════════════════════════════════════════════════
 # ZONA 3 — SEEDS (base limpa por check)
