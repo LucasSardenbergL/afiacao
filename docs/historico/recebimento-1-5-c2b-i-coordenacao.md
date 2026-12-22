@@ -102,4 +102,12 @@ Ressalvas abertas (follow-ups, nenhuma move dinheiro):
   - A sabotagem nova `privada_papeis_extras` desliga esse REVOKE e exige vermelho no A00.
 - **Prova PG17 (1cf79b2ff):** C e pt_BR.UTF-8, os dois com exit 0: 112/112 VERDE; falsificação com 59 vermelhas / 0 falhas.
 - **2º ensaio (1cf79b2ff, sha256 9b9db0ee…):** `🧪 ENSAIO ok — rodou inteiro e fez ROLLBACK. Nada foi gravado.`, rc=0.
+- **claude_ro volta a LER (32750d84f, pedido da coordenação C2):** o REVOKE ALL cegaria o psql-ro do diagnóstico.
+  - O `sandbox_exec*` segue sem nada; o `claude_ro` (BYPASSRLS) recebe só SELECT nas duas tabelas.
+  - Nenhuma das duas guarda dado sensível: ids, decisão, época e o parâmetro do método Omie; a credencial vai fora dele.
+  - A PÓS exige do `claude_ro` SELECT e nenhuma escrita.
+  - O teste N7 lê como `claude_ro` as mesmas linhas que o dono vê.
+  - As sabotagens `claude_ro_sem_select` e `claude_ro_escreve` dão vermelho.
+  - PG17 nos dois locales: 113/113, falsificação 61/0, exit 0.
+- **3º ensaio (32750d84f, sha256 517c3a6f…):** `🧪 ENSAIO ok — rodou inteiro e fez ROLLBACK. Nada foi gravado.`, rc=0.
 - **Aplicação real NÃO feita.** Segue aguardando o fechamento do Caminho B e uma ordem explícita do founder.
