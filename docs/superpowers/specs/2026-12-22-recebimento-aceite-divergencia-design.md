@@ -21,6 +21,8 @@ gravam `reconciliado`, `omie_recebida_vista`, Concluir com sucesso, `alterar_rec
 - Aceitar a divergência com registro.
 - Aceite por **botão no app, só para `master`** (hoje há 1 usuário master). A tela mostra pedido × recebido por
   item, ele justifica e confirma; o app relê o Omie na hora e só aceita os números que ele viu.
+- O aceite vale **sem encerramento prévio** quando o app concluiu a NF e o Omie a mostra recebida com quantidade ou
+  local diferente, com as mesmas travas (resposta dada na sessão do 1.5-C2 e repassada por ela).
 - 2ª opinião do Fable no lugar do Codex. O Codex fica pendente, a fazer antes de ligar a escrita.
 
 ## 3. Estado terminal
@@ -37,7 +39,8 @@ distingue o aceite de uma confirmação que bateu é a linha do aceite, nunca o 
 - Flags `alterar_/etapa_/concluir_recebimento_ok` **não mudam**: o app não fez esses passos.
 - Nenhuma linha `reconciliado` com `sucesso=true` é gravada, nem no aceite nem em consulta posterior.
 - `efetivacao_erro` volta a NULL, como em toda NF efetivada.
-- `retomada_encerrada` permanece: RCB21 (e RCB16, pelo status) seguem recusando qualquer escrita.
+- A escrita não reabre: `retomada_encerrada`, se existe, permanece (RCB21), e o status recusa por RCB16. Como o aceite
+  pode vir sem encerramento, a guarda da NF também recusa que `service_role` tire a NF aceita de `efetivado`.
 
 ## 4. Banco
 
@@ -70,7 +73,10 @@ SECURITY DEFINER, EXECUTE só `service_role`. Numa transação, com a NF em `FOR
 2. posse: lock **e** época, dentro de 7 min; senão NULL;
 3. `p_executado_por` tem papel `master` no banco (RCB25) — além do gate da edge;
 4. status `efetivacao_parcial` ou `falha_efetivacao` (RCB26);
-5. existe `retomada_encerrada` (RCB27) — sem encerramento do dono, nada muda em relação a hoje;
+5. existe `retomada_encerrada` **ou** intenção de Concluir sem decisão `nao_enviado` (RCB27). Sem nenhum dos dois,
+   nada muda em relação a hoje. Sem encerramento, a última intenção tem de ter ≥ 30 min, a mesma espera do
+   encerramento (RCB27). Envio em andamento: quem envia segura o lock, e o aceite exige o próprio lock e época; a
+   espera cobre a execução que morreu depois de enviar;
 6. existe `omie_recebida_vista` **desta** execução e época com `detalhe.impressao = p_impressao` (RCB28): amarra a
    evidência aos números aceitos. A edge grava a impressão nessa linha (`null` se a leitura não é conclusiva);
 7. intenção de referência = Concluir mais recente, senão Alterar mais recente, com itens (RCB29);
@@ -97,14 +103,14 @@ provado por `db/test-recebimento-ledger-sem-insert-sandbox.sh`.
 ## 5. Edge `omie-nfe-recebimento`
 
 - `acao: "aceitar_divergencia"` com `justificativa` e `impressao`. Papel ≠ master → 403 antes de lock e Omie.
-- Na bifurcação `recebida`, com `encerrada`, confronto não confirmado e leitura **conclusiva**:
+- Na bifurcação `recebida`, com `encerrada` ou Concluir pedido (passo 5 da §4.2), confronto não confirmado e leitura **conclusiva**:
   - `reconciliar`/`efetivar`: tudo como hoje, e a resposta ganha
     `aceite: {impressao, itens}` para a tela mostrar;
   - `aceitar_divergencia`: `impressao` igual → RPC; diferente → `modo: "divergencia_mudou"` com os números novos e
     nada gravado além da consulta.
 - Leitura conclusiva = identidade ok, `cRecebido=S`, `cCancelada="N"`, conjunto ativo íntegro, quantidade e
   produto presentes em todo item ativo. Identidade contraditória no histórico → sem aceite.
-- `aceitar_divergencia` com o Omie não recebido, cancelado ou sem encerramento → recusa, sem mudar status.
+- `aceitar_divergencia` com o Omie não recebido ou cancelado, ou fora do passo 5 da §4.2 → recusa, sem mudar status.
 - Se o confronto passou a bater (corrigiram no Omie), segue a reconciliação normal.
 - **Um só conjunto de campos** para impressão, `recebido` e diferenças, o mesmo de `confrontarComPretendidos`:
   sequência, produto, quantidade recebida, unidade de estoque, unidade e quantidade da NF, local e
@@ -160,13 +166,13 @@ durável e `resolver_confirmacao_nfe` (C2b-ii).
 Continuam presos, por desenho: leitura do Omie incompleta de forma persistente; `cRecebido=S` sem `cCancelada`; NF
 cancelada no Omie depois de encerrada; histórico com identidade contraditória.
 
-**Aguarda o Lucas (P1-3):** a ordem inversa — o Omie mostra a NF recebida e divergente **antes** do encerramento —
-segue presa: RCB09 recusa encerrar e RCB27 recusa aceitar. A sessão do C2b-ii já perguntou a ele. Se ele aprovar, a
-mudança é retirar o passo 5 da §4.2; o Fable concorda que RCB27 não acrescenta segurança de escrita.
+**Resto da P1-3, sem decisão:** Alterar rejeitado, **sem** Concluir pedido, e a NF recebida no Omie com outra quantidade
+antes do encerramento. RCB09 recusa encerrar e RCB27 recusa aceitar. A resposta do Lucas foi sobre NF que o app
+concluiu; este caso não foi perguntado.
 
 ## 11. Revisões
 
 - **Fable, desenho v1 (2026-12-22): APROVADO COM RESSALVAS, sem P0.** P1-1 `efetivado_at`; P1-2 campos do confronto;
-  P1-3 ordem inversa; P1-4 marcador na linha; P1-5 Concluir sem desfecho. Incorporadas acima, menos a P1-3, que é
-  decisão do Lucas. Das P2, entraram evidência amarrada, trégua, versão da impressão, ACL por allowlist e rollback.
+  P1-3 ordem inversa; P1-4 marcador na linha; P1-5 Concluir sem desfecho. Incorporadas acima; a P1-3, na
+  parte que o Lucas decidiu (§2). Das P2, entraram evidência amarrada, trégua, versão da impressão, ACL por allowlist e rollback.
 - **Codex: pendente**, a fazer antes de ligar a escrita.
