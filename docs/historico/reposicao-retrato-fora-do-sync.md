@@ -132,20 +132,32 @@ linha cuja decisão se apoia em retrato fora do sync entra na base, é suprimida
 ponto. Ela nunca vira pedido e nunca vira estoque 0. Vale também para o grupo com membro ativo velho, mesmo quando os
 outros membros já bastam: o aviso sobra, mas não some.
 
-**P2-2, membro INATIVO velho.** Ele não vota no gate (votar travaria o grupo para sempre), mas somava o físico e o
-pendente congelados. Decisão: quem não vota também não soma leitura velha. Dele só entra o que tem leitura atual:
+**P2-2, membro INATIVO velho.** Ele não votava no gate, mas somava o físico e o pendente congelados. Decisão: o inativo
+vota quando **soma número velho**, e o grupo é suprimido e logado até alguém desativar o membro em Embalagem econômica.
+Conta como número velho:
 
-- a `inventory_position` lida em até 24 h do último sync (em prod há posição de membro inativo parada em 06/10);
-- o pedido do app dentro do corte do último sync, ou no portal ainda sem nº Omie. O corte pelo retrato congelado
-  recuaria meses e somaria pedido já recebido; zerar tudo compraria em dobro o que está a caminho.
+- o retrato fora do sync com contribuição diferente de zero (físico, posição, pendente ou pedido do app a caminho);
+- a posição (`inventory_position`) lida mais de 24 h antes do último sync e maior que o físico do retrato, mesmo com o
+  retrato fresco. Em prod há uma assim, parada em 06/10, com saldo 0, então hoje sem efeito.
 
-Inativo com retrato **fresco** segue somando, porque o saldo existe.
+Contribuição zero não vota: galão descontinuado sem saldo não trava o grupo para sempre (o medo original do Codex).
+Inativo com leitura fresca segue somando.
 
-**Limite aceito:** o pendente do Omie de um membro inativo e velho deixa de contar. Um PO antigo dele ainda por chegar
-pode gerar nova sugestão, que passa pela aprovação humana (`reposicao_auto_aprovacao_ativa` = false em prod).
+**Alternativa descartada:** a primeira versão tirava o inativo velho da soma. A revisão independente mostrou que isso faz
+do desconhecido um zero: compra a mais, sem log e sem rastro no item.
+
+**2ª camada:** `skus_inseriveis` exige `estoque_efetivo <= ponto_pedido`. Hoje não muda nada; se o gatilho e a marca de
+suprimido um dia divergirem (são duas expressões), a linha admitida só para o log não vira pedido.
+
+**Limites aceitos:** membro ATIVO com retrato fresco e posição congelada mais alta ainda soma a posição (0 caso em prod).
+Linha velha alta com oportunidade pendente do mesmo SKU não vai ao log, como já era abaixo do ponto. Linha de seed e
+retrato velho ao mesmo tempo sai no log com o motivo do seed.
 
 **Tela:** o alerta diz que o número antigo acima do ponto também não vale, dá os dois motivos de grupo travado (membro
 saiu do Omie, ou quantidade que o sync não lê), e "com retrato antigo" virou parte do total, não uma terceira fatia.
 
-**Prova:** `db/test-gate-estoque-nao-confirmado.sh`, blocos `V*` e `I*`, com 12 sabotagens novas, cada uma com controle
-verde e troca exata. Passou em `C` e em `pt_BR.UTF-8` (`LOCALE_TEST=`).
+**Prova:** `db/test-gate-estoque-nao-confirmado.sh`, blocos `V*`, `I*` e `W*` (WP estimado), com 13 sabotagens novas, cada
+uma com controle verde na mesma invocação. Passou em `C` e em `pt_BR.UTF-8` (`LOCALE_TEST=`).
+
+**Revisão:** o Codex recusou por cota até 26/12. Caminho B com revisor independente (0 P1, 2 P2 e 4 P3; os dois P2 e os
+P3 de prova foram corrigidos). **REVISÃO INDEPENDENTE PENDENTE** (Codex retroativo quando a cota voltar).

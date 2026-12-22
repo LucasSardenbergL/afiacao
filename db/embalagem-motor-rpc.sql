@@ -4,7 +4,7 @@
 -- O guard src/lib/reposicao/__tests__/embalagem-motor-paridade.test.ts exige que este arquivo, do CREATE OR
 -- REPLACE até o FIM, seja IGUAL ao trecho da ÚLTIMA migration que recria a função (a que vence em prod).
 -- Desde 2026-12-22 essa migration é a 20261222120000_reposicao_motor_retrato_velho_alto_e_inativo.sql (retrato velho
--- acima do ponto vai ao log; membro inativo com retrato velho não soma); antes, a 20261221190000 ([RETRATO FORA DO
+-- acima do ponto vai ao log; membro inativo que soma número velho suprime o grupo); antes, a 20261221190000 ([RETRATO FORA DO
 -- SYNC]); antes, a 20261205160000_tint_politica_wp_motor.sql ([POLÍTICA WP]: decisao_wp por âncora
 -- QT de WP com piloto ligado, nasce desligada); antes, a 20261118120000_reposicao_acaminho_relogio_do_sync.sql (o corte
 -- dos pedidos do app no em_transito passa a ser o do retrato do sync — [RELÓGIO ÚNICO]); antes, a 20261101090000 — o motor
@@ -117,13 +117,7 @@ BEGIN
     AND COALESCE(tipo_ciclo, 'normal') = 'normal';
 
   WITH em_transito AS (
-    SELECT pcs2.empresa, pci.sku_codigo_omie::text AS sku_codigo_omie, SUM(pci.qtde_final) AS qtde,
-           -- [MEMBRO INATIVO VELHO] o a caminho pelo corte do ÚLTIMO sync da empresa, não pelo do retrato congelado do SKU
-           -- (que recuaria meses e somaria pedido já recebido). O ramo do portal sem nº Omie não tem corte, como no WHERE.
-           SUM(pci.qtde_final) FILTER (WHERE
-             pcs2.data_ciclo >= (LEAST(p_data_ciclo, ((v_retrato_ref - INTERVAL '1 hour') AT TIME ZONE 'America/Sao_Paulo')::date) - 7)
-             OR (pcs2.status_envio_portal IN ('sucesso_portal','enviado_portal') AND pcs2.portal_protocolo IS NOT NULL
-                 AND pcs2.omie_pedido_compra_numero IS NULL)) AS qtde_ref
+    SELECT pcs2.empresa, pci.sku_codigo_omie::text AS sku_codigo_omie, SUM(pci.qtde_final) AS qtde
     FROM pedido_compra_item pci
     JOIN pedido_compra_sugerido pcs2 ON pcs2.id = pci.pedido_id
     -- [RELÓGIO ÚNICO] o retrato que o motor lê (1 linha por SKU: pkey empresa+sku — o LEFT JOIN não duplica item).
@@ -318,15 +312,12 @@ BEGIN
   -- [P0-a/P0-b] Estoque consolidado por grupo (escala unidades-âncora):
   --   físico = Σ GREATEST(inv.saldo, sea.estoque_fisico)   ← pega o galão real de onde estiver
   --   a caminho = Σ [pendente(sea) + em_transito × conv]   ← embalagem em voo conta em unidades Omie (2 GL = 6,48 L no WP; 8 sem cadastro)
-  -- [MEMBRO INATIVO VELHO] membro INATIVO no Omie com retrato fora do sync não vota no gate (travaria o grupo para
-  -- sempre), então também não pode SOMAR: a linha congelada inflaria o grupo e a compra sumiria sem log. Dele só entra o
-  -- que tem leitura atual: a inventory_position lida em até 24 h do último sync e o pedido do app dentro do corte do
-  -- último sync. Inativo com retrato FRESCO segue somando (o saldo existe). A soma por membro sai de mc.
   grupo_estoque AS (
     SELECT e.grupo_id,
-           SUM(mc.fisico)                                                                           AS fisico_grupo,
-           SUM(mc.pendente + mc.voo * e.conv)                                                       AS acaminho_grupo,
-           SUM(mc.fisico + mc.pendente + mc.voo * e.conv)                                           AS estoque_grupo,
+           SUM(GREATEST(COALESCE(inv.saldo, 0), COALESCE(sea.estoque_fisico, 0)))                              AS fisico_grupo,
+           SUM(COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) * e.conv)           AS acaminho_grupo,
+           SUM(GREATEST(COALESCE(inv.saldo, 0), COALESCE(sea.estoque_fisico, 0))
+               + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) * e.conv)         AS estoque_grupo,
            -- [GATE estoque-não-confirmado] grupo NÃO-CONFIRMADO se QUALQUER membro ATIVO tem seed (cold_start_seed)
            -- sem inventory_position — pode ter saldo real que mudaria a decisão. NÃO conta "sem linha de sea" (galão
            -- legitimamente vive sem sea próprio; o estoque vem de outro membro — só a LINHA isolada gateia sea ausente).
@@ -339,23 +330,23 @@ BEGIN
            -- grupo. Sem linha de sea não vota (mesma razão do seed); inv presente NÃO salva (o sea velho ainda entra no
            -- GREATEST e pode estar ACIMA do real). COALESCE(…, false): data NULL não vira NULL no bool_or.
            bool_or(COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
-                   AND COALESCE(ssg.ativo_no_omie, true) = true)                                               AS grupo_retrato_fora_do_sync
+                   AND COALESCE(ssg.ativo_no_omie, true) = true)
+           -- [MEMBRO INATIVO VELHO] o INATIVO também vota, mas só quando SOMA número velho: retrato fora do sync com
+           -- contribuição ≠ 0, ou posição (inv) de mais de 24 h atrás do último sync acima do físico do retrato. Somar
+           -- calaria a compra; tirar da soma faria do desconhecido um zero e fabricaria compra. Suprimido e logado, a
+           -- saída é humana (desativar o membro em Embalagem econômica). Contribuição zero não vota: descontinuado sem
+           -- saldo não trava o grupo para sempre.
+           OR bool_or(COALESCE(ssg.ativo_no_omie, true) = false
+                      AND (COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
+                           AND GREATEST(COALESCE(inv.saldo, 0), COALESCE(sea.estoque_fisico, 0))
+                               + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) * e.conv <> 0
+                           OR COALESCE(inv.synced_at < v_retrato_ref - INTERVAL '24 hours'
+                                       AND inv.saldo > GREATEST(COALESCE(sea.estoque_fisico, 0), 0), false)))      AS grupo_retrato_fora_do_sync
     FROM equiv e
     LEFT JOIN sku_estoque_atual sea ON sea.empresa = p_empresa AND sea.sku_codigo_omie = e.sku
     LEFT JOIN inv_saldo inv        ON inv.sku = e.sku
     LEFT JOIN em_transito et       ON et.sku_codigo_omie = e.sku
     LEFT JOIN sku_status_omie ssg  ON ssg.empresa = p_empresa AND ssg.sku_codigo_omie = e.sku  -- [GATE] inativo não vota
-    CROSS JOIN LATERAL (
-      SELECT COALESCE(ssg.ativo_no_omie, true) = false
-             AND COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false) AS inativo_velho
-    ) mi
-    CROSS JOIN LATERAL (
-      SELECT CASE WHEN NOT mi.inativo_velho THEN GREATEST(COALESCE(inv.saldo, 0), COALESCE(sea.estoque_fisico, 0))
-                  WHEN inv.synced_at >= v_retrato_ref - INTERVAL '24 hours' THEN GREATEST(COALESCE(inv.saldo, 0), 0)
-                  ELSE 0 END AS fisico,
-             CASE WHEN mi.inativo_velho THEN 0 ELSE COALESCE(sea.estoque_pendente_entrada, 0) END AS pendente,
-             COALESCE(CASE WHEN mi.inativo_velho THEN et.qtde_ref ELSE et.qtde END, 0) AS voo
-    ) mc
     GROUP BY e.grupo_id
   ),
   -- [POLÍTICA WP] §8.1: a decisão UMA vez por âncora QT: pp/máx da versão aplicada (L) e a decomposição físico + a caminho
@@ -717,6 +708,7 @@ BEGIN
   skus_inseriveis AS (
     SELECT * FROM skus_necessitando sn
     WHERE sn.qtde_sugerida > 0 AND sn.qtde_final > 0 AND NOT sn.suprimido AND sn.compra_suspensa_id IS NULL
+      AND sn.estoque_efetivo <= sn.ponto_pedido   -- [RETRATO VELHO ALTO] 2ª camada: linha admitida só para o log nunca vira pedido
   ),
   pedidos_por_fornecedor_grupo AS (
     INSERT INTO pedido_compra_sugerido (
@@ -989,7 +981,7 @@ BEGIN
 END
 $pos_rf$;
 
--- PÓS (2026-12-22), autocontida: retrato velho ALTO chega ao log, e membro inativo com retrato velho não soma.
+-- PÓS (2026-12-22), autocontida: retrato velho ALTO chega ao log, e membro inativo que soma número velho suprime o grupo.
 DO $pos_rva$
 DECLARE
   v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
@@ -999,10 +991,9 @@ BEGIN
      OR position('sn.suprimido AND (sn.qtde_sugerida > 0 OR sn.retrato_fora_do_sync)' IN v_cod) = 0 THEN
     RAISE EXCEPTION 'POS-RVA1 FALHOU: retrato velho acima do ponto de pedido some sem log (subcompra silenciosa)';
   END IF;
-  IF position('CASE WHEN mi.inativo_velho THEN et.qtde_ref ELSE et.qtde END' IN v_cod) = 0
-     OR position('CASE WHEN NOT mi.inativo_velho THEN ' IN v_cod) = 0
-     OR position('SUM(mc.fisico + mc.pendente + mc.voo * e.conv)' IN v_cod) = 0 THEN
-    RAISE EXCEPTION 'POS-RVA2 FALHOU: membro inativo com retrato velho ainda soma no grupo';
+  IF position('OR bool_or(COALESCE(ssg.ativo_no_omie, true) = false' IN v_cod) = 0
+     OR position('AND sn.estoque_efetivo <= sn.ponto_pedido' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-RVA2 FALHOU: membro inativo com número velho soma calado no grupo, ou linha acima do ponto pode virar pedido';
   END IF;
   RAISE NOTICE 'RETRATO-VELHO-ALTO-MOTOR-OK';
 END

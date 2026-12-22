@@ -46,7 +46,7 @@ trap cleanup EXIT
 # em_transito; o gate que suprime a linha mais de 24 h atrás do retrato mais novo mascararia isso (SKU "A" por outro
 # motivo). Isola: um ESPELHO da fixture viva com o limiar em 10 anos — o gate tem prova própria
 # (db/test-gate-estoque-nao-confirmado.sh R1-R6 + 6 falsificações). A troca tem de casar EXATAMENTE 7 vezes (linha,
-# grupo, gatilho, membro inativo, posição do inativo e as 2 da POS-RF1 da cauda): outro número = o texto mudou e o isolamento viraria no-op calado.
+# grupo, membro inativo ×2, gatilho e as 2 da POS-RF1 da cauda): outro número = o texto mudou e o isolamento viraria no-op calado.
 FIXTURE="$(dirname "$DATA")/fixture-sem-gate-retrato.sql"
 perl -0pe '$n = s/v_retrato_ref - INTERVAL \x2724 hours\x27/v_retrato_ref - INTERVAL \x273650 days\x27/g; END { exit($n == 7 ? 0 : 3) }' \
   "$FIXTURE_VIVA" > "$FIXTURE" || { echo "ISOLAMENTO: limiar do retrato fora do sync nao casou 7x na fixture"; exit 1; }
@@ -296,9 +296,9 @@ OLD="$CORTE_NOVO" NEW="(p_data_ciclo - INTERVAL '7 days')" \
   falsifica F1-dois-relogios 9701 AUSENTE 4 "corte de volta no dia do ciclo = 0x no vao"
 OLD="(sea_c.ultima_sincronizacao - INTERVAL '1 hour')" NEW="(sea_c.ultima_sincronizacao)" \
   falsifica F2-sem-folga-meia-noite 9707 AUSENTE 4 "sem a folga, o run das 23:59 perde o D-8"
-OLD="LEAST(p_data_ciclo, ((sea_c." NEW="(((sea_c." \
+OLD="LEAST(p_data_ciclo, " NEW="(" \
   falsifica F3-sem-least 9708 AUSENTE 4 "retrato posterior ao ciclo contaria MENOS que antes"
-OLD="$CORTE_NOVO" NEW="${CORTE_NOVO% - 7)} - 8)" \
+OLD="::date) - 7)" NEW="::date) - 8)" \
   falsifica F4-um-dia-a-mais 9704 3 AUSENTE "cortar 1 dia antes do sync conta 2x o que ja esta no pendente"
 # (sem F5 do NULL: LEAST ignora NULL — o fallback e da semantica do LEAST, coberto por L1/L2; a F3 tira o LEAST e o
 #  retrato sem data vira corte NULL, que o 9709 tambem acusaria)

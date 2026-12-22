@@ -323,7 +323,7 @@ falsify "greatest-2fontes" \
   'conta "'"'"'8689775019'"'"','"'"'12097949925'"'"'"' "0"
 # F3 — [P0-b] em_transito SEM ×conv (= fator no grupo sem cadastro) (galão em voo conta 2 cru, não 8): TRANS recompra
 falsify "transito-fator" \
-  's/mc\.voo \* e\.conv/mc.voo/g' \
+  's/COALESCE(et.qtde, 0) \* e.conv/COALESCE(et.qtde, 0)/g' \
   'conta "'"'"'6666666001'"'"','"'"'6666666002'"'"'"' "0"
 # F4 — frescor removido: galão STALE vira elegível e troca
 falsify "frescor" \
