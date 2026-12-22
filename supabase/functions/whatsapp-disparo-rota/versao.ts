@@ -14,7 +14,8 @@ export const respostaSonda = criarRespostaSonda("whatsapp-disparo-rota");
 // v1.3 (2026-12-21, PR-6 follow-up Codex D4-r13 P2) — a virada do dia SP durante o lote PARA o lote
 // (data_divergente): conferida a cada cliente e de novo antes de reservar; a recusa da reserva também encerra.
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.3-virada-para-o-lote";
+// v1.4 (2026-12-22) — 429 virada_do_dia da send-template ⇒ pulado/virada_do_dia e o lote para (nunca incerto).
+export const VERSAO = "v1.4-virada-do-dia-propria";
 
 /** O que um disparo (não-sonda) faz — citado no erro de sonda ambígua. */
 export const EFEITO =

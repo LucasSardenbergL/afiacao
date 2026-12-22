@@ -28,7 +28,9 @@ export const respostaSonda = criarRespostaSonda("whatsapp-send-template");
 // v1.6 — mesmo comportamento da v1.5; o nome da RPC fica literal no call-site (o pré-flight de deploy o enxerga).
 // v1.7 (2026-12-21) — proposta não posta se o dia de SP virou entre a reserva e o POST (virada.ts): a linha
 // reservada vira failed com retry_seguro e a resposta é 409 vaga_recusada/data_divergente (P2 do Codex no #4716).
-export const VERSAO = "v1.7-virada-antes-do-post";
+// v1.8 (2026-12-22) — resultado 'virada_do_dia' da reserva (WT432, migration 20261222030000) ⇒ 429 virada_do_dia;
+// antes a virada na reserva das origens não-proposta saía como teto_excedido ("teto diário atingido — tente amanhã").
+export const VERSAO = "v1.8-virada-do-dia-propria";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

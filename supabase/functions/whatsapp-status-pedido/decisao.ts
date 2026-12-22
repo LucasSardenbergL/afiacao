@@ -127,6 +127,8 @@ export function desfechoDoEnvio(httpStatus: number | null, corpo: unknown): Desf
   }
   if (httpStatus === 409 && erro === "opt_out") return { desfecho: "pulado", motivo: "opt_out" };
   if (httpStatus === 409 && erro.startsWith("template inativo")) return { desfecho: null, motivo: "template_inativo" };
+  // virada do dia durante a reserva: nada reservado; retentável (o próximo ciclo tenta de novo)
+  if (httpStatus === 429 && erro === "virada_do_dia") return { desfecho: null, motivo: "virada_do_dia" };
   if (httpStatus === 429) return { desfecho: null, motivo: "teto_diario" };
   if (httpStatus === 400) return { desfecho: "pulado", motivo: `invalido: ${erro}`.slice(0, 200) };
   // conflito_payload, send_incerto, send_failed, 5xx, 200 fora do contrato: terminal, sem reenvio.

@@ -141,6 +141,8 @@ export function classificarRespostaEnvio(status: number, corpo: unknown): Desfec
     return { decisao: "falhou", motivo: "template_inativo_na_edge", conversationId: null, parar: true };
   }
   if (status === 429 && erro === "cap_meta") return { decisao: "pulado", motivo: "cap_meta", conversationId: null, parar: true };
+  // virada do dia durante a reserva: nada reservado nem enviado; o lote do dia acabou (como data_divergente)
+  if (status === 429 && erro === "virada_do_dia") return { decisao: "pulado", motivo: "virada_do_dia", conversationId: null, parar: true };
   if (status === 429 && erro === "teto_diario") return { decisao: "falhou", motivo: "teto_diario_templates", conversationId: null, parar: true };
   if (status === 400) return { decisao: "falhou", motivo: `parametro_recusado:${erro || "?"}`.slice(0, 120), conversationId: null, parar: false };
   // a edge recusou na porta (auth/rota): não chegou à reserva
