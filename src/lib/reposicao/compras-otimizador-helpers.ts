@@ -178,10 +178,35 @@ function scoreConfianca(input: { escopo: EscopoPromo; motivos: string[] }): { ni
   return { nivel, motivos: input.motivos };
 }
 
+// Números que ENTRAM na conta e chegaram inválidos (NaN/±Infinity). `null` não é inválido: é ausência
+// legítima, com tratamento próprio. Preço e custo de capital têm guarda e mensagem próprias; frete
+// fixo/taxa são SUNK (fora do net marginal) → inválidos ali não travam a decisão.
+function camposInvalidos(ins: InsumoSku): string[] {
+  const invalido = (v: number | null | undefined) => v != null && !Number.isFinite(v);
+  const campos: Array<[string, boolean]> = [
+    ['demanda diária', invalido(ins.demanda_diaria)],
+    ['quantidade base', invalido(ins.qtde_base)],
+    ['lote mínimo', invalido(ins.lote_minimo_fornecedor)],
+    ['mínimo forçado', invalido(ins.minimo_forcado_manual)],
+    ['prazo padrão', invalido(ins.prazo_padrao_perc)],
+    ['frete %', invalido(ins.frete_perc_valor)],
+    ['aumento anunciado', invalido(ins.aumento_evitado_perc)],
+    ['dias até o aumento', invalido(ins.dias_ate_aumento)],
+    ['dias de ruptura', invalido(ins.ruptura_dias)],
+    ['quantidade da oportunidade', invalido(ins.qtd_oportunidade)],
+    ['curva de desconto', ins.curva_desconto.some((f) =>
+      invalido(f.volume_minimo) || invalido(f.desconto_promo_perc) || invalido(f.prazo_perc))],
+  ];
+  return campos.filter(([, ruim]) => ruim).map(([nome]) => nome);
+}
+
 export function avaliarComprarMais(ins: InsumoSku): DecisaoCompra {
   const flags: string[] = ['Ignora validade/obsolescência/armazém/caixa-crédito/câmbio/impostos/cesta (fase 1).'];
   const motivos: string[] = [];
-  const q_base = qtdBase(ins);
+  // NaN escapa de `<= 0`: sem esta checagem a conta seguia e saía "manter_base" com confiança ALTA e net NaN.
+  const invalidos = camposInvalidos(ins);
+  const qBaseBruta = qtdBase(ins);
+  const q_base = Number.isFinite(qBaseBruta) ? qBaseBruta : 0;
 
   // Custo de capital ausente/≤0 NÃO é "capital grátis" — é config faltando. Sem ele não dá pra netar o
   // carregamento → falta_dado (re-Codex; alinha com o A4 "nunca assume custo 0"), não recomenda às cegas.
@@ -189,7 +214,7 @@ export function avaliarComprarMais(ins: InsumoSku): DecisaoCompra {
   // Mesmo raciocínio p/ o preço: a borda faz `Number(preco_item_eoq ?? 0)`, e com preço 0 todo o
   // net-R$ zera e a linha saía "manter_base" — veredito fabricado sobre preço desconhecido.
   const semPreco = !Number.isFinite(ins.preco_unit) || ins.preco_unit <= 0;
-  if ((ins.demanda_diaria ?? 0) <= 0 || (ins.qtde_base ?? 0) <= 0 || semCapital || semPreco) {
+  if ((ins.demanda_diaria ?? 0) <= 0 || (ins.qtde_base ?? 0) <= 0 || semCapital || semPreco || invalidos.length > 0) {
     return {
       empresa: ins.empresa, sku: ins.sku, fornecedor: ins.fornecedor, q_base, q_candidata: q_base, q_extra: 0,
       dias_cobertura_extra: 0, desconto_rs: 0, aumento_evitado_rs: 0, ruptura_evitada_rs: 0, capital_extra_rs: 0,
@@ -197,8 +222,10 @@ export function avaliarComprarMais(ins: InsumoSku): DecisaoCompra {
       escopo: ins.escopo, eoq_recalculo_ignorado: true,
       flags: [...flags, semCapital ? 'Custo de capital ausente/≤0 — sem custo de carregamento não dá pra netar.'
         : semPreco ? 'Preço unitário ausente/≤0 — sem preço não dá pra netar.'
+        : invalidos.length > 0 ? `Número inválido em: ${invalidos.join(', ')} — não dá pra decidir.`
         : 'Sem demanda/qtde de ciclo — não dá pra dimensionar.'],
-      confianca: { nivel: 'baixa', motivos: [semCapital ? 'Custo de capital não configurado.' : semPreco ? 'Preço unitário ausente.' : 'Faltam demanda/qtde base.'] },
+      confianca: { nivel: 'baixa', motivos: [semCapital ? 'Custo de capital não configurado.' : semPreco ? 'Preço unitário ausente.'
+        : invalidos.length > 0 ? `Número inválido em: ${invalidos.join(', ')}.` : 'Faltam demanda/qtde base.'] },
     };
   }
 

@@ -121,6 +121,23 @@ describe('AdminReposicaoOportunidades — falha da lista não vira "economia R$ 
     expect(screen.queryByTestId('aviso-oportunidades')).toBeNull();
   });
 
+  // O PostgREST devolve numeric NaN como a STRING "NaN". A borda descartava a curva (NaN > 0 é falso) e a
+  // linha saía "Manter base", como se não houvesse promoção.
+  it('desconto promocional inválido → "Falta dado", nunca "Manter base"', async () => {
+    const valida = { ...LINHA, custo_capital_efetivo_perc: 12 };
+    porTabela = { v_otimizador_compras_insumos: { data: [valida], error: null, count: 1 } };
+    const controle = renderPagina();
+    expect(await screen.findByText('Comprar mais')).toBeTruthy();
+    controle.unmount();
+
+    porTabela = {
+      v_otimizador_compras_insumos: { data: [{ ...valida, desconto_promo_perc: 'NaN' }], error: null, count: 1 },
+    };
+    renderPagina();
+    expect(await screen.findByText('Falta dado')).toBeTruthy();
+    expect(screen.queryByText('Manter base')).toBeNull();
+  });
+
   it('Limpar filtros desfaz o "Ignorar hoje": com o único SKU ignorado, a linha volta', async () => {
     porTabela = { v_otimizador_compras_insumos: { data: [LINHA], error: null } };
     renderPagina();

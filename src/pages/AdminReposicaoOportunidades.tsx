@@ -43,8 +43,9 @@ function montarInsumo(o: Oportunidade): InsumoSku {
   const descPromo = Number(o.desconto_promo_perc ?? 0);
   // curva fase 1: 1 faixa — o desconto promocional vale a partir de qtde_oportunidade (qtd que o
   // sistema já sugere pra capturar a oportunidade). Sem desconto/qtd → curva vazia.
+  // Número inválido (NaN) NÃO é "sem desconto": segue na curva e o helper devolve falta_dado.
   const curva =
-    descPromo > 0 && qtdeOportunidade > 0
+    (descPromo > 0 || Number.isNaN(descPromo)) && (qtdeOportunidade > 0 || Number.isNaN(qtdeOportunidade))
       ? [{ volume_minimo: qtdeOportunidade, desconto_promo_perc: descPromo }]
       : [];
   return {

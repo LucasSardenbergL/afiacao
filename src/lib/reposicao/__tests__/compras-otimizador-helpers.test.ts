@@ -190,6 +190,59 @@ describe('avaliarComprarMais — oportunidade só de aumento', () => {
   });
 });
 
+// NaN não é pego por `<= 0`: a conta seguia e a linha saía "manter_base" com confiança ALTA e net R$ NaN —
+// veredito fabricado sobre número desconhecido. Inválido é falta de dado, com o campo nomeado.
+describe('avaliarComprarMais — número inválido (NaN/Infinity) vira falta_dado', () => {
+  const comAumento: InsumoSku = { ...base, aumento_evitado_perc: 10, dias_ate_aumento: 20, qtd_oportunidade: 400 };
+  const casos: Array<[string, RegExp, (v: number) => Partial<InsumoSku>]> = [
+    ['demanda_diaria', /demanda diária/, (v) => ({ demanda_diaria: v })],
+    ['qtde_base', /quantidade base/, (v) => ({ qtde_base: v })],
+    ['lote_minimo_fornecedor', /lote mínimo/, (v) => ({ lote_minimo_fornecedor: v })],
+    ['minimo_forcado_manual', /mínimo forçado/, (v) => ({ minimo_forcado_manual: v })],
+    ['prazo_padrao_perc', /prazo padrão/, (v) => ({ prazo_padrao_perc: v })],
+    ['frete_perc_valor', /frete %/, (v) => ({ frete_perc_valor: v })],
+    ['aumento_evitado_perc', /aumento anunciado/, (v) => ({ aumento_evitado_perc: v })],
+    ['dias_ate_aumento', /dias até o aumento/, (v) => ({ dias_ate_aumento: v })],
+    ['ruptura_dias', /dias de ruptura/, (v) => ({ ruptura_dias: v })],
+    ['qtd_oportunidade', /quantidade da oportunidade/, (v) => ({ qtd_oportunidade: v })],
+    ['curva: volume', /curva de desconto/, (v) => ({ curva_desconto: [{ volume_minimo: v, desconto_promo_perc: 8 }] })],
+    ['curva: desconto', /curva de desconto/, (v) => ({ curva_desconto: [{ volume_minimo: 300, desconto_promo_perc: v }] })],
+    ['curva: prazo', /curva de desconto/, (v) => ({ curva_desconto: [{ volume_minimo: 300, desconto_promo_perc: 8, prazo_perc: v }] })],
+  ];
+
+  it('controle: o mesmo insumo com números válidos decide comprar_mais', () => {
+    expect(avaliarComprarMais(comAumento).recomendacao).toBe('comprar_mais');
+  });
+
+  for (const [campo, rotulo, troca] of casos) {
+    it.each([NaN, Infinity, -Infinity])(`${campo} = %s`, (v) => {
+      const r = avaliarComprarMais({ ...comAumento, ...troca(v) });
+      expect(r.recomendacao).toBe('falta_dado');
+      expect(r.confianca.nivel).toBe('baixa');
+      expect(r.confianca.motivos.join(' ')).toMatch(rotulo);
+      expect(r.flags.join(' ')).toMatch(rotulo);
+      // Nada de NaN/Infinity escapando para a tela (somas do KPI e ordenação incluídas).
+      for (const n of Object.values(r).filter((x): x is number => typeof x === 'number')) expect(n).toSatisfy(Number.isFinite);
+    });
+  }
+
+  it('nomeia TODOS os campos inválidos, não só o primeiro', () => {
+    const r = avaliarComprarMais({ ...base, demanda_diaria: NaN, frete_perc_valor: NaN });
+    expect(r.confianca.motivos.join(' ')).toMatch(/demanda diária.*frete %/);
+  });
+
+  it('null continua sendo ausência legítima: sem prazo, frete, lote nem aumento ainda decide', () => {
+    const r = avaliarComprarMais({ ...base, lote_minimo_fornecedor: null, prazo_padrao_perc: null, frete_perc_valor: null });
+    expect(r.recomendacao).toBe('comprar_mais');
+  });
+
+  it('frete fixo/taxa inválidos não travam a decisão: são SUNK, fora do net marginal', () => {
+    const r = avaliarComprarMais({ ...base, frete_fixo: NaN, frete_taxa_pedido: NaN });
+    expect(r.recomendacao).toBe('comprar_mais');
+    expect(r.beneficio_liquido_rs).toBe(avaliarComprarMais(base).beneficio_liquido_rs);
+  });
+});
+
 // Correções do adversarial review (Codex, 2026-06) — bugs em caminhos NÃO-testados.
 // (Confirmados no spec 2026-05-25-otimizador-compras-design.md; semântica "comprar mais = aumentar
 // o MESMO pedido" confirmada pelo founder → frete fixo/taxa por-pedido são SUNK, não incrementais.)
