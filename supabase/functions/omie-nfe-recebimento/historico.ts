@@ -11,10 +11,14 @@
  */
 const HISTORICO_TETO = 1000;
 
-/** As operações que a RPC devolve — as MESMAS do filtro dela (escrita, evidência, pendência). */
+/**
+ * As operações que a RPC devolve — as MESMAS do filtro dela (escrita, evidência, pendência e, desde o
+ * 1.5-C2b-i, `retomada_encerrada`: a saída manual do dono, que a edge precisa ver para parar de escrever e
+ * voltar a responder `aberta_no_omie`). Operação fora daqui = resposta fora do contrato (recusa).
+ */
 const OPERACOES_ESTADO = [
   "alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista",
-  "consulta_pendente", "consulta_resolvida",
+  "consulta_pendente", "consulta_resolvida", "retomada_encerrada",
 ] as const;
 
 export interface RespostaEstado {

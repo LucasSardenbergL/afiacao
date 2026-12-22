@@ -7,6 +7,9 @@ import { chamarOmie } from "../_shared/omie-cliente.ts";
 import { ehEscritaIndeterminada } from "../_shared/omie-chamada-relogio.ts";
 import { escritaCritica } from "../_shared/escrita-critica.ts";
 import { efetivarNfe, TETO_SINCRONO_MS, type LinhaLedger, type NfeRow, type OmieCallResult, type RegistroLedger, type RepoEfetivacao } from "./fluxo.ts";
+
+const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const objeto = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null);
 import { classificarRespostaOmie, credenciaisDoArmazem, type ItemApp, maxTentativasDoMetodo } from "./regras.ts";
 
 const corsHeaders = {
@@ -231,32 +234,81 @@ function criarRepo(
   let contexto: Promise<{ conta: string | null; cnpj: string | null; emissao: string | null }> | undefined;
   return {
     async reservarLock(lockTs, cutoff) {
-      // RPC SQL-pura (claim_nfe_efetivacao_lock): o PostgREST QUEBRA .or() em UPDATE com 42703.
-      const { data, error } = await supabase.rpc("claim_nfe_efetivacao_lock", { p_nfe_id: nfeId, p_lock_ts: lockTs, p_cutoff: cutoff });
-      if (error) throw new Error(`claim_nfe_efetivacao_lock: ${error.message}`);
-      return Array.isArray(data) && data.length > 0;
+      // Lock E época numa instrução (db/2026-12-21-recebimento-1-5-c2b-i-coordenacao.sql §1).
+      const { data, error } = await supabase.rpc("reservar_efetivacao_nfe", { p_nfe_id: nfeId, p_lock_ts: lockTs, p_cutoff: cutoff });
+      if (error) throw new Error(`reservar_efetivacao_nfe: ${error.message}`);
+      if (data === null) return null;
+      if (typeof data !== "number" || !Number.isSafeInteger(data) || data < 1) throw new Error("reservar_efetivacao_nfe: época fora do contrato");
+      return data;
     },
-    async liberarLock(lockTs) {
+    async liberarLock(posse) {
       await escritaCritica(
         "nfe_recebimentos.liberar_lock",
-        supabase.from("nfe_recebimentos").update({ efetivacao_lock_at: null }).eq("id", nfeId).eq("efetivacao_lock_at", lockTs),
+        supabase.from("nfe_recebimentos").update({ efetivacao_lock_at: null }).eq("id", nfeId)
+          .eq("efetivacao_lock_at", posse.lockTs).eq("efetivacao_epoca", posse.epoca),
       );
     },
-    async registrarIntencao(lockTs, linha) {
-      // Posse + intenção numa transação (db/2026-12-16-recebimento-1-5-intencao-atomica.sql).
-      const { data, error } = await supabase.rpc("registrar_intencao_efetivacao_nfe", {
+    async registrarIntencao(posse, linha) {
+      // Posse (lock + época) + prova + intenção + status/motivo de retomada numa transação (§3).
+      const { data, error } = await supabase.rpc("registrar_intencao_escrita_nfe", {
         p_nfe_id: nfeId,
-        p_lock_ts: lockTs,
+        p_lock_ts: posse.lockTs,
+        p_epoca: posse.epoca,
+        p_execucao_id: execucao.execucaoId,
         p_tentativa: linha.tentativa,
         p_operacao: linha.operacao,
         p_detalhe: linha.detalhe ?? {},
-        p_execucao_id: execucao.execucaoId,
         p_executado_por: execucao.executadoPor,
         p_versao: VERSAO,
       });
-      if (error) throw new Error(`registrar_intencao_efetivacao_nfe: ${error.message}`);
-      if (typeof data !== "boolean") throw new Error("registrar_intencao_efetivacao_nfe: resposta sem booleano");
-      return data;
+      if (error) throw new Error(`registrar_intencao_escrita_nfe: ${error.message}`);
+      if (data === null) return null;
+      // Contrato tipado (R2): fora dele = a intenção falhou e NADA é enviado.
+      const r = objeto(data);
+      if (!r || typeof r.intencao_id !== "string" || !RE_UUID.test(r.intencao_id)) throw new Error("registrar_intencao_escrita_nfe: resposta sem intencao_id uuid");
+      if (r.status !== "efetivacao_parcial") throw new Error("registrar_intencao_escrita_nfe: status fora do contrato");
+      if (typeof r.efetivacao_erro !== "string") throw new Error("registrar_intencao_escrita_nfe: resposta sem efetivacao_erro");
+      return { intencaoId: r.intencao_id, status: r.status, efetivacaoErro: r.efetivacao_erro };
+    },
+    async autorizarEnvioConcluir(posse, intencaoId) {
+      const { data, error } = await supabase.rpc("autorizar_envio_concluir_nfe", {
+        p_nfe_id: nfeId, p_lock_ts: posse.lockTs, p_epoca: posse.epoca, p_execucao_id: execucao.execucaoId, p_intencao_id: intencaoId,
+      });
+      if (error) throw new Error(`autorizar_envio_concluir_nfe: ${error.message}`);
+      // Só o booleano `true` autoriza; qualquer outra coisa é "não".
+      return data === true;
+    },
+    async registrarConcluirNaoEnviado(posse, tentativa, intencaoId, erro) {
+      const { data, error } = await supabase.rpc("registrar_concluir_nao_enviado_nfe", {
+        p_nfe_id: nfeId, p_lock_ts: posse.lockTs, p_epoca: posse.epoca, p_execucao_id: execucao.execucaoId, p_tentativa: tentativa,
+        p_intencao_id: intencaoId, p_erro: erro, p_executado_por: execucao.executadoPor, p_versao: VERSAO,
+      });
+      if (error) throw new Error(`registrar_concluir_nao_enviado_nfe: ${error.message}`);
+      if (data === null) return null;
+      const r = objeto(data);
+      if (!r || typeof r.efetivacao_erro !== "string" || typeof r.pendencia_fechada !== "boolean") {
+        throw new Error("registrar_concluir_nao_enviado_nfe: resposta fora do contrato");
+      }
+      return { efetivacaoErro: r.efetivacao_erro, pendenciaFechada: r.pendencia_fechada };
+    },
+    async treguaReservar(conta, metodo, param, chamada) {
+      const { data, error } = await supabase.rpc("omie_tregua_reservar", {
+        p_conta: conta, p_metodo: metodo, p_parametro: param, p_execucao: execucao.execucaoId, p_chamada: chamada,
+      });
+      if (error) throw new Error(`omie_tregua_reservar: ${error.message}`);
+      const r = objeto(data);
+      if (!r || typeof r.ok !== "boolean" || typeof r.espera_ms !== "number" || !Number.isFinite(r.espera_ms)) {
+        throw new Error("omie_tregua_reservar: resposta fora do contrato");
+      }
+      return { ok: r.ok, esperaMs: r.espera_ms };
+    },
+    async treguaLiberar(conta, metodo, param, chamada, chamou, redundant) {
+      const { data, error } = await supabase.rpc("omie_tregua_liberar", {
+        p_conta: conta, p_metodo: metodo, p_parametro: param, p_execucao: execucao.execucaoId, p_chamada: chamada,
+        p_chamou: chamou, p_redundant: redundant,
+      });
+      if (error) throw new Error(`omie_tregua_liberar: ${error.message}`);
+      return data === true;
     },
     async lerNfe() {
       const { data, error } = await supabase
@@ -281,12 +333,14 @@ function criarRepo(
       if (data.length >= 1000) throw new Error("nfe_recebimento_itens: 1.000+ itens — fora do teto desta edge");
       return data as ItemApp[];
     },
-    async atualizarNfe(lockTs, patch, statusEsperado, erroEsperado) {
+    async atualizarNfe(posse, patch, statusEsperado, erroEsperado) {
+      // Lock E época (1.5-C2b-i §1): uma execução atrasada com o mesmo lockTs não tem a época.
       let q = supabase
         .from("nfe_recebimentos")
         .update(patch)
         .eq("id", nfeId)
-        .eq("efetivacao_lock_at", lockTs);
+        .eq("efetivacao_lock_at", posse.lockTs)
+        .eq("efetivacao_epoca", posse.epoca);
       if (statusEsperado !== undefined) q = q.eq("status", statusEsperado);
       // Compare-and-update pelo motivo observado (1.5-C1): NULL compara com IS, não com =.
       if (erroEsperado !== undefined) q = erroEsperado === null ? q.is("efetivacao_erro", null) : q.eq("efetivacao_erro", erroEsperado);
@@ -298,9 +352,9 @@ function criarRepo(
       if (typeof linha.efetivacao_erro !== "string" && linha.efetivacao_erro !== null) throw new Error("nfe_recebimentos.update: resposta sem efetivacao_erro");
       return { efetivacao_erro: linha.efetivacao_erro };
     },
-    async incrementarTentativa(lockTs) {
-      // RPC → primário: `+ 1` sobre a linha, só para o dono do lock (db/2026-12-20-…-c2a-identidade-tentativa.sql).
-      const { data, error } = await supabase.rpc("incrementar_tentativa_efetivacao_nfe", { p_nfe_id: nfeId, p_lock_ts: lockTs });
+    async incrementarTentativa(posse) {
+      // RPC → primário: `+ 1` sobre a linha, só para o dono do lock E da época (sobrecarga do C2b-i).
+      const { data, error } = await supabase.rpc("incrementar_tentativa_efetivacao_nfe", { p_nfe_id: nfeId, p_lock_ts: posse.lockTs, p_epoca: posse.epoca });
       if (error) throw new Error(`incrementar_tentativa_efetivacao_nfe: ${error.message}`);
       const r = (data && typeof data === "object" && !Array.isArray(data) ? data : {}) as Record<string, unknown>;
       if (typeof r.tentativa !== "number" || !Number.isInteger(r.tentativa) || r.tentativa < 1) {
@@ -326,6 +380,8 @@ function criarRepo(
           execucao_id: execucao.execucaoId,
           executado_por: execucao.executadoPor,
           versao: VERSAO,
+          // Época na coluna (o fluxo pôs `execucao`/`epoca` no detalhe — CHECK ck_nfe_efetivacao_prova).
+          epoca: linha.epoca ?? null,
         }),
       );
     },

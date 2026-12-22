@@ -3,7 +3,9 @@
 --
 -- O guard src/lib/reposicao/__tests__/embalagem-motor-paridade.test.ts exige que este arquivo, do CREATE OR
 -- REPLACE até o FIM, seja IGUAL ao trecho da ÚLTIMA migration que recria a função (a que vence em prod).
--- Desde 2026-12-05 essa migration é a 20261205160000_tint_politica_wp_motor.sql ([POLÍTICA WP]: decisao_wp por âncora
+-- Desde 2026-12-22 essa migration é a 20261222120000_reposicao_motor_retrato_velho_alto_e_inativo.sql (retrato velho
+-- acima do ponto vai ao log; membro inativo que soma número velho suprime o grupo); antes, a 20261221190000 ([RETRATO FORA DO
+-- SYNC]); antes, a 20261205160000_tint_politica_wp_motor.sql ([POLÍTICA WP]: decisao_wp por âncora
 -- QT de WP com piloto ligado, nasce desligada); antes, a 20261118120000_reposicao_acaminho_relogio_do_sync.sql (o corte
 -- dos pedidos do app no em_transito passa a ser o do retrato do sync — [RELÓGIO ÚNICO]); antes, a 20261101090000 — o motor
 -- RESPEITA a suspensão de compra registrada em reposicao_compra_suspensa e loga a compra evitada; antes, a 20261010210000 — desconto do
@@ -271,7 +273,7 @@ BEGIN
   -- DIVERGEM: inventory_position tem alguns galões (WP87/WP04), sku_estoque_atual tem outros (WP01). GREATEST
   -- (adiante) pega o galão real de onde estiver.
   inv_saldo AS (
-    SELECT DISTINCT ON (omie_codigo_produto) omie_codigo_produto::text AS sku, saldo
+    SELECT DISTINCT ON (omie_codigo_produto) omie_codigo_produto::text AS sku, saldo, synced_at
     FROM inventory_position
     WHERE account = ANY (CASE lower(p_empresa)
             WHEN 'oben' THEN ARRAY['vendas'::text,'oben'::text]
@@ -328,7 +330,18 @@ BEGIN
            -- grupo. Sem linha de sea não vota (mesma razão do seed); inv presente NÃO salva (o sea velho ainda entra no
            -- GREATEST e pode estar ACIMA do real). COALESCE(…, false): data NULL não vira NULL no bool_or.
            bool_or(COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
-                   AND COALESCE(ssg.ativo_no_omie, true) = true)                                               AS grupo_retrato_fora_do_sync
+                   AND COALESCE(ssg.ativo_no_omie, true) = true)
+           -- [MEMBRO INATIVO VELHO] o INATIVO também vota, mas só quando SOMA número velho: retrato fora do sync com
+           -- contribuição ≠ 0, ou posição (inv) sem data ou de mais de 24 h atrás do último sync acima do físico do retrato. Somar
+           -- calaria a compra; tirar da soma faria do desconhecido um zero e fabricaria compra. Suprimido e logado, a
+           -- saída é humana (desativar o membro em Embalagem econômica). Contribuição zero não vota: descontinuado sem
+           -- saldo não trava o grupo para sempre.
+           OR bool_or(COALESCE(ssg.ativo_no_omie, true) = false
+                      AND (COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
+                           AND GREATEST(COALESCE(inv.saldo, 0), COALESCE(sea.estoque_fisico, 0))
+                               + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) * e.conv <> 0
+                           OR COALESCE((inv.synced_at IS NULL OR inv.synced_at < v_retrato_ref - INTERVAL '24 hours')
+                                       AND inv.saldo > GREATEST(COALESCE(sea.estoque_fisico, 0), 0), false)))      AS grupo_retrato_fora_do_sync
     FROM equiv e
     LEFT JOIN sku_estoque_atual sea ON sea.empresa = p_empresa AND sea.sku_codigo_omie = e.sku
     LEFT JOIN inv_saldo inv        ON inv.sku = e.sku
@@ -473,9 +486,14 @@ BEGIN
       -- [POLÍTICA WP] legado não nulo OU decisão WP presente (o WP69 QT tem ponto/máximo NULL e passa a poder disparar).
       AND ((sp.ponto_pedido IS NOT NULL AND sp.estoque_maximo IS NOT NULL) OR dw.ancora_sku IS NOT NULL)
       -- GATILHO consolidado: estoque do GRUPO (ou próprio, − comprometido) <= ponto_pedido da âncora.
-      AND COALESCE(wpx.fisico + wpx.acaminho, ge.estoque_grupo,
-                   COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)
-                   - COALESCE(cp.qtde, 0)) <= COALESCE(dw.pp_ef, sp.ponto_pedido)
+      -- [RETRATO VELHO ALTO] OU a decisão se apoia em retrato fora do sync: "acima do ponto" com número de outra época não
+      -- prova que não precisa comprar. A linha entra SÓ para ser logada — é a mesma expressão que a marca suprimida
+      -- (grupo decide se há grupo; WP estimado isenta), então nunca vira pedido.
+      AND (COALESCE(wpx.fisico + wpx.acaminho, ge.estoque_grupo,
+                    COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)
+                    - COALESCE(cp.qtde, 0)) <= COALESCE(dw.pp_ef, sp.ponto_pedido)
+           OR COALESCE(CASE WHEN dw.estoque_fonte = 'estimado' THEN false ELSE ge.grupo_retrato_fora_do_sync END,
+                       sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false))
   ),
   -- ── DECISÃO: troca p/ galão só se ESTRITAMENTE mais barato/base e a âncora também é elegível ──
   -- [EMBALAGEM PORTAL] esta CTE decide em unidades-Omie (L) ou em embalagens do grupo; o múltiplo do portal
@@ -535,6 +553,7 @@ BEGIN
                 WHEN b.linha_nao_confirmada THEN 'linha_seed_only'
                 WHEN b.linha_retrato_fora_do_sync THEN 'linha_retrato_fora_do_sync'
                 ELSE NULL END AS motivo,
+           COALESCE(b.grupo_retrato_fora_do_sync, b.linha_retrato_fora_do_sync) AS retrato_fora_do_sync,  -- [RETRATO VELHO ALTO]
            b.linha_fonte_sync,
            b.fator_embalagem,
            b.politica_wp_id, b.estoque_fonte, b.estimativa_estado, b.estoque_wp_total_l   -- [POLÍTICA WP] rastro
@@ -633,7 +652,7 @@ BEGIN
                 ELSE sd.qtde_sem_teto END AS qtde_sem_teto,
            sd.cap_teto_ancora, sd.teto_dias_linha, sd.demanda_diaria_linha, sd.classe_abc_efetiva,
            sd.preco_unitario, sd.primeira_compra, sd.horario_corte_pedido, sd.valor_maximo_mensal, sd.delta_max_perc,
-           sd.suprimido, sd.motivo, sd.linha_fonte_sync,
+           sd.suprimido, sd.motivo, sd.retrato_fora_do_sync, sd.linha_fonte_sync,
            CASE WHEN sd.fator_embalagem IS NOT NULL AND sd.qtde_final > 0 THEN sd.fator_embalagem ELSE NULL END
              AS fator_embalagem_portal,
            sd.ancora_sku, sd.equiv_grupo,
@@ -650,7 +669,8 @@ BEGIN
     SELECT v_run_id, sn.empresa, sn.sku_codigo_omie, sn.sku_descricao, sn.grupo_codigo, sn.motivo,
            sn.estoque_efetivo, sn.ponto_pedido, sn.linha_fonte_sync
     FROM skus_necessitando sn
-    WHERE sn.suprimido AND sn.qtde_sugerida > 0
+    -- [RETRATO VELHO ALTO] com retrato fora do sync a quantidade sai do número velho: loga mesmo quando ela dá ≤ 0.
+    WHERE sn.suprimido AND (sn.qtde_sugerida > 0 OR sn.retrato_fora_do_sync)
     RETURNING 1
   ),
   -- [TETO cobertura] LOG de toda linha REDUZIDA pelo cap (parcial ou a zero) — capado_zero sai do pedido, e sem
@@ -688,6 +708,7 @@ BEGIN
   skus_inseriveis AS (
     SELECT * FROM skus_necessitando sn
     WHERE sn.qtde_sugerida > 0 AND sn.qtde_final > 0 AND NOT sn.suprimido AND sn.compra_suspensa_id IS NULL
+      AND sn.estoque_efetivo <= sn.ponto_pedido   -- [RETRATO VELHO ALTO] 2ª camada: linha admitida só para o log nunca vira pedido
   ),
   pedidos_por_fornecedor_grupo AS (
     INSERT INTO pedido_compra_sugerido (
@@ -959,3 +980,21 @@ BEGIN
   RAISE NOTICE 'RETRATO-FORA-DO-SYNC-MOTOR-OK';
 END
 $pos_rf$;
+
+-- PÓS (2026-12-22), autocontida: retrato velho ALTO chega ao log, e membro inativo que soma número velho suprime o grupo.
+DO $pos_rva$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF position($c$OR COALESCE(CASE WHEN dw.estoque_fonte = 'estimado' THEN false ELSE ge.grupo_retrato_fora_do_sync END,$c$ IN v_cod) = 0
+     OR position('sn.suprimido AND (sn.qtde_sugerida > 0 OR sn.retrato_fora_do_sync)' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-RVA1 FALHOU: retrato velho acima do ponto de pedido some sem log (subcompra silenciosa)';
+  END IF;
+  IF position('OR bool_or(COALESCE(ssg.ativo_no_omie, true) = false' IN v_cod) = 0
+     OR position('AND sn.estoque_efetivo <= sn.ponto_pedido' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-RVA2 FALHOU: membro inativo com número velho soma calado no grupo, ou linha acima do ponto pode virar pedido';
+  END IF;
+  RAISE NOTICE 'RETRATO-VELHO-ALTO-MOTOR-OK';
+END
+$pos_rva$;

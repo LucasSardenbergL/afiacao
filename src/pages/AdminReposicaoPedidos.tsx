@@ -837,7 +837,7 @@ export default function AdminReposicaoPedidos() {
     grupo: supGrupoQtd,
     retrato: supRetratoQtd,
   } = contarSuprimidosPorMotivo(supUltimoRun);
-  // Grupo travado por membro fora do sync: Sincronizar NÃO resolve (o sync não renova membro que saiu da listagem).
+  // Grupo travado por membro fora do sync: Sincronizar NÃO resolve (o sync não renova membro que saiu da listagem nem o que tem saldo ou item de PO ilegível).
   const supGrupoRetratoQtd = supUltimoRun.filter((s) => s.motivo === 'grupo_membro_retrato_fora_do_sync').length;
   const supTotal24h = suprimidos?.total24h ?? 0;
   const ultimoSupEm = supUltimoRun[0]?.criado_em ?? null;
@@ -1318,14 +1318,15 @@ export default function AdminReposicaoPedidos() {
               No último recálculo{ultimoSupEm ? ` (${format(new Date(ultimoSupEm), "dd/MM 'às' HH:mm", { locale: ptBR })})` : ''} o
               motor <strong>pulou</strong> estes SKUs: o estoque não tinha confirmação recente do ListarPosEstoque —
               vinha só do cold-start (catálogo) ou de um retrato mais de 24 h anterior ao último sync (SKU que ficou
-              fora do sync, como um recém-habilitado). Comprar por cima de um número desconhecido seria chute.
+              fora do sync, como um recém-habilitado). Isso vale também quando o número antigo está acima do ponto de
+              pedido: ele não prova que há estoque, e comprar por cima dele seria chute.
             </p>
             {(supLinhaQtd > 0 || supGrupoQtd > 0) && (
               <p className="mb-2 text-xs text-muted-foreground">
                 {supLinhaQtd > 0 && `${supLinhaQtd} por estoque do próprio SKU`}
                 {supLinhaQtd > 0 && supGrupoQtd > 0 && ' · '}
                 {supGrupoQtd > 0 && `${supGrupoQtd} por estoque de um equivalente (mesmo galão)`}
-                {supRetratoQtd > 0 && ` · ${supRetratoQtd} com retrato antigo (fora do sync)`}
+                {supRetratoQtd > 0 && ` (desse total, ${supRetratoQtd} com retrato antigo, fora do sync)`}
               </p>
             )}
             <p className="mb-2 text-sm">
@@ -1335,9 +1336,10 @@ export default function AdminReposicaoPedidos() {
             </p>
             {supGrupoRetratoQtd > 0 && (
               <p className="mb-2 text-sm">
-                <strong>Grupo com retrato antigo:</strong> se o equivalente (galão) saiu do Omie, o sync não o renova
-                e o grupo seguirá fora da compra. Desative o membro em Reposição → Embalagem econômica ou
-                corrija o cadastro no Omie.
+                <strong>Grupo com retrato antigo:</strong> o sync deixou de renovar um equivalente (galão) por um de
+                dois motivos. Se ele saiu do Omie, desative o membro em Reposição → Embalagem econômica ou corrija o
+                cadastro no Omie. Se ele tem saldo ou item de pedido de compra aberto com quantidade que o
+                sync não consegue ler, corrija a quantidade no Omie. Até lá, o grupo seguirá fora da compra.
               </p>
             )}
             <ul className="list-disc pl-5 space-y-0.5 text-sm">
