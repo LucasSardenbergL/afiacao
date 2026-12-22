@@ -38,6 +38,8 @@ export function useEmbalagemPedido(
     queryFn: async (): Promise<Record<string, EmbalagemItemResult>> => {
       if (!empresa) return {};
 
+      // Revisão 2026-12-19 (velocidade): eram 7 leituras em FILA; agora são 3 rodadas — só espera
+      // quem depende do resultado anterior.
       // 1) Grupos a que os SKUs do pedido pertencem
       const equivResp = await supabase
         .from('sku_embalagem_equivalencia')
@@ -50,6 +52,13 @@ export function useEmbalagemPedido(
       const gruposEnvolvidos = [...new Set(equivDoPedido.map((e) => e.grupo_id))];
       if (gruposEnvolvidos.length === 0) return {};
 
+      // A config (limiar/stale) não depende de nada: sai junto com a rodada 2 — e só quando há grupo
+      // (pedido sem embalagem equivalente continua custando 1 leitura).
+      const configResp = Promise.all([
+        supabase.from('company_config').select('value').eq('key', 'embalagem_limiar_economia_rs').maybeSingle(),
+        supabase.from('company_config').select('value').eq('key', 'embalagem_preco_stale_horas').maybeSingle(),
+      ]);
+
       // 2) TODOS os membros desses grupos (inclui a embalagem-irmã fora do pedido)
       const membrosResp = await supabase
         .from('sku_embalagem_equivalencia')
@@ -61,13 +70,29 @@ export function useEmbalagemPedido(
       const membros = (membrosResp.data ?? []);
       const skusGrupo = [...new Set(membros.map((m) => m.sku_codigo_omie))];
 
-      // 3) Preço mais recente por SKU do grupo
-      const precoResp = await supabase
-        .from('sku_preco_fornecedor_capturado')
-        .select('sku_codigo_omie, preco, capturado_em, status')
-        .eq('empresa', empresa)
-        .in('sku_codigo_omie', skusGrupo)
-        .order('capturado_em', { ascending: false });
+      // 3) Preço, demanda e custo de capital dependem só dos SKUs do grupo → juntos.
+      const skuNums = skusGrupo.map(Number).filter((n) => !Number.isNaN(n));
+      const [precoResp, paramResp, cmResp, [cfgResp, staleResp]] = await Promise.all([
+        // Preço mais recente por SKU do grupo
+        supabase
+          .from('sku_preco_fornecedor_capturado')
+          .select('sku_codigo_omie, preco, capturado_em, status')
+          .eq('empresa', empresa)
+          .in('sku_codigo_omie', skusGrupo)
+          .order('capturado_em', { ascending: false }),
+        // Demanda + custo de capital por SKU (sku_parametros + view de parâmetros sugeridos)
+        supabase
+          .from('sku_parametros')
+          .select('sku_codigo_omie, demanda_media_diaria')
+          .eq('empresa', empresa)
+          .in('sku_codigo_omie', skuNums),
+        supabase
+          .from('v_sku_parametros_sugeridos')
+          .select('sku_codigo_omie, custo_capital_efetivo_perc')
+          .eq('empresa', empresa)
+          .in('sku_codigo_omie', skuNums),
+        configResp,
+      ]);
       if (precoResp.error) throw precoResp.error; // senão "sem preço" mascara falha de query [codex P2]
       const precoRows = (precoResp.data ?? []);
       const precoMap = new Map<string, PrecoRow>();
@@ -75,13 +100,6 @@ export function useEmbalagemPedido(
         if (!precoMap.has(String(p.sku_codigo_omie))) precoMap.set(String(p.sku_codigo_omie), p);
       }
 
-      // 4) Demanda + custo de capital por SKU (sku_parametros + view de parâmetros sugeridos)
-      const skuNums = skusGrupo.map(Number).filter((n) => !Number.isNaN(n));
-      const paramResp = await supabase
-        .from('sku_parametros')
-        .select('sku_codigo_omie, demanda_media_diaria')
-        .eq('empresa', empresa)
-        .in('sku_codigo_omie', skuNums);
       // Mesma razão do `precoResp` acima: falha ≠ "SKU sem demanda". O mapa vazio apaga a
       // cobertura em dias da opção de embalagem e esconde o giro real do comprador.
       if (paramResp.error) throw paramResp.error;
@@ -89,11 +107,6 @@ export function useEmbalagemPedido(
       ((paramResp.data ?? []))
         .forEach((p) => demandaMap.set(String(p.sku_codigo_omie), p.demanda_media_diaria));
 
-      const cmResp = await supabase
-        .from('v_sku_parametros_sugeridos')
-        .select('sku_codigo_omie, custo_capital_efetivo_perc')
-        .eq('empresa', empresa)
-        .in('sku_codigo_omie', skuNums);
       // Falha ≠ "custo de capital zero": é o custo de capital que penaliza a embalagem grande
       // (estoque parado). Sem ele a economia do lote maior sai INFLADA — e o pedido cresce.
       if (cmResp.error) throw cmResp.error;
@@ -102,9 +115,7 @@ export function useEmbalagemPedido(
         .forEach((p) => cmMap.set(String(p.sku_codigo_omie), p.custo_capital_efetivo_perc));
 
       // 5) Limiar de economia + janela de stale (company_config)
-      const cfgResp = await supabase.from('company_config').select('value').eq('key', 'embalagem_limiar_economia_rs').maybeSingle();
       const limiar = Number((cfgResp.data?.value as string | undefined) ?? '5') || 5;
-      const staleResp = await supabase.from('company_config').select('value').eq('key', 'embalagem_preco_stale_horas').maybeSingle();
       const staleHoras = Number((staleResp.data?.value as string | undefined) ?? '24') || 24;
       const agoraMs = Date.now();
       const statusComStale = (p: PrecoRow | undefined): StatusPreco | null => {

@@ -77,25 +77,18 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
 
       // Buscar estoque_minimo de sku_parametros (JOIN manual)
       const skuCodigos = baseItens.map((it) => Number(it.sku_codigo_omie)).filter((n) => !isNaN(n));
-      // O `error` NÃO pode ficar de fora da desestruturação: sem ele a falha vira `params`
-      // null → `minMap` vazio → `estoque_minimo: 0` (linha abaixo) exibido como se o SKU
-      // não tivesse mínimo cadastrado. Zero fabricado no dado que baliza reposição.
-      const { data: params, error: paramsErr } = await supabase
-        .from('sku_parametros')
-        .select('sku_codigo_omie, estoque_minimo')
-        .eq('empresa', pedido.empresa)
-        .in('sku_codigo_omie', skuCodigos);
-      if (paramsErr) throw paramsErr;
-      const minMap = new Map<string, number>();
-      (params ?? []).forEach((p) => {
-        minMap.set(String(p.sku_codigo_omie), Number(p.estoque_minimo ?? 0));
-      });
-
-      // Status ativo/inativo no Omie (2 fontes, mesma semântica/fonte da trava do disparo em
-      // disparo-gate-helpers): espelho omie_products.ativo + saída direta sku_status_omie.ativo_no_omie.
-      // Marca o item que ficou inativo DEPOIS da geração (o pedido é snapshot; a exibição não filtra).
-      // Falha da query degrada em silêncio (sem selo) — a barreira money-path é a trava do disparo.
-      const [opRes, ssRes] = await Promise.all([
+      // Parâmetros e status ativo/inativo dependem só dos SKUs dos itens: as TRÊS leituras saem juntas
+      // (revisão 2026-12-19, velocidade — antes, parâmetros e depois status, em fila).
+      const [paramsRes, opRes, ssRes] = await Promise.all([
+        supabase
+          .from('sku_parametros')
+          .select('sku_codigo_omie, estoque_minimo')
+          .eq('empresa', pedido.empresa)
+          .in('sku_codigo_omie', skuCodigos),
+        // Status ativo/inativo no Omie (2 fontes, mesma semântica/fonte da trava do disparo em
+        // disparo-gate-helpers): espelho omie_products.ativo + saída direta sku_status_omie.ativo_no_omie.
+        // Marca o item que ficou inativo DEPOIS da geração (o pedido é snapshot; a exibição não filtra).
+        // Falha da query degrada em silêncio (sem selo) — a barreira money-path é a trava do disparo.
         supabase
           .from('omie_products')
           .select('omie_codigo_produto, ativo')
@@ -107,6 +100,16 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
           .eq('empresa', pedido.empresa)
           .in('sku_codigo_omie', skuCodigos.map(String)),
       ]);
+      // O `error` NÃO pode ficar de fora: sem ele a falha vira `params` null → `minMap` vazio →
+      // `estoque_minimo: 0` (abaixo) exibido como se o SKU não tivesse mínimo cadastrado. Zero
+      // fabricado no dado que baliza reposição.
+      const { data: params, error: paramsErr } = paramsRes;
+      if (paramsErr) throw paramsErr;
+      const minMap = new Map<string, number>();
+      (params ?? []).forEach((p) => {
+        minMap.set(String(p.sku_codigo_omie), Number(p.estoque_minimo ?? 0));
+      });
+
       const inativos = codigosInativosOmie(
         (opRes.data ?? []) as OmieProductAtivoRow[],
         (ssRes.data ?? []) as SkuStatusAtivoRow[],
