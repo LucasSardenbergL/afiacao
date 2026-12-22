@@ -26,7 +26,9 @@ export const respostaSonda = criarRespostaSonda("whatsapp-send-template");
 // MESMA do inbound): titular ÚNICO pela chave estrita do cadastro, numa só consulta; ambíguo ⇒ sem vínculo; falha
 // de leitura ⇒ 500 antes de reservar. Antes: 1º casamento por variante larga numa leitura capada em 1000 linhas.
 // v1.6 — mesmo comportamento da v1.5; o nome da RPC fica literal no call-site (o pré-flight de deploy o enxerga).
-export const VERSAO = "v1.6-cliente-rpc-literal";
+// v1.7 (2026-12-21) — proposta não posta se o dia de SP virou entre a reserva e o POST (virada.ts): a linha
+// reservada vira failed com retry_seguro e a resposta é 409 vaga_recusada/data_divergente (P2 do Codex no #4716).
+export const VERSAO = "v1.7-virada-antes-do-post";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
