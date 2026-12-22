@@ -12,6 +12,7 @@ import { avaliarNegociacao, clampDesconto, DESCONTO_PADRAO } from "@/lib/reposic
 import { addDias, hojeSP } from "@/lib/time/sp-day";
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { extrairCodigoSayerlack } from "./helpers";
+import { invalidarMercado } from "../mercado/invalidar";
 import { estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
 
 const TOP_N = 3;
@@ -133,7 +134,7 @@ export function useNegociacaoParalela() {
       });
       if (error) throw error;
       toast.success(`Negociação iniciada para ${c.sku_descricao ?? c.sku_codigo_omie}.`);
-      queryClient.invalidateQueries({ queryKey: ["neg-paralela-andamento"] });
+      void invalidarMercado(queryClient);
     } catch (err) {
       toast.error("Erro ao iniciar negociação: " + (mensagemDeErro(err) ?? "Erro sem mensagem — tente de novo ou avise a equipe."));
     }
@@ -171,7 +172,7 @@ export function useNegociacaoParalela() {
       });
       if (error) throw error;
       toast.success("Negociação convertida em campanha.");
-      queryClient.invalidateQueries({ queryKey: ["neg-paralela-andamento"] });
+      void invalidarMercado(queryClient);
       const campanhaId = typeof data === "number" || typeof data === "string" ? data : null;
       navigate(campanhaId ? `/admin/reposicao/promocoes/${campanhaId}` : `/admin/reposicao/promocoes`);
       setConvertTarget(null);
@@ -189,7 +190,7 @@ export function useNegociacaoParalela() {
       .eq("id", fecharSemAcordoTarget.id);
     if (error) { toast.error("Erro: " + error.message); return; }
     toast.success("Negociação encerrada sem acordo.");
-    queryClient.invalidateQueries({ queryKey: ["neg-paralela-andamento"] });
+    void invalidarMercado(queryClient);
     setFecharSemAcordoTarget(null);
     setFecharObs("");
   };

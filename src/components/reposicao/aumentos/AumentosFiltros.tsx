@@ -18,6 +18,7 @@ interface AumentosFiltrosProps {
   onFiltroEstadoChange: (v: string) => void;
   busca: string;
   onBuscaChange: (v: string) => void;
+  onBuscaBlur?: () => void;
   fornecedores: string[];
 }
 
@@ -28,6 +29,7 @@ export function AumentosFiltros({
   onFiltroEstadoChange,
   busca,
   onBuscaChange,
+  onBuscaBlur,
   fornecedores,
 }: AumentosFiltrosProps) {
   return (
@@ -64,6 +66,7 @@ export function AumentosFiltros({
           placeholder="Buscar por nome…"
           className="pl-9"
           value={busca}
+          onBlur={onBuscaBlur}
           onChange={(e) => onBuscaChange(e.target.value)}
         />
       </div>

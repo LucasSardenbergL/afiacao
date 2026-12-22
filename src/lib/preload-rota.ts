@@ -204,6 +204,15 @@ export function prefetchRota(caminho: string, redirects = 0): void {
   }
 }
 
+/**
+ * Pré-carrega UM componente `lazyRota` que não é rota (ex.: as abas do Mercado). Mesmas garantias do
+ * `prefetchRota`: nunca lança, nunca recarrega, e não gasta rede offline/com economia de dados.
+ */
+export function prefetchComponente(componente: object): void {
+  const carregar = carregadores.get(componente);
+  if (carregar && !semRede()) prefetchCarregador(carregar);
+}
+
 /** Handlers de intenção para um item de navegação: apontar (com atraso) ou focar. */
 export function usePrefetchRota(caminho: string) {
   const timer = useRef<ReturnType<typeof setTimeout>>();

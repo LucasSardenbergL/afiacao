@@ -10,7 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 
-import { Cenario, Oportunidade, OportunidadeComDecisao, OrdemKey, comoOportunidade } from "@/components/reposicao/oportunidades/types";
+import { Cenario, Oportunidade, OportunidadeComDecisao, comoOportunidade } from "@/components/reposicao/oportunidades/types";
 import { EMPRESA, ALL, CENARIOS, formatBRL, diasEntre, somarEconomiaConhecida, somarGanhoLiquido } from "@/components/reposicao/oportunidades/shared";
 import { avaliarComprarMais, type InsumoSku } from "@/lib/reposicao/compras-otimizador-helpers";
 import { DrawerConteudo } from "@/components/reposicao/oportunidades/components";
@@ -25,6 +25,13 @@ import { ULTIMA_EXECUCAO_QUERY_KEY } from "@/components/execucoes/tipos";
 import { desatualizado, estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
 import { useAbasMercado } from "@/components/reposicao/mercado/abas";
+import { invalidarMercado } from "@/components/reposicao/mercado/invalidar";
+import { comSelecionado } from "@/components/reposicao/mercado/lista-filtrada";
+import { useSugestoesNovas } from "@/components/reposicao/mercado/useSugestoesNovas";
+import { FILTROS_PADRAO, gravarCenarios, lerCenarios, lerOrdem } from "@/components/reposicao/oportunidades/filtros-url";
+import { contagemOuErro } from "@/lib/leitura/contagem";
+import { fetchAllPages } from "@/lib/postgrest";
+import { useUrlState } from "@/hooks/useUrlState";
 
 // Escritor deste slug é a PRÓPRIA função SQL ciclo_oportunidade_do_dia (migration
 // 20260722110000): captura o clique manual E o cron das 11:05. O frontend só LÊ.
@@ -71,20 +78,18 @@ export default function AdminReposicaoOportunidades() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const [cenariosSelecionados, setCenariosSelecionados] = useState<Set<Cenario>>(
-    new Set(CENARIOS.map((c) => c.value)),
-  );
-  const [filtroFornecedor, setFiltroFornecedor] = useState<string>(ALL);
-  const [ordenacao, setOrdenacao] = useState<OrdemKey>("net");
-  const [apenasComEconomia, setApenasComEconomia] = useState(true);
+  // Filtros na URL (F5, voltar do detalhe, link). "Ignorar hoje" segue local, de propósito.
+  const [filtros, setFiltros] = useUrlState(FILTROS_PADRAO);
+  const cenariosSelecionados = useMemo(() => lerCenarios(filtros.op_cenarios), [filtros.op_cenarios]);
+  const filtroFornecedor = filtros.op_fornecedor || ALL;
+  const ordenacao = lerOrdem(filtros.op_ordem);
+  const apenasComEconomia = !filtros.op_sem_economia;
   const [ignoradosLocal, setIgnoradosLocal] = useState<Set<number>>(new Set());
   const { embutido, irPara } = useAbasMercado();
   // Volta ao recorte padrão (todos os cenários, todos os fornecedores, sem exigir economia) e
   // desfaz o "Ignorar" local — senão, com todos ignorados, o botão não traz nenhuma linha de volta.
   const limparFiltros = () => {
-    setCenariosSelecionados(new Set(CENARIOS.map((c) => c.value)));
-    setFiltroFornecedor(ALL);
-    setApenasComEconomia(false);
+    setFiltros({ op_cenarios: "", op_fornecedor: "", op_sem_economia: true });
     setIgnoradosLocal(new Set());
   };
   const [drawerSku, setDrawerSku] = useState<OportunidadeComDecisao | null>(null);
@@ -95,21 +100,7 @@ export default function AdminReposicaoOportunidades() {
   );
 
   // Contador de sugestões "novas" de negociação paralela (banner)
-  const negociacaoQuery = useQuery({
-    queryKey: ["negociacao-paralela-sugestoes-count"],
-    queryFn: async () => {
-      const { count, error } = await supabase
-        .from("v_sugestao_negociacao_ativa")
-        .select("*", { count: "exact", head: true })
-        .eq("empresa", EMPRESA)
-        .eq("status", "nova");
-      // Sem este throw a query fica `success` com 0 e <AvisoLeituraFalhou> seria
-      // INALCANÇÁVEL por construção — o conserto tem de começar aqui, não no `&&`.
-      if (error) throw error;
-      return count ?? 0;
-    },
-    staleTime: 30_000,
-  });
+  const negociacaoQuery = useSugestoesNovas();
   const negociacaoNovasCount = negociacaoQuery.data ?? 0;
   const estadoNegociacao = estadoDeLeitura(negociacaoQuery);
 
@@ -120,12 +111,20 @@ export default function AdminReposicaoOportunidades() {
   const oportunidadesQuery = useQuery({
     queryKey: ["oportunidades-hoje", EMPRESA],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("v_otimizador_compras_insumos")
-        .select("*")
-        .eq("empresa", EMPRESA);
-      if (error) throw error;
-      const base = (data || []).map(comoOportunidade);
+      // Paginada: a capa de 1.000 do PostgREST é calada, e o KPI do topo (count) discordaria da tabela.
+      // Um SKU pode repetir (uma linha por item de promoção) — o item desempata a ordem.
+      const linhas = await fetchAllPages(
+        (de, ate) =>
+          supabase
+            .from("v_otimizador_compras_insumos")
+            .select("*")
+            .eq("empresa", EMPRESA)
+            .order("sku_codigo_omie", { ascending: true })
+            .order("promo_item_id", { ascending: true })
+            .range(de, ate),
+        "v_otimizador_compras_insumos/oportunidades",
+      );
+      const base = linhas.map(comoOportunidade);
       // Decisão net-R$ marginal por SKU via helper puro (compras-otimizador-helpers).
       return base.map((o): OportunidadeComDecisao => ({
         ...o,
@@ -146,13 +145,12 @@ export default function AdminReposicaoOportunidades() {
   const skusAtivosQuery = useQuery({
     queryKey: ["sku-parametros-count", EMPRESA],
     queryFn: async () => {
-      const { count, error } = await supabase
+      const r = await supabase
         .from("sku_parametros")
         .select("*", { count: "exact", head: true })
         .eq("empresa", EMPRESA)
         .eq("ativo", true);
-      if (error) throw error;
-      return count ?? 0;
+      return contagemOuErro(r, "SKUs ativos");
     },
   });
 
@@ -180,9 +178,7 @@ export default function AdminReposicaoOportunidades() {
       ]);
 
       // Lança: com o erro descartado a falha virava "Sem ciclo hoje" e o botão sumia.
-      if (promo.error) throw promo.error;
-      if (aumento.error) throw aumento.error;
-      return (promo.count ?? 0) + (aumento.count ?? 0);
+      return contagemOuErro(promo, "campanhas com corte hoje") + contagemOuErro(aumento, "aumentos de amanhã");
     },
   });
   const cicloHoje = cicloHojeQuery.data ?? 0;
@@ -191,12 +187,16 @@ export default function AdminReposicaoOportunidades() {
   const { data: historicoPromocoes } = useQuery({
     queryKey: ["historico-promocoes-count", EMPRESA],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("promocao_campanha")
-        .select("data_inicio")
-        .eq("empresa", EMPRESA);
-      if (error) throw error;
-      const rows = (data ?? []);
+      const rows = await fetchAllPages(
+        (de, ate) =>
+          supabase
+            .from("promocao_campanha")
+            .select("id, data_inicio")
+            .eq("empresa", EMPRESA)
+            .order("id", { ascending: true })
+            .range(de, ate),
+        "promocao_campanha/historico",
+      );
       const meses = new Set<string>();
       for (const r of rows) {
         const k = r.data_inicio?.slice(0, 7);
@@ -212,8 +212,8 @@ export default function AdminReposicaoOportunidades() {
     oportunidades.forEach((o) => {
       if (o.fornecedor_nome) set.add(o.fornecedor_nome);
     });
-    return Array.from(set).sort();
-  }, [oportunidades]);
+    return comSelecionado(Array.from(set).sort(), filtroFornecedor, ALL);
+  }, [oportunidades, filtroFornecedor]);
 
   const oportunidadesFiltradas = useMemo(() => {
     let arr = oportunidades.filter((o) => !ignoradosLocal.has(o.sku_codigo_omie));
@@ -272,29 +272,20 @@ export default function AdminReposicaoOportunidades() {
 
   // ============ HANDLERS ============
   const toggleCenario = (c: Cenario, checked: boolean) => {
-    setCenariosSelecionados((prev) => {
-      const next = new Set(prev);
+    setFiltros((prev) => {
+      const next = lerCenarios(prev.op_cenarios);
       if (checked) next.add(c);
       else next.delete(c);
-      return next;
+      return { ...prev, op_cenarios: gravarCenarios(next) };
     });
   };
-
-  // Os 4 KPIs do topo do Mercado (chaves `mercado-*`, AdminReposicaoMercado) ficavam velhos depois
-  // destas ações — ninguém os invalidava e o KpiCards não remonta ao trocar de aba.
-  const invalidarKpisDoMercado = () =>
-    queryClient.invalidateQueries({
-      predicate: (q) => typeof q.queryKey[0] === "string" && q.queryKey[0].startsWith("mercado-"),
-    });
 
   // O toast só sai DEPOIS do refetch e diz o que aconteceu: antes "Posição atualizada" era
   // anunciado no clique, antes de qualquer resposta — inclusive quando a releitura falhava.
   const handleAtualizar = async () => {
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["oportunidades-hoje"] }),
       queryClient.invalidateQueries({ queryKey: ["sku-parametros-count"] }),
-      queryClient.invalidateQueries({ queryKey: ["ciclo-hoje"] }),
-      invalidarKpisDoMercado(),
+      invalidarMercado(queryClient),
     ]);
     const falhou = [
       ["oportunidades-hoje", EMPRESA],
@@ -331,9 +322,7 @@ export default function AdminReposicaoOportunidades() {
         toast.warning("O ciclo respondeu num formato inesperado — confira em Pedidos de compra");
       }
       setConfirmCicloOpen(false);
-      queryClient.invalidateQueries({ queryKey: ["oportunidades-hoje"] });
-      queryClient.invalidateQueries({ queryKey: ["ciclo-hoje"] });
-      invalidarKpisDoMercado();
+      void invalidarMercado(queryClient);
       // O registro foi gravado pelo SQL — refresca a caption <UltimaExecucao>.
       queryClient.invalidateQueries({ queryKey: [ULTIMA_EXECUCAO_QUERY_KEY] });
     } catch (e) {
@@ -454,12 +443,12 @@ export default function AdminReposicaoOportunidades() {
               cenariosLabel={cenariosLabel}
               toggleCenario={toggleCenario}
               filtroFornecedor={filtroFornecedor}
-              setFiltroFornecedor={setFiltroFornecedor}
+              setFiltroFornecedor={(v) => setFiltros({ op_fornecedor: v === ALL ? "" : v })}
               fornecedoresUnicos={fornecedoresUnicos}
               ordenacao={ordenacao}
-              setOrdenacao={setOrdenacao}
+              setOrdenacao={(v) => setFiltros({ op_ordem: v === "net" ? "" : v })}
               apenasComEconomia={apenasComEconomia}
-              setApenasComEconomia={setApenasComEconomia}
+              setApenasComEconomia={(v) => setFiltros({ op_sem_economia: !v })}
             />
 
             <OportunidadesTable

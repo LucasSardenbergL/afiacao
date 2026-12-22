@@ -1,3 +1,4 @@
+import { invalidarMercado } from "@/components/reposicao/mercado/invalidar";
 import { linhasCom } from "@/lib/reposicao/linha-view";
 import { useState, useMemo, useEffect } from "react";
 import { useNavigate, useParams, useSearchParams, Link } from "react-router-dom";
@@ -207,7 +208,7 @@ export default function AdminReposicaoPromocaoDetail() {
     onSuccess: (newId) => {
       toast.success("Campanha salva");
       qc.invalidateQueries({ queryKey: ["promocao-campanha"] });
-      qc.invalidateQueries({ queryKey: ["promocao-campanhas"] });
+      void invalidarMercado(qc);
       if (isNew) navigate(`/admin/reposicao/promocoes/${newId}`);
     },
     onError: (e: Error) => toast.error(e.message || "Erro ao salvar"),
@@ -224,6 +225,7 @@ export default function AdminReposicaoPromocaoDetail() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["promocao-itens", id] });
       qc.invalidateQueries({ queryKey: ["promocao-itens-efetivos"] });
+      void invalidarMercado(qc);
     },
     onError: (e: Error) => toast.error(e.message || "Erro ao atualizar item"),
   });
@@ -239,6 +241,7 @@ export default function AdminReposicaoPromocaoDetail() {
     onSuccess: () => {
       toast.success("Item removido");
       qc.invalidateQueries({ queryKey: ["promocao-itens", id] });
+      void invalidarMercado(qc);
     },
     onError: (e: Error) => toast.error(e.message || "Erro ao remover"),
   });
@@ -263,10 +266,12 @@ export default function AdminReposicaoPromocaoDetail() {
     },
     onSuccess: (novoEstado) => {
       toast.success(`Campanha ${ESTADO_LABEL[novoEstado].toLowerCase()}`);
+      // Antes do desvio: cancelar/encerrar saía da tela sem invalidar NADA, e a lista e os KPIs seguiam
+      // mostrando a campanha como ativa.
+      qc.invalidateQueries({ queryKey: ["promocao-campanha", id] });
+      void invalidarMercado(qc);
       if (novoEstado === "cancelada" || novoEstado === "encerrada") {
         navigate("/admin/reposicao/promocoes");
-      } else {
-        qc.invalidateQueries({ queryKey: ["promocao-campanha", id] });
       }
     },
     onError: (e: Error) => toast.error(e.message || "Erro ao mudar estado"),
@@ -321,6 +326,7 @@ export default function AdminReposicaoPromocaoDetail() {
       setNovoDesconto("");
       setNovoVolume("");
       qc.invalidateQueries({ queryKey: ["promocao-itens", id] });
+      void invalidarMercado(qc);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Erro ao adicionar item");
     } finally {
