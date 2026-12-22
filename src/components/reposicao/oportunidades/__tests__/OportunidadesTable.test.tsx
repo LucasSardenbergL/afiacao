@@ -1,6 +1,11 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
+// O estado vazio tem diagnóstico próprio (query + router) — testado em mercado/__tests__/abas.test.tsx.
+vi.mock("../components", async (orig) => ({
+  ...(await orig<typeof import("../components")>()),
+  EstadoVazio: () => <div data-testid="estado-vazio-stub" />,
+}));
 import { OportunidadesTable } from "../OportunidadesTable";
 import type { OportunidadeComDecisao } from "../types";
 import type { useNavigate } from "react-router-dom";
@@ -58,6 +63,7 @@ describe("OportunidadesTable", () => {
   it("totalCount=0 → estado vazio (sem cabeçalho da tabela)", () => {
     renderTab(<OportunidadesTable semLeitura={null} isLoading={false} totalCount={0} rows={[]} navigate={navigate} onOpenDrawer={noop} onIgnorar={noop} />);
     expect(screen.queryByText("SKU / Descrição")).toBeNull();
+    expect(screen.getByTestId("estado-vazio-stub")).toBeTruthy();
   });
 
   it("filtros sem match → mensagem; com linha → dados e clique abre drawer", () => {
@@ -65,7 +71,7 @@ describe("OportunidadesTable", () => {
     const { rerender } = renderTab(
       <OportunidadesTable semLeitura={null} isLoading={false} totalCount={1} rows={[]} navigate={navigate} onOpenDrawer={onOpenDrawer} onIgnorar={noop} />
     );
-    expect(screen.getByText("Nenhum SKU bate os filtros atuais.")).toBeTruthy();
+    expect(screen.getByTestId("vazio-por-filtro").textContent).toBe("Os filtros atuais escondem o 1 SKU com oportunidade.");
 
     rerender(
       <TooltipProvider>
@@ -79,5 +85,13 @@ describe("OportunidadesTable", () => {
     const chevronBtn = screen.getAllByRole("button")[0];
     fireEvent.click(chevronBtn);
     expect(onOpenDrawer).toHaveBeenCalledWith(op);
+  });
+
+  it("vazio POR FILTRO oferece 'Limpar filtros'", () => {
+    const onLimparFiltros = vi.fn();
+    renderTab(<OportunidadesTable semLeitura={null} isLoading={false} totalCount={3} rows={[]} navigate={navigate} onOpenDrawer={noop} onIgnorar={noop} onLimparFiltros={onLimparFiltros} />);
+    expect(screen.getByTestId("vazio-por-filtro").textContent).toBe("Os filtros atuais escondem os 3 SKUs com oportunidade.");
+    fireEvent.click(screen.getByRole("button", { name: "Limpar filtros" }));
+    expect(onLimparFiltros).toHaveBeenCalled();
   });
 });

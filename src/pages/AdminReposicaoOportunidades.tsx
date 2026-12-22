@@ -24,6 +24,7 @@ import { UltimaExecucao } from "@/components/execucoes/UltimaExecucao";
 import { ULTIMA_EXECUCAO_QUERY_KEY } from "@/components/execucoes/tipos";
 import { desatualizado, estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
+import { useAbasMercado } from "@/components/reposicao/mercado/abas";
 
 // Escritor deste slug é a PRÓPRIA função SQL ciclo_oportunidade_do_dia (migration
 // 20260722110000): captura o clique manual E o cron das 11:05. O frontend só LÊ.
@@ -77,6 +78,13 @@ export default function AdminReposicaoOportunidades() {
   const [ordenacao, setOrdenacao] = useState<OrdemKey>("net");
   const [apenasComEconomia, setApenasComEconomia] = useState(true);
   const [ignoradosLocal, setIgnoradosLocal] = useState<Set<number>>(new Set());
+  const { embutido, irPara } = useAbasMercado();
+  // Volta ao recorte padrão (todos os cenários, todos os fornecedores, sem exigir economia).
+  const limparFiltros = () => {
+    setCenariosSelecionados(new Set(CENARIOS.map((c) => c.value)));
+    setFiltroFornecedor(ALL);
+    setApenasComEconomia(false);
+  };
   const [drawerSku, setDrawerSku] = useState<OportunidadeComDecisao | null>(null);
   const [confirmCicloOpen, setConfirmCicloOpen] = useState(false);
   const [executandoCiclo, setExecutandoCiclo] = useState(false);
@@ -340,17 +348,20 @@ export default function AdminReposicaoOportunidades() {
 
   return (
     <TooltipProvider>
-      <div className="container mx-auto p-4 sm:p-6 space-y-6 max-w-7xl">
-        <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <Sparkles className="h-6 w-6 text-primary" />
-            <div>
-              <h1 className="text-2xl font-bold">Oportunidades</h1>
-              <p className="text-sm text-muted-foreground">
-                Promoções e aumentos com janela de captura ativa hoje
-              </p>
+      <div className={embutido ? "space-y-4" : "container mx-auto p-4 sm:p-6 space-y-6 max-w-7xl"}>
+        <header className={`flex flex-col sm:flex-row sm:items-center gap-3 ${embutido ? "sm:justify-end" : "sm:justify-between"}`}>
+          {/* Dentro do Mercado o título já está no topo e na aba — sem repetir. */}
+          {!embutido && (
+            <div className="flex items-center gap-3">
+              <Sparkles className="h-6 w-6 text-primary" />
+              <div>
+                <h1 className="text-2xl font-bold">Oportunidades</h1>
+                <p className="text-sm text-muted-foreground">
+                  Promoções e aumentos com janela de captura ativa hoje
+                </p>
+              </div>
             </div>
-          </div>
+          )}
           <div className="flex flex-col items-start sm:items-end gap-1">
             <div className="flex flex-wrap items-center gap-2">
               {cicloHoje > 0 && (
@@ -379,7 +390,7 @@ export default function AdminReposicaoOportunidades() {
         {!bannerNegociacaoFechado && negociacaoNovasCount > 0 && (
           <NegociacaoBanner
             count={negociacaoNovasCount}
-            onVerSugestoes={() => navigate('/admin/reposicao/negociacao-paralela')}
+            onVerSugestoes={() => irPara("negociacao")}
             onFechar={() => {
               sessionStorage.setItem('banner-negociacao-fechado', '1');
               setBannerNegociacaoFechado(true);
@@ -392,7 +403,7 @@ export default function AdminReposicaoOportunidades() {
             Histórico de promoções:{" "}
             <button
               type="button"
-              onClick={() => navigate("/admin/reposicao/promocoes")}
+              onClick={() => irPara("promocoes")}
               className="font-medium text-foreground hover:underline"
             >
               {historicoPromocoes.campanhas}{" "}
@@ -454,6 +465,7 @@ export default function AdminReposicaoOportunidades() {
               semLeitura={oportunidadesSemLeitura}
               totalCount={oportunidades.length}
               rows={oportunidadesFiltradas}
+              onLimparFiltros={limparFiltros}
               navigate={navigate}
               onOpenDrawer={setDrawerSku}
               onIgnorar={handleIgnorar}

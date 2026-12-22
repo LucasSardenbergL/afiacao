@@ -702,3 +702,9 @@ atributo, "Não mandar DR.4403LT" cita para recusar, e o código não diz a quan
   `reason` as linhas que a edge nova separa. Até a edge subir, vale o comportamento de hoje (a edge antiga põe
   itens em `products`). Sem migration.
 - **Fora deste PR:** `chaveDeProduto` funde "1/2" e "1.2"; `adicao-ia.ts` perde `notes` e soma linhas pelo id.
+
+## 2026-12-21 — Mercado, Onda 2: tela vazia que explica e abas enxutas
+
+- **Por que tudo zero:** medido em prod (OBEN), 17 campanhas, nenhuma ativa (a última terminou em 30/06/2026) e 0 aumentos anunciados. O estado vazio de Oportunidades agora lê esse diagnóstico (`oportunidades/diagnostico-vazio.ts`, `explicarVazio` puro) e diz o motivo e o próximo passo ("Cadastrar promoção" / "Registrar aumento"). Leitura do diagnóstico que falha → texto genérico, nunca afirmação.
+- **Vazio por filtro ≠ vazio de verdade:** "Os filtros atuais escondem os N SKUs" + botão "Limpar filtros".
+- **Abas enxutas:** `mercado/abas.tsx` (`MercadoAbasProvider`/`useAbasMercado`). Dentro do Mercado, as 4 páginas não repetem título/moldura e banner/histórico/estado vazio trocam de ABA em vez de sair da tela. As rotas próprias seguem iguais (sem provider → navega). KPIs do topo clicáveis → abrem a aba.

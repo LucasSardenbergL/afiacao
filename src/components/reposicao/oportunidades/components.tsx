@@ -5,34 +5,34 @@ import { Badge } from "@/components/ui/badge";
 import { SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { TrendingUp, Sparkles, ExternalLink, ArrowRight, Scale } from "lucide-react";
 import { OportunidadeComDecisao } from "./types";
+import { EmptyState } from "@/components/EmptyState";
+import { useAbasMercado } from "../mercado/abas";
+import { explicarVazio, useDiagnosticoVazio } from "./diagnostico-vazio";
 import {
-  cenarioIcon, cenarioLabel, formatBRL, formatNumber, formatDate,
+  EMPRESA, cenarioIcon, cenarioLabel, formatBRL, formatNumber, formatDate,
   recomendacaoBadgeClass, RECOMENDACAO_LABEL,
 } from "./shared";
 
-export function EstadoVazio({ navigate }: { navigate: ReturnType<typeof useNavigate> }) {
+export function EstadoVazio() {
+  // Diz POR QUE está vazio (campanhas vencidas, nenhum aumento…) e o próximo passo — na aba certa
+  // quando dentro do Mercado. Leitura do diagnóstico falhou/pendente → texto genérico, sem afirmar.
+  const { irPara } = useAbasMercado();
+  const diag = useDiagnosticoVazio(EMPRESA, true);
+  const exp = explicarVazio(diag.isSuccess ? diag.data : null);
+  const [primaria, secundaria] = exp.acoes;
   return (
-    <div className="flex flex-col items-center justify-center py-16 text-center">
-      <TrendingUp className="h-16 w-16 text-muted-foreground/40 mb-4" />
-      <h3 className="text-xl font-semibold">Nenhuma oportunidade ativa</h3>
-      <p className="text-sm text-muted-foreground mt-2 max-w-md">
-        Não há promoções ou aumentos ativos que afetem seus SKUs no momento.
-        Cadastre promoções ou aumentos para começar.
-      </p>
-      <div className="flex gap-2 mt-6">
-        <Button
-          variant="outline"
-          onClick={() => navigate("/admin/reposicao/promocoes")}
-        >
-          Ver promoções
-        </Button>
-        <Button
-          variant="outline"
-          onClick={() => navigate("/admin/reposicao/aumentos")}
-        >
-          Ver aumentos
-        </Button>
-      </div>
+    <div data-testid="estado-vazio-oportunidades">
+      <EmptyState
+        icon={TrendingUp}
+        tone="operational"
+        className="py-12"
+        title={exp.titulo}
+        description={exp.descricao}
+        actionLabel={primaria?.rotulo}
+        onAction={primaria ? () => irPara(primaria.aba) : undefined}
+        secondaryActionLabel={secundaria?.rotulo}
+        onSecondaryAction={secundaria ? () => irPara(secundaria.aba) : undefined}
+      />
     </div>
   );
 }

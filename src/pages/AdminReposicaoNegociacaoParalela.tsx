@@ -10,8 +10,10 @@ import { FecharSemAcordoDialog, ConverterDialog } from "@/components/reposicao/n
 import { useNegociacaoParalela } from "@/components/reposicao/negociacaoParalela/useNegociacaoParalela";
 import { DESCONTO_PADRAO } from "@/lib/reposicao/negociacao-valor-helpers";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
+import { useAbasMercado } from "@/components/reposicao/mercado/abas";
 
 export default function AdminReposicaoNegociacaoParalela() {
+  const { embutido } = useAbasMercado();
   const {
     loadingFila, loadingAndamento, fila, emAndamento, filaSemLeitura, andamentoSemLeitura,
     descontoDe, setDesconto, handleVouNegociar,
@@ -21,8 +23,9 @@ export default function AdminReposicaoNegociacaoParalela() {
   } = useNegociacaoParalela();
 
   return (
-    <div className="container mx-auto py-6 space-y-6 max-w-screen-2xl">
+    <div className={embutido ? "space-y-4" : "container mx-auto py-6 space-y-6 max-w-screen-2xl"}>
       <div className="space-y-3">
+        {!embutido && (
         <Breadcrumb>
           <BreadcrumbList>
             <BreadcrumbItem><BreadcrumbLink href="/admin/reposicao/oportunidades">Reposição</BreadcrumbLink></BreadcrumbItem>
@@ -30,11 +33,14 @@ export default function AdminReposicaoNegociacaoParalela() {
             <BreadcrumbItem><BreadcrumbPage>Negociação Paralela</BreadcrumbPage></BreadcrumbItem>
           </BreadcrumbList>
         </Breadcrumb>
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Handshake className="h-7 w-7 text-primary" />
-            <h1 className="text-2xl font-semibold tracking-tight">Negociação Paralela</h1>
-          </div>
+        )}
+        <div className={`flex items-center gap-4 ${embutido ? "justify-end" : "justify-between"}`}>
+          {!embutido && (
+            <div className="flex items-center gap-3">
+              <Handshake className="h-7 w-7 text-primary" />
+              <h1 className="text-2xl font-semibold tracking-tight">Negociação Paralela</h1>
+            </div>
+          )}
           <HelpDrawer />
         </div>
       </div>

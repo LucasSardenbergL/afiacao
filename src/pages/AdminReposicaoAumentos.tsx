@@ -11,8 +11,10 @@ import { AumentosFiltros } from "@/components/reposicao/aumentos/AumentosFiltros
 import { AumentosGrupos } from "@/components/reposicao/aumentos/AumentosGrupos";
 import { UploadDialog } from "@/components/reposicao/aumentos/UploadDialog";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
+import { useAbasMercado } from "@/components/reposicao/mercado/abas";
 
 export default function AdminReposicaoAumentos() {
+  const { embutido } = useAbasMercado();
   const navigate = useNavigate();
 
   const {
@@ -40,17 +42,19 @@ export default function AdminReposicaoAumentos() {
   } = useAumentos();
 
   return (
-    <div className="container mx-auto p-4 sm:p-6 space-y-6 max-w-7xl">
-      <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <TrendingUp className="h-6 w-6 text-primary" />
-          <div>
-            <h1 className="text-2xl font-bold">Aumentos anunciados</h1>
-            <p className="text-sm text-muted-foreground">
-              Reajustes de preços anunciados pelos fornecedores
-            </p>
+    <div className={embutido ? "space-y-4" : "container mx-auto p-4 sm:p-6 space-y-6 max-w-7xl"}>
+      <header className={`flex flex-col sm:flex-row sm:items-center gap-3 ${embutido ? "sm:justify-end" : "sm:justify-between"}`}>
+        {!embutido && (
+          <div className="flex items-center gap-3">
+            <TrendingUp className="h-6 w-6 text-primary" />
+            <div>
+              <h1 className="text-2xl font-bold">Aumentos anunciados</h1>
+              <p className="text-sm text-muted-foreground">
+                Reajustes de preços anunciados pelos fornecedores
+              </p>
+            </div>
           </div>
-        </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" onClick={() => setUploadOpen(true)}>
             <Upload className="h-4 w-4" /> Upload PDF
