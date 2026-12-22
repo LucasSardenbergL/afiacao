@@ -192,73 +192,117 @@ fi
 # ── falsificação: controle verde na MESMA invocação; cada sabotagem derruba os asserts nomeados ──
 RAIZW="$WORK"; V=0; F=0; N=0
 SEM_MD5='s/IF v_md5 IS NULL OR v_md5 NOT IN \(r\.predecessor, r\.propria\) THEN/IF v_md5 IS NULL THEN/; s/IF v_md5 IS DISTINCT FROM r\.md5 THEN/IF false THEN/;'
-LISTA="$RAIZW/lista.txt"; : > "$LISTA"
-sabota() { # <nome> <asserts que TÊM de cair> <perl -0> [mantém md5]
+# <nome>:<asserts que TÊM de cair, todos>. B0 = a própria migration aborta, pela PÓS.
+SABOTAGENS="
+desde_chave:S6
+desde_receb:S7
+desde_interr:S3,S4,S8,A8,S11,S13
+desde_mesma:S2,S5,S10
+desde_ordem:S16
+desde_diag:S17
+desde_falha:S9
+desde_completa:S12
+a_posse:A14
+a_epoca:A15
+a_idade_lock:A16
+a_autor:A9
+a_status:A11,A12,E10
+a_espera:A13
+a_execucao:A2
+a_ev_epoca:A3
+a_ev_chave:A4
+a_ev_receb:A5
+a_60:A6,A7,A8
+a_60_menos:A7
+a_desarma:E2
+a_confirmacao:E3
+a_rastro:E4,E5
+a_obs:E8
+b_ciencia:I1,I2
+b_concorda:I7,I8
+b_60:I3,I4,I5,I6
+b_lista:J3
+b_marca:J1
+b_igual:K2
+b_involucro:I2
+b_default:B0
+g_marca:G1,G2,G5
+g_final:G3,G4
+g_ledger:G7
+g_imut_ev:G9
+g_imut_enc:G10
+x_acl:B0
+pre_md5:M1
+pre_corante:M2
+"
+sabota() { # <nome da lista> <perl -0> [mantém md5]
   local arq="$RAIZW/sab-$1.sql"
-  N=$((N+1)); perl -0pe "$3" "$SAIDA" > "$arq"
+  N=$((N+1)); perl -0pe "$2" "$SAIDA" > "$arq"
   cmp -s "$arq" "$SAIDA" && { echo "SABOTAGEM $1 não mudou o arquivo"; F=$((F+1)); return 0; }
-  [ -n "${4:-}" ] || perl -0pi -e "$SEM_MD5" "$arq"
-  echo "$1|$2" >> "$LISTA"
+  [ -n "${3:-}" ] || perl -0pi -e "$SEM_MD5" "$arq"
 }
 EN_='(FUNCTION public\.encerrar_nfe_cancelada_omie\(.*?'; AC_='(FUNCTION public\.aceitar_divergencia_recebimento_nfe\(.*?'
-sabota desde-chave    "S6"          "s/t\.detalhe ->> 'chave' = n\.chave_acesso AND //"
-sabota desde-receb    "S7"          "s/ AND t\.detalhe ->> 'nIdReceb' = n\.omie_id_receb::text, false/, false/"
-sabota desde-interr   "S3 S4 S8 A8 S11 S13" "s/l\.created_at > coalesce\(i\.em, '-infinity'::timestamptz\)/true/"
-sabota desde-mesma    "S2 S5 S10"   "s/NOT EXISTS \(SELECT 1 FROM leituras e WHERE e\.evidencia AND e\.execucao_id = l\.execucao_id AND e\.created_at <= l\.created_at\)/true/"
-sabota desde-ordem    "S16"         "s/ AND e\.created_at <= l\.created_at//"
-sabota desde-diag     "S17"         "s/'consultar', 'diagnostico', /'consultar', /"
-sabota desde-falha    "S9"          "s/ AND t\.sucesso IS TRUE\n       AND t\.operacao IN \('consultar'/\n       AND t.operacao IN ('consultar'/"
-sabota desde-completa "S12"         "s/ OR \(p_situacao = 'incompleta' AND l\.operacao <> 'consultar'\)//"
-sabota a-posse        "A14"         "s/${EN_}) AND n\.efetivacao_lock_at = p_lock_ts/\$1/s"
-sabota a-epoca        "A15"         "s/${EN_}) AND n\.efetivacao_epoca = p_epoca/\$1/s"
-sabota a-idade-lock   "A16"         "s/${EN_}) OR p_lock_ts < clock_timestamp\(\) - interval '7 minutes'/\$1/s"
-sabota a-autor        "A9"          "s/${EN_}) AND u\.role = 'master'::public\.app_role/\$1/s"
-sabota a-status       "A11 A12 E10" "s/v_nfe\.status NOT IN \('conferido', 'falha_efetivacao', 'efetivacao_parcial'\)/false/"
-sabota a-espera       "A13"         "s/${EN_})interval '30 minutes'/\$1interval '5 minutes'/s"
-sabota a-execucao     "A2"          "s/${EN_})t\.execucao_id = p_execucao_id AND /\$1/s"
-sabota a-ev-epoca     "A3"          "s/${EN_}) AND t\.epoca = p_epoca/\$1/s"
-sabota a-ev-chave     "A4"          "s/${EN_})t\.detalhe ->> 'chave' = v_nfe\.chave_acesso AND /\$1/s"
-sabota a-ev-receb     "A5"          "s/ AND t\.detalhe ->> 'nIdReceb' = v_nfe\.omie_id_receb::text\n   ORDER/\n   ORDER/"
-sabota a-60           "A6 A7 A8"    "s/${EN_})v_desde > clock_timestamp\(\) - interval '60 minutes'/\$1false/s"
-sabota a-60-menos     "A7"          "s/${EN_})interval '60 minutes'/\$1interval '50 minutes'/s"
-sabota a-desarma      "E2"          "s/, confirmacao_intencao_id = NULL//"
-sabota a-confirmacao  "E3"          "s/WHERE nfe_recebimento_id = p_nfe_id AND estado IN/WHERE false AND estado IN/"
-sabota a-rastro       "E4 E5"       "s/'recebida_no_omie', v_recebida, 'concluir_enviado', v_concluir\);/'recebida_no_omie', NOT v_recebida, 'concluir_enviado', NOT v_concluir);/"
-sabota a-obs          "E8"          "s/concat_ws\(E'\\\\n', nullif\(btrim\(observacoes\), ''\),/concat_ws(E'\\\\n', NULL,/"
-sabota b-ciencia      "I1 I2"       "s/IF v_incompleta AND NOT p_ciente_incompleta THEN/IF false THEN/"
-sabota b-concorda     "I7 I8"       "s/ AND coalesce\(t\.detalhe -> 'leitura_incompleta' = 'true'::jsonb, false\) = v_incompleta//"
-sabota b-60           "I3 I4 I5 I6" "s/${AC_})v_desde > clock_timestamp\(\) - interval '60 minutes'/\$1false/s"
-sabota b-lista        "J3"          "s/IF NOT \(v_conf ->> 'integro'\)::boolean THEN\n      SELECT/IF false THEN\n      SELECT/"
-sabota b-marca        "J1"          "s/v_sem_desfecho, p_versao, v_incompleta\);/v_sem_desfecho, p_versao, false);/"
-sabota b-igual        "K2"          "s/ELSIF jsonb_array_length\(v_conf -> 'diferencas'\) = 0 THEN/ELSIF false THEN/"
-sabota b-involucro    "I2"          "s/p_executado_por, p_versao, false\)/p_executado_por, p_versao, true)/"
-sabota b-default      "B0"          "s/p_ciente_incompleta boolean\)\n/p_ciente_incompleta boolean DEFAULT false)\n/"
-sabota g-marca        "G1 G2 G5"    "s/IF \(TG_OP = 'INSERT' AND NEW\.cancelada_encerrada_em IS NOT NULL\)\n     OR \(TG_OP = 'UPDATE' AND NEW\.cancelada_encerrada_em IS DISTINCT FROM OLD\.cancelada_encerrada_em\)/IF false/"
-sabota g-final        "G3 G4"       "s/AND OLD\.cancelada_encerrada_em IS NOT NULL\n/AND false\n/"
-sabota g-ledger       "G7"          "s/IF NEW\.operacao = 'encerrada_cancelada' THEN/IF false THEN/"
-sabota g-imut-ev      "G9"          "s/, 'omie_cancelada_vista', 'encerrada_cancelada'\]/, 'encerrada_cancelada']/"
-sabota g-imut-enc     "G10"         "s/, 'omie_cancelada_vista', 'encerrada_cancelada'\]/, 'omie_cancelada_vista']/"
-sabota x-acl          "B0"          "s/EXECUTE format\('REVOKE ALL ON FUNCTION %s FROM PUBLIC', v_assinatura\);//"
-sabota pre-md5        "M1"          "s/v_md5 NOT IN \(r\.predecessor, r\.propria\)/false/" mantem
-sabota pre-corante    "M2"          "s/RAISE EXCEPTION 'PRE FALHOU: aplique antes db\/2026-12-24-tint/RAISE NOTICE 'PRE FALHOU: aplique antes db\/2026-12-24-tint/"
+sabota desde_chave    "s/t\.detalhe ->> 'chave' = n\.chave_acesso AND //"
+sabota desde_receb    "s/ AND t\.detalhe ->> 'nIdReceb' = n\.omie_id_receb::text, false/, false/"
+sabota desde_interr   "s/l\.created_at > coalesce\(i\.em, '-infinity'::timestamptz\)/true/"
+sabota desde_mesma    "s/NOT EXISTS \(SELECT 1 FROM leituras e WHERE e\.evidencia AND e\.execucao_id = l\.execucao_id AND e\.created_at <= l\.created_at\)/true/"
+sabota desde_ordem    "s/ AND e\.created_at <= l\.created_at//"
+sabota desde_diag     "s/'consultar', 'diagnostico', /'consultar', /"
+sabota desde_falha    "s/ AND t\.sucesso IS TRUE\n       AND t\.operacao IN \('consultar'/\n       AND t.operacao IN ('consultar'/"
+sabota desde_completa "s/ OR \(p_situacao = 'incompleta' AND l\.operacao <> 'consultar'\)//"
+sabota a_posse        "s/${EN_}) AND n\.efetivacao_lock_at = p_lock_ts/\$1/s"
+sabota a_epoca        "s/${EN_}) AND n\.efetivacao_epoca = p_epoca/\$1/s"
+sabota a_idade_lock   "s/${EN_}) OR p_lock_ts < clock_timestamp\(\) - interval '7 minutes'/\$1/s"
+sabota a_autor        "s/${EN_}) AND u\.role = 'master'::public\.app_role/\$1/s"
+sabota a_status       "s/v_nfe\.status NOT IN \('conferido', 'falha_efetivacao', 'efetivacao_parcial'\)/false/"
+sabota a_espera       "s/${EN_})interval '30 minutes'/\$1interval '5 minutes'/s"
+sabota a_execucao     "s/${EN_})t\.execucao_id = p_execucao_id AND /\$1/s"
+sabota a_ev_epoca     "s/${EN_}) AND t\.epoca = p_epoca/\$1/s"
+sabota a_ev_chave     "s/${EN_})t\.detalhe ->> 'chave' = v_nfe\.chave_acesso AND /\$1/s"
+sabota a_ev_receb     "s/ AND t\.detalhe ->> 'nIdReceb' = v_nfe\.omie_id_receb::text\n   ORDER/\n   ORDER/"
+sabota a_60           "s/${EN_})v_desde > clock_timestamp\(\) - interval '60 minutes'/\$1false/s"
+sabota a_60_menos     "s/${EN_})interval '60 minutes'/\$1interval '50 minutes'/s"
+sabota a_desarma      "s/, confirmacao_intencao_id = NULL//"
+sabota a_confirmacao  "s/WHERE nfe_recebimento_id = p_nfe_id AND estado IN/WHERE false AND estado IN/"
+sabota a_rastro       "s/'recebida_no_omie', v_recebida, 'concluir_enviado', v_concluir\);/'recebida_no_omie', NOT v_recebida, 'concluir_enviado', NOT v_concluir);/"
+sabota a_obs          "s/concat_ws\(E'\\\\n', nullif\(btrim\(observacoes\), ''\),/concat_ws(E'\\\\n', NULL,/"
+sabota b_ciencia      "s/IF v_incompleta AND NOT p_ciente_incompleta THEN/IF false THEN/"
+sabota b_concorda     "s/ AND coalesce\(t\.detalhe -> 'leitura_incompleta' = 'true'::jsonb, false\) = v_incompleta//"
+sabota b_60           "s/${AC_})v_desde > clock_timestamp\(\) - interval '60 minutes'/\$1false/s"
+sabota b_lista        "s/IF NOT \(v_conf ->> 'integro'\)::boolean THEN\n      SELECT/IF false THEN\n      SELECT/"
+sabota b_marca        "s/v_sem_desfecho, p_versao, v_incompleta\);/v_sem_desfecho, p_versao, false);/"
+sabota b_igual        "s/ELSIF jsonb_array_length\(v_conf -> 'diferencas'\) = 0 THEN/ELSIF false THEN/"
+sabota b_involucro    "s/p_executado_por, p_versao, false\)/p_executado_por, p_versao, true)/"
+sabota b_default      "s/p_ciente_incompleta boolean\)\n/p_ciente_incompleta boolean DEFAULT false)\n/"
+sabota g_marca        "s/IF \(TG_OP = 'INSERT' AND NEW\.cancelada_encerrada_em IS NOT NULL\)\n     OR \(TG_OP = 'UPDATE' AND NEW\.cancelada_encerrada_em IS DISTINCT FROM OLD\.cancelada_encerrada_em\)/IF false/"
+sabota g_final        "s/AND OLD\.cancelada_encerrada_em IS NOT NULL\n/AND false\n/"
+sabota g_ledger       "s/IF NEW\.operacao = 'encerrada_cancelada' THEN/IF false THEN/"
+sabota g_imut_ev      "s/, 'omie_cancelada_vista', 'encerrada_cancelada'\]/, 'encerrada_cancelada']/"
+sabota g_imut_enc     "s/, 'omie_cancelada_vista', 'encerrada_cancelada'\]/, 'omie_cancelada_vista']/"
+sabota x_acl          "s/EXECUTE format\('REVOKE ALL ON FUNCTION %s FROM PUBLIC', v_assinatura\);//"
+sabota pre_md5        "s/v_md5 NOT IN \(r\.predecessor, r\.propria\)/false/" mantem
+sabota pre_corante    "s/RAISE EXCEPTION 'PRE FALHOU: aplique antes db\/2026-12-24-tint/RAISE NOTICE 'PRE FALHOU: aplique antes db\/2026-12-24-tint/"
 
 ( prova "$SAIDA" "CONTROLE" ctl ) > "$RAIZW/ctl.log" 2>&1 &
 i=1
-while IFS='|' read -r nome _; do
+for par in $SABOTAGENS; do
+  nome="${par%%:*}"
+  [ -f "$RAIZW/sab-$nome.sql" ] || { echo "INFRA: '$nome' está na lista e não tem sabotagem"; exit 3; }
   ( prova "$RAIZW/sab-$nome.sql" "SABOTAGEM $nome" "s$i" ) > "$RAIZW/sab-$nome.log" 2>&1 &
   i=$((i+1)); [ $((i % 6)) -eq 0 ] && wait
-done < "$LISTA"
+done
 wait
 if grep -q '^FIM [0-9]* OK / 0 FAIL' "$RAIZW/ctl.log"; then echo "CONTROLE verde: $(tail -1 "$RAIZW/ctl.log")"
 else echo "CONTROLE vermelho"; grep FAIL "$RAIZW/ctl.log" || tail -5 "$RAIZW/ctl.log"; F=$((F+1)); fi
-while IFS='|' read -r nome alvos; do
+for par in $SABOTAGENS; do
+  nome="${par%%:*}"; alvos="${par#*:}"
   log="$RAIZW/sab-$nome.log"; falta=""
   grep -q '^FIM ' "$log" || falta="não terminou"
   # A guarda da própria migration (POS) é o alvo quando o assert é o B0; nas demais ela TEM de aplicar.
   [ "$alvos" = B0 ] || grep -q '^  OK   B0' "$log" || falta="$falta não aplicou"
-  for a in $alvos; do grep -qE "^  FAIL $a( |$)" "$log" || falta="$falta $a verde"; done
+  for a in ${alvos//,/ }; do grep -qE "^  FAIL $a( |$)" "$log" || falta="$falta $a verde"; done
   if [ "$alvos" = B0 ] && ! grep -q '^  FAIL B0.*POS FALHOU' "$log"; then falta="$falta B0 caiu por outro motivo"; fi
   if [ -z "$falta" ]; then V=$((V+1)); echo "  vermelha $nome ($alvos)"; else F=$((F+1)); echo "  SEM DENTE $nome:$falta"; grep FAIL "$log" | head -4 || true; fi
-done < "$LISTA"
+done
 echo "locale: $LC_ALL · $N sabotagens"; echo "SABOTAGENS: $V vermelhas / $F falhas"
 [ "$F" -eq 0 ] && [ "$V" -eq "$N" ]
