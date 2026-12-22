@@ -17,6 +17,8 @@ import type { AumentoComAgg } from "./types";
 
 interface AumentosGruposProps {
   isLoading: boolean;
+  /** Presente só quando há filtro ativo: o vazio é do filtro, não do cadastro. */
+  onLimparFiltros?: () => void;
   grupos: GrupoMensal<AumentoComAgg>[];
   isCollapsed: (chave: string) => boolean;
   onToggleMes: (chave: string) => void;
@@ -25,6 +27,7 @@ interface AumentosGruposProps {
 }
 
 export function AumentosGrupos({
+  onLimparFiltros,
   isLoading,
   grupos,
   isCollapsed,
@@ -40,6 +43,14 @@ export function AumentosGrupos({
     );
   }
 
+  if (grupos.length === 0 && onLimparFiltros) {
+    return (
+      <div className="text-center text-muted-foreground py-12 text-sm space-y-3">
+        <p>Nenhum aumento com estes filtros.</p>
+        <Button size="sm" variant="outline" onClick={onLimparFiltros}>Limpar filtros</Button>
+      </div>
+    );
+  }
   if (grupos.length === 0) {
     return (
       <div className="text-center text-muted-foreground py-12 text-sm">

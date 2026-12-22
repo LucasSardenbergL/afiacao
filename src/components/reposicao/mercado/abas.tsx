@@ -14,6 +14,11 @@ const ROTA_DA_ABA: Record<AbaMercado, string> = {
   negociacao: "/admin/reposicao/negociacao-paralela",
 };
 
+/** `?tab=` é texto livre: valor desconhecido deixava o Mercado sem aba nenhuma aberta. */
+export function abaDaUrl(raw: string | null): AbaMercado {
+  return raw != null && Object.prototype.hasOwnProperty.call(ROTA_DA_ABA, raw) ? (raw as AbaMercado) : "oportunidades";
+}
+
 const IrParaAbaCtx = createContext<((aba: AbaMercado) => void) | null>(null);
 
 export function MercadoAbasProvider({

@@ -9,6 +9,7 @@ import { useAumentos } from "@/components/reposicao/aumentos/useAumentos";
 import { AtivosAguardandoBanner } from "@/components/reposicao/aumentos/AtivosAguardandoBanner";
 import { AumentosFiltros } from "@/components/reposicao/aumentos/AumentosFiltros";
 import { AumentosGrupos } from "@/components/reposicao/aumentos/AumentosGrupos";
+import { ListaEmBusca } from "@/components/reposicao/mercado/ListaEmBusca";
 import { UploadDialog } from "@/components/reposicao/aumentos/UploadDialog";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
 import { useAbasMercado } from "@/components/reposicao/mercado/abas";
@@ -21,6 +22,10 @@ export default function AdminReposicaoAumentos() {
     fornecedores,
     isLoading,
     aumentosSemLeitura,
+    aumentosVelhos,
+    buscando,
+    filtrado,
+    limparFiltros,
     ativosAguardando,
     grupos,
     isCollapsed,
@@ -29,8 +34,7 @@ export default function AdminReposicaoAumentos() {
     setFiltroFornecedor,
     filtroEstado,
     setFiltroEstado,
-    busca,
-    setBusca,
+    campoBusca,
     uploadOpen,
     setUploadOpen,
     arquivo,
@@ -86,8 +90,9 @@ export default function AdminReposicaoAumentos() {
             onFiltroFornecedorChange={setFiltroFornecedor}
             filtroEstado={filtroEstado}
             onFiltroEstadoChange={setFiltroEstado}
-            busca={busca}
-            onBuscaChange={setBusca}
+            busca={campoBusca.rascunho}
+            onBuscaChange={campoBusca.setRascunho}
+            onBuscaBlur={campoBusca.subirJa}
             fornecedores={fornecedores}
           />
 
@@ -99,14 +104,26 @@ export default function AdminReposicaoAumentos() {
               testId="aviso-leitura-aumentos"
             />
           ) : (
+            <>
+            {aumentosVelhos && (
+              <AvisoLeituraFalhou
+                oque="a atualização dos aumentos (a lista abaixo é da leitura anterior)"
+                estado={aumentosVelhos}
+                testId="aviso-aumentos-desatualizados"
+              />
+            )}
+            <ListaEmBusca buscando={buscando}>
             <AumentosGrupos
               isLoading={isLoading}
+              onLimparFiltros={filtrado ? limparFiltros : undefined}
               grupos={grupos}
               isCollapsed={isCollapsed}
               onToggleMes={toggleMes}
               onUploadClick={() => setUploadOpen(true)}
               onRowClick={(id) => navigate(`/admin/reposicao/aumentos/${id}`)}
             />
+            </ListaEmBusca>
+            </>
           )}
         </CardContent>
       </Card>

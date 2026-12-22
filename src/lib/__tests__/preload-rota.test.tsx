@@ -7,6 +7,7 @@ import {
   ATRASO_INTENCAO_MS,
   __resetarPreloadRota,
   lazyRota,
+  prefetchComponente,
   prefetchRota,
   registrarRotas,
   instalarRecuperacaoDeChunk,
@@ -579,5 +580,28 @@ describe('guarda anti-loop sobrevive ao boot (Safari recarregando sem fim, 2026-
     const main = readFileSync('src/main.tsx', 'utf8');
     expect(main).not.toContain('sessionStorage.removeItem("__preload_error_reloaded__")');
     expect(main).toContain('liberarGuardasQuandoEstavel();');
+  });
+});
+
+describe('prefetchComponente (abas do Mercado)', () => {
+  it('chama o carregador do lazyRota uma vez só; objeto desconhecido é ignorado', () => {
+    const carregar = vi.fn(async () => ({ default: () => null }));
+    const Aba = lazyRota(carregar);
+    prefetchComponente({});
+    expect(carregar).not.toHaveBeenCalled();
+    prefetchComponente(Aba);
+    prefetchComponente(Aba);
+    expect(carregar).toHaveBeenCalledTimes(1);
+  });
+
+  it('chunk que falha na pré-carga não recarrega a página', async () => {
+    const recarregar = vi.fn();
+    const parar = instalarRecuperacaoDeChunk(recarregar);
+    const erro = new Error('chunk ausente');
+    prefetchComponente(lazyRota(() => Promise.reject(erro)));
+    window.dispatchEvent(Object.assign(new Event('vite:preloadError'), { payload: erro }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(recarregar).not.toHaveBeenCalled();
+    parar();
   });
 });

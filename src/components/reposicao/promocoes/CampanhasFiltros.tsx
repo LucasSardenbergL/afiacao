@@ -6,7 +6,7 @@ import { Search } from "lucide-react";
 import { ESTADOS, ALL } from "./types";
 
 export function CampanhasFiltros({
-  filtroEstado, setFiltroEstado, filtroFornecedor, setFiltroFornecedor, busca, setBusca, fornecedores,
+  filtroEstado, setFiltroEstado, filtroFornecedor, setFiltroFornecedor, busca, setBusca, onBuscaBlur, fornecedores,
 }: {
   filtroEstado: string;
   setFiltroEstado: (v: string) => void;
@@ -14,6 +14,7 @@ export function CampanhasFiltros({
   setFiltroFornecedor: (v: string) => void;
   busca: string;
   setBusca: (v: string) => void;
+  onBuscaBlur?: () => void;
   fornecedores: string[];
 }) {
   return (
@@ -48,6 +49,7 @@ export function CampanhasFiltros({
         <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
         <Input
           placeholder="Buscar por nome…"
+          onBlur={onBuscaBlur}
           className="pl-9"
           value={busca}
           onChange={(e) => setBusca(e.target.value)}

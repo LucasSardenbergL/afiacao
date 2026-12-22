@@ -136,4 +136,15 @@ describe('AdminReposicaoOportunidades — falha da lista não vira "economia R$ 
     fireEvent.click(screen.getByRole('button', { name: 'Limpar filtros' }));
     expect(await screen.findByText('Verniz Premium')).toBeTruthy();
   });
+
+  it.each([
+    ['sku_parametros', /de — SKUs ativos/],
+    ['promocao_campanha', /Não foi possível carregar/],
+  ])('contagem NULA sem erro em %s é desconhecida, não 0', async (tabela, texto) => {
+    porTabela = { [tabela]: { data: [], error: null, count: null } };
+    const { qc } = renderPagina();
+    const chave = tabela === 'sku_parametros' ? 'sku-parametros-count' : 'ciclo-hoje';
+    await waitFor(() => expect(qc.getQueryState([chave, 'OBEN'])?.status).toBe('error'));
+    expect((await screen.findAllByText(texto)).length).toBeGreaterThanOrEqual(1);
+  });
 });

@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import { contagemOuErro } from '@/lib/leitura/contagem';
 import { hojeSP } from '@/lib/time/sp-day';
 
 /**
@@ -11,12 +12,6 @@ import { hojeSP } from '@/lib/time/sp-day';
  * e o shell — que só desenha badge > 0 — fazia "não consegui contar" parecer "nada pendente".
  * `count` nulo sem erro também lança: ausente ≠ zero.
  */
-function contagemOuErro(r: { count: number | null; error: unknown }, oque: string): number {
-  if (r.error) throw r.error;
-  if (r.count == null) throw new Error(`contagem ausente: ${oque}`);
-  return r.count;
-}
-
 /** Pedidos de compra do ciclo de hoje aguardando aprovação (ou barrados por guardrail). */
 export function usePedidosPendentesBadge(enabled: boolean) {
   return useQuery({
@@ -55,10 +50,10 @@ export function useAumentosAtivosBadge(enabled: boolean) {
   });
 }
 
-/** Sugestões novas de negociação paralela (OBEN). */
+/** Sugestões novas de negociação paralela (OBEN). Mesma chave e mesmo recorte do Mercado (`useSugestoesNovas`). */
 export function useNegociacaoNovasBadge(enabled: boolean) {
   return useQuery({
-    queryKey: ['negociacao-paralela-sugestoes-count'],
+    queryKey: ['negociacao-paralela-sugestoes-count', 'OBEN'],
     queryFn: async () => {
       const r = await supabase
         .from('v_sugestao_negociacao_ativa')
