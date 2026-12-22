@@ -23,7 +23,7 @@ export interface ParamsEmbalagem {
 export interface ItemCompra { sku_codigo_omie: string; qtd: number; }
 
 /** Uma compra possível: só uma embalagem, ou galões + quartinhos no resto. */
-export interface PlanoCompra {
+interface PlanoCompra {
   itens: ItemCompra[];
   excedente_base: number;
   custo_direto: number;
