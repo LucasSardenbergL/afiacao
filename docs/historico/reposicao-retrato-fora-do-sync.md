@@ -89,3 +89,36 @@ paridade e os md5. O que foi consertado no mesmo PR:
 - **P3.** A POS-RF1 não conferia o predicado de grupo.
 - **P3.** O ramo de data NULL não tinha dente. Agora há o caso R7 e a sabotagem `data-null-some`: sem o `COALESCE`,
   o suprimido vira NULL e a linha nem compra nem loga.
+
+## Aplicação em prod (2026-12-22)
+
+PR #4734 mergeado. No CI, o replay da cadeia (`db/lib/corpo-vivo.sh`) reprovou a PRE da `20261221190000` (a
+cadeia chega com o motor da 20261118, md5 `48ae5fd1…`; a PRE exige o de prod, `f2a94b6d…`, da 20261205160000, que
+já é `CV_FORA`). A recusa é a certa; a migration entrou em `CV_FORA` com a prova que a cobre.
+
+Aplicadas por `bun run db:aplicar` (ensaio com ROLLBACK antes de cada uma), na ordem, sobre o commit `f1ef9b028`:
+
+| migration | tentativa/recibo | md5 do corpo em prod (psql-ro, depois) |
+|---|---|---|
+| `20261221190000` motor | #2003 | `gerar_pedidos_sugeridos_ciclo` = `59c4740f74d83ddf779be171219aab93` |
+| `20261221190100` calendário | #2005 | `calendario_antecipar_avaliacao` = `4d8e316868c617e7433d1e3fc6683823` |
+
+Pré-voo: os dois corpos vivos eram os predecessores (`f2a94b6d…`, `3034f3fc…`). Depois: o CHECK do log tem os 4
+motivos; ACLs iguais às de antes (`CREATE OR REPLACE` preserva); o motor segue VOLATILE.
+
+**Contagem pós-correção (OBEN, ref = último ListarPosEstoque, 2026-12-22 09:40Z):**
+
+- 116 de 513 linhas têm retrato com mais de 7 dias, as mesmas 116 que ficam mais de 24h atrás da ref.
+- Habilitados: 0 de 381 nessa situação. Membros de equivalência ativos: 0 de 28.
+- Logo, hoje o motor não suprime nada a mais. O gate passa a valer quando um desses SKUs for re-habilitado, ou quando
+  um membro sair da listagem.
+- O calendário passa a ver as 116 como `sem_estoque`. Esse efeito está provado pela prova PG17; não foi medido em prod,
+  porque o papel `claude_ro` não tem EXECUTE na função (o ACL de prod só libera `authenticated`/`service_role`).
+- SKU 8689731064: o retrato segue em 2026-10-24 20:28Z, porque o SKU não é habilitado e o sync não o renova. A partir
+  de agora, conta como desconhecido em todo leitor.
+
+**Execução real do motor novo:** o cron `gerar-pedidos-intraday-oben` das 09:15 (SP) de 2026-12-22 rodou sobre o
+corpo `59c4740f…` sem erro (`cron.job_run_details` = succeeded). Resultado: 5 pedidos, 65 SKUs, 0 suprimidos, 33
+capados, idêntico ao run das 07:15 com o corpo antigo. Era o esperado com 0 habilitados atrás da ref. Issue #4701
+fechada com essa evidência, sem escrita em 4872/5076. Edge: nenhuma alterada (nada a atestar em `pendencias:deploy`).
+Tela: o texto novo do alerta depende de Publish no Lovable.
