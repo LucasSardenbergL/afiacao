@@ -141,3 +141,17 @@ estão. Na v2.7, reconsultar uma aceita pela saída B responde "aceite desatuali
    ficar mais uma hora na tela.
 2. **NF cancelada depois de conferida deixa o corante "desconhecido"** enquanto ela estiver na janela da conta, mesmo que a
    mercadoria tenha voltado para o fornecedor.
+
+## 9. O que a implementação definiu além do texto acima
+
+- **Duas migrations, nesta ordem:** `db/2026-12-24-tint-corante-nf-cancelada-encerrada.sql` e depois
+  `db/2026-12-24-recebimento-saida-nf-travada.sql`. A segunda recusa rodar sem a primeira: nunca existe NF encerrada
+  que o corante ainda conte.
+- **Os 60 minutos saem de uma função só,** `nfe_leitura_omie_desde(nf, 'cancelada' | 'incompleta')`: desde quando o Omie
+  mostra aquilo sem leitura bem-sucedida diferente no meio. As duas RPCs decidem por ela (RCB34) e a tela só exibe o horário.
+- **Toda leitura bem-sucedida deixa rastro,** inclusive no cron, que passou a gravar `consultar` e
+  `omie_cancelada_vista`. Se o rastro não grava, o cron fecha como `sem_verificacao`: a sequência não fica com buraco.
+- **Resposta recusada pelo Omie não é leitura incompleta:** item faltando ali é defeito da resposta.
+- **A impressão da leitura incompleta é outra versão (2)** e nunca se compara com a da completa.
+- **Não provado:** a resolução do PostgREST entre as duas assinaturas do aceite (11 e 12 parâmetros) foi conferida pela
+  aridade e por chamada nomeada em SQL, sem PostgREST real.
