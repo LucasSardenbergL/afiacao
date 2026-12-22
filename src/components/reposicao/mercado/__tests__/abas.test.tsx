@@ -111,6 +111,19 @@ describe("EstadoVazio + abas do Mercado", () => {
     expect(await screen.findByText(/a última foi encerrada antes do prazo/)).toBeTruthy();
   });
 
+  it("corte de pedido vencido tira a promoção do motor, e a tela diz por quê", async () => {
+    banco.linhas.promocao_campanha.push({ ...campanha("ativa", addDias(HOJE, -10), addDias(HOJE, 10)), data_corte_pedido: addDias(HOJE, -1) });
+    renderVazio(vi.fn());
+    expect(await screen.findByText(/A promoção vigente já passou do prazo de pedido/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Revisar campanhas" })).toBeTruthy();
+  });
+
+  it.each([["hoje", HOJE], ["sem corte", null]])("CONTROLE: corte %s ainda conta como vigente", async (_, corte) => {
+    banco.linhas.promocao_campanha.push({ ...campanha("ativa", addDias(HOJE, -10), addDias(HOJE, 10)), data_corte_pedido: corte });
+    renderVazio(vi.fn());
+    expect(await screen.findByText(/Há 1 promoção\(ões\) vigente\(s\), mas nenhum SKU foi afetado/)).toBeTruthy();
+  });
+
   it("aumento fora do recorte do motor (velho, não confirmado, inativo) não conta como vigente", async () => {
     banco.linhas.fornecedor_aumento_anunciado = [{ id: 7, empresa: "OBEN", estado: "ativo" }];
     banco.linhas.fornecedor_aumento_item = [

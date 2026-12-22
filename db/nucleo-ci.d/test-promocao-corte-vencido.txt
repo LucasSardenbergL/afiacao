@@ -1,0 +1,3 @@
+# Promoção com prazo de pedido vencido sai da oportunidade e do preço do pedido normal; custo de fornecedor ≥ 0.
+# Controle ANTES da migration mostra o defeito; 5 sabotagens INLINE com o estado real conferido ao fim.
+db/test-promocao-corte-vencido.sh 32

@@ -126,6 +126,15 @@ export default function AdminReposicaoPromocaoDetail() {
   const [formNome, setFormNome] = useState("");
   const [formInicio, setFormInicio] = useState("");
   const [formFim, setFormFim] = useState("");
+  const [corteDigitado, setCorteDigitado] = useState("");
+  // Corte igual à data fim é o default da campanha: enquanto ninguém o edita, ele ACOMPANHA a data fim. Parado,
+  // prorrogar só a data fim deixava o corte antigo, e o motor tirava a promoção prorrogada da conta.
+  const [corteSegueFim, setCorteSegueFim] = useState(false);
+  const formCorte = corteSegueFim ? formFim : corteDigitado;
+  const setFormCorte = (v: string) => {
+    setCorteSegueFim(false);
+    setCorteDigitado(v);
+  };
   const [formObs, setFormObs] = useState("");
   const [signedUrl, setSignedUrl] = useState<string | null>(null);
 
@@ -134,12 +143,16 @@ export default function AdminReposicaoPromocaoDetail() {
       setFormNome(campanha.nome);
       setFormInicio(campanha.data_inicio);
       setFormFim(campanha.data_fim);
+      setCorteDigitado(campanha.data_corte_pedido ?? "");
+      setCorteSegueFim(campanha.data_corte_pedido != null && campanha.data_corte_pedido === campanha.data_fim);
       setFormObs(campanha.observacoes || "");
     } else if (isNew) {
       const today = hojeSP(); // a vigência é dia de SP (v_promocao_avaliacao_hoje / v_oportunidade_economica_hoje)
       setFormNome("");
       setFormInicio(today);
       setFormFim(today);
+      setCorteDigitado("");
+      setCorteSegueFim(false);
       setFormObs("");
     }
   }, [campanha, isNew]);
@@ -168,6 +181,9 @@ export default function AdminReposicaoPromocaoDetail() {
       if (formFim < formInicio) {
         throw new Error("Data fim deve ser maior ou igual à data início");
       }
+      if (formCorte && formCorte < formInicio) {
+        throw new Error("O último dia para pedir deve ser maior ou igual à data início");
+      }
       if (!formNome.trim()) throw new Error("Nome obrigatório");
 
       if (isNew) {
@@ -182,6 +198,7 @@ export default function AdminReposicaoPromocaoDetail() {
             tipo_origem: tipoNovo,
             data_inicio: formInicio,
             data_fim: formFim,
+            data_corte_pedido: formCorte || null,
             estado: estadoInicial,
             observacoes: formObs || null,
             criado_por: userEmail,
@@ -197,6 +214,7 @@ export default function AdminReposicaoPromocaoDetail() {
             nome: formNome.trim(),
             data_inicio: formInicio,
             data_fim: formFim,
+            data_corte_pedido: formCorte || null,
             observacoes: formObs || null,
             atualizado_por: userEmail,
           })
@@ -480,6 +498,8 @@ export default function AdminReposicaoPromocaoDetail() {
               setFormInicio={setFormInicio}
               formFim={formFim}
               setFormFim={setFormFim}
+              formCorte={formCorte}
+              setFormCorte={setFormCorte}
               formObs={formObs}
               setFormObs={setFormObs}
               tipoOrigem={tipoOrigem}

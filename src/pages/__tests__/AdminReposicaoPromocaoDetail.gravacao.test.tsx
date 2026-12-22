@@ -19,12 +19,12 @@ const ITEM = {
   desconto_extra_negociado_por: null, desconto_extra_negociado_em: null, desconto_extra_email_referencia: null,
 };
 
-const { patches } = vi.hoisted(() => ({ patches: [] as unknown[] }));
+const { patches, extra } = vi.hoisted(() => ({ patches: [] as unknown[], extra: { campanha: {} as Record<string, unknown> } }));
 
 function encadear(tabela: string) {
   const resposta = () =>
     Promise.resolve(
-      tabela === 'promocao_campanha' ? { data: CAMPANHA, error: null }
+      tabela === 'promocao_campanha' ? { data: { ...CAMPANHA, ...extra.campanha }, error: null }
         : tabela === 'promocao_item' ? { data: [ITEM], error: null }
           : { data: [], error: null },
     );
@@ -75,6 +75,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   patches.length = 0;
+  extra.campanha = {};
   vi.mocked(toast.error).mockClear();
   vi.mocked(toast.success).mockClear();
 });
@@ -100,5 +101,62 @@ describe('AdminReposicaoPromocaoDetail — gravação de item', () => {
     await waitFor(() => expect(patches).toStrictEqual([{ desconto_perc: 33 }]));
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
     expect(String(vi.mocked(toast.error).mock.calls[0][0])).toMatch(/nenhuma linha/);
+  }, 20000);
+});
+
+/**
+ * O motor tira a promoção da conta no dia seguinte a data_corte_pedido (issue 4758). Prorrogar só a data fim
+ * deixava o corte antigo gravado, e nenhuma tela o editava: a campanha prorrogada morria calada.
+ */
+describe('AdminReposicaoPromocaoDetail — último dia para pedir', () => {
+  const abrir = async (corte: string | null) => {
+    extra.campanha = { data_inicio: '2027-01-02', data_fim: '2027-01-15', data_corte_pedido: corte, observacoes: null };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/promocao/7']}>
+          <Routes><Route path="/promocao/:id" element={<AdminReposicaoPromocaoDetail />} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const campoCorte = (await screen.findByLabelText(/Último dia para pedir/)) as HTMLInputElement;
+    await waitFor(() => expect(container.querySelectorAll<HTMLInputElement>('input[type="date"]')[1].value).toBe('2027-01-15'));
+    return { campoCorte, fim: container.querySelectorAll<HTMLInputElement>('input[type="date"]')[1] };
+  };
+  const salvar = () => fireEvent.click(screen.getByRole('button', { name: /Salvar alterações/ }));
+
+  it.each([
+    ['igual à data fim: acompanha a prorrogação', '2027-01-15', '2027-01-31'],
+    ['próprio, antes do fim: fica onde estava', '2027-01-10', '2027-01-10'],
+    ['vazio: continua vazio', null, null],
+  ])('corte %s', async (_, corte, esperado) => {
+    const { fim } = await abrir(corte);
+    fireEvent.change(fim, { target: { value: '' } }); // o input de data passa por vazio enquanto se digita
+    fireEvent.change(fim, { target: { value: '2027-01-31' } });
+    salvar();
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toMatchObject({ data_fim: '2027-01-31', data_corte_pedido: esperado });
+  }, 20000);
+
+  it('editado à mão deixa de acompanhar; apagado grava NULL', async () => {
+    const { campoCorte, fim } = await abrir('2027-01-15');
+    fireEvent.change(campoCorte, { target: { value: '2027-01-20' } });
+    fireEvent.change(fim, { target: { value: '2027-01-31' } });
+    salvar();
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toMatchObject({ data_corte_pedido: '2027-01-20' });
+    fireEvent.change(campoCorte, { target: { value: '' } });
+    salvar();
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches[1]).toMatchObject({ data_corte_pedido: null });
+  }, 20000);
+
+  it('antes da data início: recusa e não grava', async () => {
+    const { campoCorte } = await abrir(null);
+    fireEvent.change(campoCorte, { target: { value: '2027-01-01' } });
+    salvar();
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(String(vi.mocked(toast.error).mock.calls[0][0])).toMatch(/último dia para pedir/);
+    expect(patches).toHaveLength(0);
   }, 20000);
 });

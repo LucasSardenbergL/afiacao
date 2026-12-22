@@ -255,6 +255,47 @@ describe('avaliarComprarMais — número inválido (NaN/Infinity) vira falta_dad
   });
 });
 
+// Negativo finito passava: frete −5% virava CRÉDITO de R$ e podia levar a "comprar_mais" (issue 4758).
+describe('avaliarComprarMais — negativo onde só cabe zero ou mais vira falta_dado', () => {
+  const comAumento: InsumoSku = { ...base, aumento_evitado_perc: 10, dias_ate_aumento: 20, qtd_oportunidade: 400 };
+  // Sem desconto nem aumento, comprar mais só custa capital: a base vence. É o caso que o frete negativo virava.
+  const semGanho: InsumoSku = { ...base, curva_desconto: [{ volume_minimo: 300, desconto_promo_perc: 0 }] };
+
+  it('frete % negativo não decide compra (controle: com frete 0 o mesmo insumo mantém a base)', () => {
+    expect(avaliarComprarMais(semGanho).recomendacao).toBe('manter_base');
+    const r = avaliarComprarMais({ ...semGanho, frete_perc_valor: -50 });
+    expect(r.recomendacao).toBe('falta_dado');
+    expect(r.beneficio_liquido_rs).toBe(0);
+  });
+
+  it.each([
+    ['demanda diária', { demanda_diaria: -1 }],
+    ['quantidade base', { qtde_base: -1 }],
+    ['lote mínimo', { lote_minimo_fornecedor: -50 }],
+    ['mínimo forçado', { minimo_forcado_manual: -1 }],
+    ['frete %', { frete_perc_valor: -0.01 }],
+    ['aumento anunciado', { aumento_evitado_perc: -10 }],
+    ['dias de ruptura', { ruptura_dias: -1 }],
+    ['quantidade da oportunidade', { qtd_oportunidade: -1 }],
+    ['curva de desconto', { curva_desconto: [{ volume_minimo: -300, desconto_promo_perc: 8 }] }],
+    ['curva de desconto', { curva_desconto: [{ volume_minimo: 300, desconto_promo_perc: -8 }] }],
+  ] as Array<[string, Partial<InsumoSku>]>)('%s negativo → falta_dado com o campo nomeado', (rotulo, troca) => {
+    expect(avaliarComprarMais(comAumento).recomendacao).toBe('comprar_mais');
+    const r = avaliarComprarMais({ ...comAumento, ...troca });
+    expect(r.recomendacao).toBe('falta_dado');
+    expect(r.confianca.motivos).toEqual([`Número inválido em: ${rotulo}.`]);
+  });
+
+  it.each([
+    ['prazo padrão (desconto à vista)', { prazo_padrao_perc: -3 }],
+    ['prazo da faixa', { curva_desconto: [{ volume_minimo: 300, desconto_promo_perc: 8, prazo_perc: -3 }] }],
+    ['dias até o aumento (já em vigor)', { dias_ate_aumento: -5 }],
+    ['zero no frete', { frete_perc_valor: 0 }],
+  ] as Array<[string, Partial<InsumoSku>]>)('%s é legítimo e não trava', (_, troca) => {
+    expect(avaliarComprarMais({ ...comAumento, ...troca }).recomendacao).toBe('comprar_mais');
+  });
+});
+
 // Correções do adversarial review (Codex, 2026-06) — bugs em caminhos NÃO-testados.
 // (Confirmados no spec 2026-05-25-otimizador-compras-design.md; semântica "comprar mais = aumentar
 // o MESMO pedido" confirmada pelo founder → frete fixo/taxa por-pedido são SUNK, não incrementais.)

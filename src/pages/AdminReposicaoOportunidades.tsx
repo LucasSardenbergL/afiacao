@@ -48,7 +48,7 @@ function montarInsumo(o: Oportunidade): InsumoSku {
   // Desconto inválido NÃO é "sem desconto": segue na curva e o helper devolve falta_dado. (Quantidade
   // inválida o helper já pega em `qtd_oportunidade`.)
   const curva =
-    !Number.isFinite(descPromo) || (descPromo > 0 && qtdeOportunidade > 0)
+    !Number.isFinite(descPromo) || descPromo < 0 || (descPromo > 0 && qtdeOportunidade > 0)
       ? [{ volume_minimo: qtdeOportunidade, desconto_promo_perc: descPromo }]
       : [];
   return {
