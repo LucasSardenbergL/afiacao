@@ -32,7 +32,7 @@ BEGIN
       ('public.nfe_efetivacao_controle_guarda()', '0bf360308534078cf17b0d24fded0660', 'be890ae4eb40684bc8c0df16d53bb827'),
       ('public.autorizar_envio_concluir_nfe(uuid,timestamptz,bigint,uuid,uuid)', 'b3326c16e1ce3a71877d0fc1878911bc', '088dab75eb0f82cc2c48b0237eb57424'),
       ('public.ler_estado_efetivacao_nfe(uuid,timestamptz,uuid)', 'a1fe1059feea29a21ce92cbabea47dad', 'b92007155a37112b16920786716abbc7'),
-      ('public.nfe_confrontar_itens_recebimento(jsonb,jsonb)', 'bb9e82e80f336849e24edd5848ff7334', 'bb9e82e80f336849e24edd5848ff7334')
+      ('public.nfe_confrontar_itens_recebimento(jsonb,jsonb)', 'bd2cc111444a11e449c40501bec2eceb', 'bd2cc111444a11e449c40501bec2eceb')
     ) AS t(assinatura, predecessor, propria)
   LOOP
     SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.assinatura);

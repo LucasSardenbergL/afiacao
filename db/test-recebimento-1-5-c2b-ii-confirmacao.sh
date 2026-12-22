@@ -166,6 +166,8 @@ prova() { # <migration> <rótulo> <banco>
   eq "R19 inconclusiva do cron conta uma verificação" "$(T "$(VOO 1 '1 minute' 'clock_timestamp()')" "$SR" "SELECT $(RS 1 '{"1":{"codigoLocalEstoque":null}}' '' "$E5" "'$DP'::uuid")" "$PGR" "$(NOTA 1)")" "aguardando:1:0:0:true:false"
   eq "R20 repetir depois do COMMIT não regrava" "$(T "$SR" "SELECT $(RS 1)" "SAVEPOINT s" "DO \$d\$ BEGIN PERFORM $(RS 1); EXCEPTION WHEN SQLSTATE 'RCB32' THEN PERFORM set_config('teste.pego','sim',true); END \$d\$" "SELECT current_setting('teste.pego')")" "sim"
 
+  l="$(Pq -c "SELECT (detalhe->'itens'->0->>'nQtdeRecebida')::numeric + 0.000000001 FROM nfe_efetivacao_tentativas WHERE id='$I1'")"
+  eq "R22 diferença de 1e-9 ($l) → divergente, como na edge" "$(T "$SR" "SELECT $(RS 1 "{\"1\":{\"nQtdeRecebida\":$l}}")->>'desfecho'")" "divergente"
   eq "R21 unidade em branco no pedido → inconclusiva, nunca erro" "$(T "$SEM_TRG" "UPDATE nfe_efetivacao_tentativas SET detalhe=jsonb_set(detalhe,'{itens,0,unidade_nfe}','\"\"') WHERE id='$I1'" "$COM_TRG" "$SR" "SELECT $(RS 1 '{"1":{"cUnidadeNfe":"UN"}}')->>'desfecho'")" "inconclusiva"
 
   # ── reserva e fechamento ──
