@@ -1,3 +1,4 @@
+import { invalidarMercado } from "@/components/reposicao/mercado/invalidar";
 import { linhasCom } from "@/lib/reposicao/linha-view";
 import { useState, useEffect, useMemo } from "react";
 import { useNavigate, useParams, Link } from "react-router-dom";
@@ -177,6 +178,7 @@ export default function AdminReposicaoAumentoDetail() {
     },
     onSuccess: (id) => {
       toast.success("Salvo");
+      void invalidarMercado(queryClient);
       if (isNew) {
         navigate(`/admin/reposicao/aumentos/${id}`, { replace: true });
       } else {
@@ -199,14 +201,19 @@ export default function AdminReposicaoAumentoDetail() {
     },
     onSuccess: (_d, novoEstado) => {
       toast.success(`Estado: ${ESTADOS_LABEL[novoEstado]}`);
+      queryClient.invalidateQueries({ queryKey: ["aumento", aumentoId] });
+      void invalidarMercado(queryClient);
       if (novoEstado === "cancelado" || novoEstado === "expirado") {
         navigate("/admin/reposicao/aumentos");
-      } else {
-        queryClient.invalidateQueries({ queryKey: ["aumento", aumentoId] });
       }
     },
     onError: (err: Error) => toast.error(err?.message || "Erro ao alterar estado"),
   });
+
+  const aoMudarItens = () => {
+    void refetchItens();
+    void invalidarMercado(queryClient);
+  };
 
   const updateItem = useMutation({
     mutationFn: async (params: { id: number; patch: Partial<Item> }) => {
@@ -216,9 +223,7 @@ export default function AdminReposicaoAumentoDetail() {
         .eq("id", params.id);
       if (error) throw error;
     },
-    onSuccess: () => {
-      refetchItens();
-    },
+    onSuccess: aoMudarItens,
     onError: (err: Error) => toast.error(err?.message || "Erro ao atualizar item"),
   });
 
@@ -232,7 +237,7 @@ export default function AdminReposicaoAumentoDetail() {
     },
     onSuccess: () => {
       toast.success("Categoria removida");
-      refetchItens();
+      aoMudarItens();
     },
     onError: (err: Error) => toast.error(err?.message || "Erro ao remover"),
   });
@@ -250,7 +255,7 @@ export default function AdminReposicaoAumentoDetail() {
         });
       if (error) throw error;
     },
-    onSuccess: () => refetchItens(),
+    onSuccess: aoMudarItens,
     onError: (err: Error) => toast.error(err?.message || "Erro ao adicionar"),
   });
 
@@ -352,7 +357,10 @@ export default function AdminReposicaoAumentoDetail() {
                   onAddItem={() => addItem.mutate()}
                   onUpdateItem={(id, patch) => updateItem.mutate({ id, patch })}
                   onDeleteItem={(id) => deleteItem.mutate(id)}
-                  onMapeamentoChanged={() => refetchMaps()}
+                  onMapeamentoChanged={() => {
+                    void refetchMaps();
+                    void invalidarMercado(queryClient);
+                  }}
                 />
               </TabsContent>
 

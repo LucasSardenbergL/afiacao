@@ -769,6 +769,8 @@ export const MODULOS: ModuloApp[] = [
       "src/lib/reposicao/calendario/__tests__/pendencias.test.ts",
       "src/pages/__tests__/AdminReposicaoMercado.leitura-falhou.test.tsx",
       "src/pages/__tests__/AdminReposicaoMercado.empresa.test.tsx",
+      "src/pages/__tests__/AdminReposicaoMercado.numeros-e-filtros.test.tsx",
+      "src/pages/__tests__/AdminReposicaoMercado.invalidacao.test.tsx",
       "src/pages/__tests__/AdminReposicaoPromocaoDetail.test.tsx",
       "src/pages/__tests__/AdminReposicaoPedidos.alertas-erro-honesto.test.tsx",
       "src/pages/__tests__/AdminReposicaoPedidos.voltar-fecha-detalhe.test.tsx",

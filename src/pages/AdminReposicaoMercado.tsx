@@ -1,7 +1,9 @@
-import { lazy, Suspense } from "react";
+import { Suspense, useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { contagemOuErro } from "@/lib/leitura/contagem";
+import { lazyRota, prefetchComponente } from "@/lib/preload-rota";
 import { addDias, hojeSP } from "@/lib/time/sp-day";
 import { TrendingUp, Tag, ArrowUpRight, Handshake, Sparkles, Building2 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -9,17 +11,39 @@ import { PageSkeleton } from "@/components/ui/page-skeleton";
 import { Badge } from "@/components/ui/badge";
 import { EMPRESA } from "@/components/reposicao/oportunidades/shared";
 import { KpiContagem } from "@/components/reposicao/KpiContagem";
-import { MercadoAbasProvider, type AbaMercado } from "@/components/reposicao/mercado/abas";
+import { MercadoAbasProvider, abaDaUrl, type AbaMercado } from "@/components/reposicao/mercado/abas";
+import { useSugestoesNovas } from "@/components/reposicao/mercado/useSugestoesNovas";
 
 // Reaproveita as 4 telas originais — mesmas queries Supabase, sem duplicar.
-//  - v_oportunidade_economica_hoje               → AdminReposicaoOportunidades
+//  - v_otimizador_compras_insumos                → AdminReposicaoOportunidades
 //  - promocao_campanha + promocao_item           → AdminReposicaoPromocoes
 //  - fornecedor_aumento_anunciado                → AdminReposicaoAumentos
 //  - v_sugestao_negociacao_ativa + ranking       → AdminReposicaoNegociacaoParalela
-const AdminReposicaoOportunidades = lazy(() => import("./AdminReposicaoOportunidades"));
-const AdminReposicaoPromocoes = lazy(() => import("./AdminReposicaoPromocoes"));
-const AdminReposicaoAumentos = lazy(() => import("./AdminReposicaoAumentos"));
-const AdminReposicaoNegociacaoParalela = lazy(() => import("./AdminReposicaoNegociacaoParalela"));
+const AdminReposicaoOportunidades = lazyRota(() => import("./AdminReposicaoOportunidades"));
+const AdminReposicaoPromocoes = lazyRota(() => import("./AdminReposicaoPromocoes"));
+const AdminReposicaoAumentos = lazyRota(() => import("./AdminReposicaoAumentos"));
+const AdminReposicaoNegociacaoParalela = lazyRota(() => import("./AdminReposicaoNegociacaoParalela"));
+
+const ABAS: Array<{ valor: AbaMercado; rotulo: string; Pagina: typeof AdminReposicaoOportunidades }> = [
+  { valor: "oportunidades", rotulo: "Oportunidades", Pagina: AdminReposicaoOportunidades },
+  { valor: "promocoes", rotulo: "Promoções", Pagina: AdminReposicaoPromocoes },
+  { valor: "aumentos", rotulo: "Aumentos", Pagina: AdminReposicaoAumentos },
+  { valor: "negociacao", rotulo: "Negociação Paralela", Pagina: AdminReposicaoNegociacaoParalela },
+];
+
+/** Baixa o código das abas ainda não abertas quando o navegador fica ocioso (só o JS, sem consultas). */
+function usePreCarregarAbas() {
+  useEffect(() => {
+    const go = () => ABAS.forEach((a) => prefetchComponente(a.Pagina));
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(go, { timeout: 4000 });
+      return () => window.cancelIdleCallback(id);
+    }
+    // Safari/iOS não tem requestIdleCallback
+    const t = window.setTimeout(go, 1500);
+    return () => window.clearTimeout(t);
+  }, []);
+}
 
 const TabFallback = () => <PageSkeleton variant="auto" />;
 
@@ -35,17 +59,17 @@ function KpiCards({ irPara }: { irPara: (aba: AbaMercado) => void }) {
   // render imprimia como "0" com uma ressalva embaixo: zero com nota de rodapé. Agora quem separa
   // carregando / falhou / zero medido é o <KpiContagem>, e indisponível vira "—" com o motivo.
 
-  // (a) Oportunidades econômicas ativas hoje
+  // (a) Oportunidades ativas hoje: a MESMA view e o MESMO recorte da tabela da aba. Antes contava
+  // v_oportunidade_economica_hoje com `dias_ate_limite > 0`, e divergia nos dois sentidos: perdia o SKU
+  // com prazo HOJE (0 dias) ou sem prazo, e somava as embalagens 405ML/450ML que a tabela exclui.
   const oportunidades = useQuery({
     queryKey: ["mercado-oportunidades", empresa],
     queryFn: async () => {
-      const { count, error } = await supabase
-        .from("v_oportunidade_economica_hoje")
+      const r = await supabase
+        .from("v_otimizador_compras_insumos")
         .select("*", { count: "exact", head: true })
-        .eq("empresa", empresa)
-        .gt("dias_ate_limite", 0);
-      if (error) throw error;
-      return count ?? 0;
+        .eq("empresa", empresa);
+      return contagemOuErro(r, "oportunidades ativas");
     },
     refetchInterval: 60000,
     staleTime: 30000,
@@ -56,15 +80,14 @@ function KpiCards({ irPara }: { irPara: (aba: AbaMercado) => void }) {
     queryKey: ["mercado-promocoes-vigentes", empresa],
     queryFn: async () => {
       const today = hojeSP(); // o "hoje" de v_oportunidade_economica_hoje (dia de SP)
-      const { count, error } = await supabase
+      const r = await supabase
         .from("promocao_campanha")
         .select("*", { count: "exact", head: true })
         .lte("data_inicio", today)
         .gte("data_fim", today)
         .eq("empresa", empresa)
         .eq("estado", "ativa");
-      if (error) throw error;
-      return count ?? 0;
+      return contagemOuErro(r, "promoções vigentes");
     },
     refetchInterval: 60000,
     staleTime: 30000,
@@ -76,7 +99,7 @@ function KpiCards({ irPara }: { irPara: (aba: AbaMercado) => void }) {
     queryFn: async () => {
       const todayISO = hojeSP();
       const in30ISO = addDias(todayISO, 30);
-      const { count, error } = await supabase
+      const r = await supabase
         .from("fornecedor_aumento_anunciado")
         .select("*", { count: "exact", head: true })
         .eq("empresa", empresa)
@@ -84,27 +107,14 @@ function KpiCards({ irPara }: { irPara: (aba: AbaMercado) => void }) {
         .in("estado", ["ativo", "vigente"])
         .gte("data_vigencia", todayISO)
         .lte("data_vigencia", in30ISO);
-      if (error) throw error;
-      return count ?? 0;
+      return contagemOuErro(r, "aumentos em 30 dias");
     },
     refetchInterval: 60000,
     staleTime: 30000,
   });
 
-  // (d) Sugestões de negociação ativas
-  const negociacoes = useQuery({
-    queryKey: ["mercado-negociacoes-ativas", empresa],
-    queryFn: async () => {
-      const { count, error } = await supabase
-        .from("v_sugestao_negociacao_ativa")
-        .select("*", { count: "exact", head: true })
-        .eq("empresa", empresa);
-      if (error) throw error;
-      return count ?? 0;
-    },
-    refetchInterval: 60000,
-    staleTime: 30000,
-  });
+  // (d) Sugestões de negociação novas — o número do banner de Oportunidades e da sidebar
+  const negociacoes = useSugestoesNovas();
 
   return (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -178,7 +188,8 @@ function KpiCards({ irPara }: { irPara: (aba: AbaMercado) => void }) {
 
 export default function AdminReposicaoMercado() {
   const [params, setParams] = useSearchParams();
-  const tab = params.get("tab") ?? "oportunidades";
+  const tab = abaDaUrl(params.get("tab"));
+  usePreCarregarAbas();
 
   const handleTab = (v: string) => {
     // KPIs, banner e estado vazio trocam de aba por aqui (MercadoAbasProvider), sem sair da tela.
@@ -210,36 +221,26 @@ export default function AdminReposicaoMercado() {
 
       <MercadoAbasProvider irPara={handleTab}>
       <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
-        <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full">
-          <TabsTrigger value="oportunidades">Oportunidades</TabsTrigger>
-          <TabsTrigger value="promocoes">Promoções</TabsTrigger>
-          <TabsTrigger value="aumentos">Aumentos</TabsTrigger>
-          <TabsTrigger value="negociacao">Negociação Paralela</TabsTrigger>
+        <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full h-auto">
+          {ABAS.map(({ valor, rotulo, Pagina }) => (
+            <TabsTrigger
+              key={valor}
+              value={valor}
+              onPointerEnter={() => prefetchComponente(Pagina)}
+              onFocus={() => prefetchComponente(Pagina)}
+            >
+              {rotulo}
+            </TabsTrigger>
+          ))}
         </TabsList>
 
-        <TabsContent value="oportunidades" className="m-0">
-          <Suspense fallback={<TabFallback />}>
-            <AdminReposicaoOportunidades />
-          </Suspense>
-        </TabsContent>
-
-        <TabsContent value="promocoes" className="m-0">
-          <Suspense fallback={<TabFallback />}>
-            <AdminReposicaoPromocoes />
-          </Suspense>
-        </TabsContent>
-
-        <TabsContent value="aumentos" className="m-0">
-          <Suspense fallback={<TabFallback />}>
-            <AdminReposicaoAumentos />
-          </Suspense>
-        </TabsContent>
-
-        <TabsContent value="negociacao" className="m-0">
-          <Suspense fallback={<TabFallback />}>
-            <AdminReposicaoNegociacaoParalela />
-          </Suspense>
-        </TabsContent>
+        {ABAS.map(({ valor, Pagina }) => (
+          <TabsContent key={valor} value={valor} className="m-0">
+            <Suspense fallback={<TabFallback />}>
+              <Pagina />
+            </Suspense>
+          </TabsContent>
+        ))}
       </Tabs>
       </MercadoAbasProvider>
     </div>

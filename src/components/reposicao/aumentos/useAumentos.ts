@@ -4,21 +4,34 @@
 // por mês e handlers do upload/extração via IA (vision).
 import { useState, useRef, useMemo, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { agruparPorMes, chavesUltimosNMeses } from "@/lib/agruparPorMes";
-import { ilikeContainsPattern } from "@/lib/postgrest";
-import { EMPRESA, FORNECEDOR_DEFAULT, ALL } from "./config";
+import { fetchAllPages, ilikeContainsPattern } from "@/lib/postgrest";
+import { EMPRESA, FORNECEDOR_DEFAULT, ALL, ESTADOS } from "./config";
 import type { AumentoComAgg } from "./types";
-import { estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
+import { useUrlState } from "@/hooks/useUrlState";
+import { invalidarMercado } from "../mercado/invalidar";
+import { comSelecionado, leituraDaLista, useBuscaComPausa, valorConhecido } from "../mercado/lista-filtrada";
 
 export function useAumentos() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
-  const [filtroFornecedor, setFiltroFornecedor] = useState<string>(ALL);
-  const [filtroEstado, setFiltroEstado] = useState<string>(ALL);
-  const [busca, setBusca] = useState("");
+  // Filtros na URL com prefixo `au_`: as 4 abas do Mercado dividem a mesma URL.
+  const [filtros, setFiltros, resetFiltros] = useUrlState({ au_fornecedor: "", au_estado: "", au_busca: "" });
+  const filtroFornecedor = filtros.au_fornecedor || ALL;
+  const filtroEstado = valorConhecido(filtros.au_estado, ESTADOS, ALL);
+  const busca = filtros.au_busca;
+  const campoBusca = useBuscaComPausa(busca, (v) => setFiltros({ au_busca: v }));
+  const setFiltroFornecedor = (v: string) => setFiltros({ au_fornecedor: v === ALL ? "" : v });
+  const setFiltroEstado = (v: string) => setFiltros({ au_estado: v === ALL ? "" : v });
+  const filtrado = filtroFornecedor !== ALL || filtroEstado !== ALL || busca.trim() !== "";
+  const limparFiltros = () => {
+    campoBusca.limpar();
+    resetFiltros();
+  };
 
   // Upload modal
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -30,12 +43,16 @@ export function useAumentos() {
   const { data: fornecedores = [] } = useQuery({
     queryKey: ["aumentos-fornecedores"],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("fornecedor_aumento_anunciado")
-        .select("fornecedor_nome")
-        .eq("empresa", EMPRESA);
-      if (error) throw error;
-      const rows = (data || []);
+      const rows = await fetchAllPages(
+        (de, ate) =>
+          supabase
+            .from("fornecedor_aumento_anunciado")
+            .select("id, fornecedor_nome")
+            .eq("empresa", EMPRESA)
+            .order("id", { ascending: true })
+            .range(de, ate),
+        "fornecedor_aumento_anunciado/fornecedores",
+      );
       const uniq = Array.from(
         new Set(rows.map((r) => r.fornecedor_nome).filter((n): n is string => Boolean(n))),
       );
@@ -46,27 +63,20 @@ export function useAumentos() {
   const aumentosQuery = useQuery({
     queryKey: ["aumentos", filtroFornecedor, filtroEstado, busca],
     queryFn: async () => {
-      let q = supabase
-        .from("fornecedor_aumento_anunciado")
-        .select(
-          "id, nome, fornecedor_nome, data_vigencia, data_anuncio, estado, extracao_confianca, criado_em",
-        )
-        .eq("empresa", EMPRESA)
-        .order("criado_em", { ascending: false });
-
-      if (filtroFornecedor !== ALL) q = q.eq("fornecedor_nome", filtroFornecedor);
-      if (filtroEstado !== ALL) {
-        q = q.eq("estado", filtroEstado);
-      } else {
-        // default: todos exceto expirado
-        q = q.neq("estado", "expirado");
-      }
       const buscaPat = ilikeContainsPattern(busca.trim());
-      if (buscaPat) q = q.ilike("nome", buscaPat);
-
-      const { data, error } = await q;
-      if (error) throw error;
-      const rows = (data || []);
+      const rows = await fetchAllPages((de, ate) => {
+        let q = supabase
+          .from("fornecedor_aumento_anunciado")
+          .select(
+            "id, nome, fornecedor_nome, data_vigencia, data_anuncio, estado, extracao_confianca, criado_em",
+          )
+          .eq("empresa", EMPRESA);
+        if (filtroFornecedor !== ALL) q = q.eq("fornecedor_nome", filtroFornecedor);
+        // default: todos exceto expirado
+        q = filtroEstado !== ALL ? q.eq("estado", filtroEstado) : q.neq("estado", "expirado");
+        if (buscaPat) q = q.ilike("nome", buscaPat);
+        return q.order("criado_em", { ascending: false }).order("id", { ascending: false }).range(de, ate);
+      }, "fornecedor_aumento_anunciado/lista");
 
       // Aggregate items: count + avg(perc) onde ativo=true e confirmado=true
       const ids = rows.map((r) => r.id);
@@ -74,13 +84,18 @@ export function useAumentos() {
       const sums: Record<number, { sum: number; n: number }> = {};
       if (ids.length > 0) {
         // Lança: com o erro descartado, todo aumento saía "0 categorias · sem %" como se fosse fato.
-        const { data: itens, error: erroItens } = await supabase
-          .from("fornecedor_aumento_item")
-          .select("aumento_id, aumento_perc, ativo, confirmado")
-          .in("aumento_id", ids)
-          .eq("ativo", true);
-        if (erroItens) throw erroItens;
-        ((itens || [])).forEach((it) => {
+        const itens = await fetchAllPages(
+          (de, ate) =>
+            supabase
+              .from("fornecedor_aumento_item")
+              .select("id, aumento_id, aumento_perc, ativo, confirmado")
+              .in("aumento_id", ids)
+              .eq("ativo", true)
+              .order("id", { ascending: true })
+              .range(de, ate),
+          "fornecedor_aumento_item/lista",
+        );
+        itens.forEach((it) => {
           counts[it.aumento_id] = (counts[it.aumento_id] || 0) + 1;
           if (it.confirmado && typeof it.aumento_perc === "number") {
             const s = sums[it.aumento_id] || { sum: 0, n: 0 };
@@ -97,14 +112,16 @@ export function useAumentos() {
         perc_medio: sums[r.id] ? sums[r.id].sum / sums[r.id].n : null,
       }));
     },
+    placeholderData: keepPreviousData,
   });
 
   const { isLoading } = aumentosQuery;
-  const aumentos = useMemo(() => aumentosQuery.data ?? [], [aumentosQuery.data]);
-  // Falha sem dado em mãos ≠ "nenhum aumento": quem renderiza mostra <AvisoLeituraFalhou>.
-  const estadoAumentos = estadoDeLeitura(aumentosQuery);
-  const aumentosSemLeitura =
-    aumentosQuery.data === undefined && naoConsegui(estadoAumentos) ? estadoAumentos : null;
+  // Falha sem resposta para este filtro ≠ "nenhum aumento": quem renderiza mostra <AvisoLeituraFalhou>.
+  const { semLeitura: aumentosSemLeitura, velha: aumentosVelhos, buscando } = leituraDaLista(aumentosQuery);
+  const aumentos = useMemo(
+    () => (aumentosSemLeitura ? [] : (aumentosQuery.data ?? [])),
+    [aumentosQuery.data, aumentosSemLeitura],
+  );
 
   const ativosAguardando = useMemo(
     () => aumentos.filter((a) => a.estado === "ativo").length,
@@ -183,6 +200,7 @@ export function useAumentos() {
         `${cat} ${cat === 1 ? "categoria extraída" : "categorias extraídas"}${confTxt}`,
       );
 
+      void invalidarMercado(queryClient);
       setUploadOpen(false);
       resetUpload();
 
@@ -198,10 +216,14 @@ export function useAumentos() {
   };
 
   return {
-    fornecedores,
+    fornecedores: comSelecionado(fornecedores, filtroFornecedor, ALL),
     aumentos,
     isLoading,
     aumentosSemLeitura,
+    aumentosVelhos,
+    buscando,
+    filtrado,
+    limparFiltros,
     ativosAguardando,
     grupos,
     isCollapsed,
@@ -210,8 +232,7 @@ export function useAumentos() {
     setFiltroFornecedor,
     filtroEstado,
     setFiltroEstado,
-    busca,
-    setBusca,
+    campoBusca,
     uploadOpen,
     setUploadOpen,
     arquivo,

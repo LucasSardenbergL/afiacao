@@ -9,9 +9,11 @@ import { confiancaBadge } from "./badges";
 import { ESTADOS, estadoBadgeClass, formatPeriodo, type CampanhaComContagem } from "./types";
 
 export function CampanhasTable({
-  isLoading, grupos, isCollapsed, toggleMes, onOpenUpload, onNavigate,
+  onLimparFiltros, isLoading, grupos, isCollapsed, toggleMes, onOpenUpload, onNavigate,
 }: {
   isLoading: boolean;
+  /** Presente só quando há filtro ativo: o vazio é do filtro, não do cadastro. */
+  onLimparFiltros?: () => void;
   grupos: GrupoMensal<CampanhaComContagem>[];
   isCollapsed: (chave: string) => boolean;
   toggleMes: (chave: string) => void;
@@ -22,6 +24,14 @@ export function CampanhasTable({
     return (
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
         <Loader2 className="h-4 w-4 animate-spin" /> Carregando…
+      </div>
+    );
+  }
+  if (grupos.length === 0 && onLimparFiltros) {
+    return (
+      <div className="text-center text-muted-foreground py-12 text-sm space-y-3">
+        <p>Nenhuma campanha com estes filtros.</p>
+        <Button size="sm" variant="outline" onClick={onLimparFiltros}>Limpar filtros</Button>
       </div>
     );
   }

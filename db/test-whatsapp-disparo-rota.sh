@@ -229,7 +229,8 @@ MIG="$REPO_ROOT/supabase/migrations/20261213120000_whatsapp_disparo_rota.sql"
 MIG_VIRADA="$REPO_ROOT/supabase/migrations/20261222030000_whatsapp_reserva_virada_do_dia.sql"
 QUIETO=0; PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); [ "$QUIETO" = 1 ] || echo "  ✅ $1"; }
-bad() { FAIL=$((FAIL+1)); [ "$QUIETO" = 1 ] || echo "  ❌ $1"; }
+VERMELHOS=""  # rótulos dos asserts vermelhos do check em curso (a falsificação diz QUAL caiu, não só que "algo" caiu)
+bad() { FAIL=$((FAIL+1)); VERMELHOS="$VERMELHOS|${1%% *}"; [ "$QUIETO" = 1 ] || echo "  ❌ $1"; }
 eq()  { if [ "$2" = "$3" ]; then ok "$1 (=$2)"; else bad "$1 — esperado [$3], veio [$2]"; fi; }
 tem() { case "$2" in *"$3"*) ok "$1 ($3)";; *) bad "$1 — esperado conter [$3], veio [$2]";; esac; }
 q()  { Pq -c "$1"; }
@@ -248,7 +249,21 @@ D=$(q "SELECT ((now() AT TIME ZONE 'America/Sao_Paulo')::date + 1)::text")
 # o corpo que a edge manda: o 2º parâmetro é o rótulo do prazo (formatarPrazoEntrega) — r7 P1-6
 PRAZO="jsonb_build_array('Fulano', 'amanhã (' || to_char(date '$D', 'DD/MM') || ')', 'itens')"
 
-espelho() { python3 - "$MIG" "$SAB/m.sql" "$1" "$2" <<'PY'
+# BASE = o corpo VIVO em prod: a migration do PR-6 com a whatsapp_template_reservar trocada pela da virada do dia. Espelhar só
+# $MIG deixava o W20b (espera virada_do_dia) vermelho em TODA sabotagem de check_d4_snapshot — vermelho que não provava nada.
+BASE="$SAB/base.sql"
+python3 - "$MIG" "$MIG_VIRADA" "$BASE" <<'PY'
+import re, sys
+def bloco(t, arq):
+    m = re.findall(r"CREATE OR REPLACE FUNCTION public\.whatsapp_template_reservar\(.*?AS (?P<q>\$\w*\$).*?(?P=q)\s*;", t, re.S)
+    if len(m) != 1:
+        sys.exit(f"base: {arq} tem {len(m)} definições da reserva (precisa 1)")
+    return re.search(r"CREATE OR REPLACE FUNCTION public\.whatsapp_template_reservar\(.*?AS (?P<q>\$\w*\$).*?(?P=q)\s*;", t, re.S)
+mig, vir = (open(p, encoding="utf-8").read() for p in sys.argv[1:3])
+a, b = bloco(mig, "MIG"), bloco(vir, "MIG_VIRADA")
+open(sys.argv[3], "w", encoding="utf-8").write(mig[:a.start()] + b.group(0) + mig[a.end():])
+PY
+espelho() { python3 - "${ORIGEM:-$BASE}" "$SAB/m.sql" "$1" "$2" <<'PY'
 import sys
 src, dst, velho, novo = sys.argv[1:5]
 t = open(src, encoding="utf-8").read()
@@ -1932,6 +1947,20 @@ derruba() { q "DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_reservar(uui
                DROP FUNCTION IF EXISTS public.whatsapp_chave_telefone(text);
                DROP FUNCTION IF EXISTS public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid);" >/dev/null
             P -q -f "$VELHA"; }
+# restaura: os DOIS arquivos reais, na ordem de prod
+restaura() { derruba; P -q -1 -f "$MIG" >/dev/null; P -q -1 -f "$MIG_VIRADA" >/dev/null; }
+# aplica_espelho: $SAB/m.sql sem o PÓS (o md5 do corpo sabotado não bate, por desenho) sobre o banco sem as funções
+aplica_espelho() {
+  python3 - "$SAB/m.sql" <<'PY'
+import sys
+p = sys.argv[1]; t = open(p, encoding="utf-8").read()
+i = t.index("DO $pos$")
+open(p, "w", encoding="utf-8").write(t[:i])
+PY
+  derruba
+  P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1
+}
+# EXIGE=<rótulo>: o assert nomeado TEM de estar entre os vermelhos (senão o check caiu por outro motivo)
 sabota() { # rótulo check velho novo [velho2 novo2] — o 2º par é para camada que só cai com as DUAS peças
   local rot="$1" chk="$2"
   espelho "$3" "$4"
@@ -1944,28 +1973,34 @@ if t.count(velho) != 1:
 open(p, "w", encoding="utf-8").write(t.replace(velho, novo))
 PY
   fi
-  # sem o PÓS (o md5 do corpo sabotado não bate, por desenho) — o corpo sabotado é o que importa aqui
-  python3 - "$SAB/m.sql" <<'PY'
-import sys
-p = sys.argv[1]; t = open(p, encoding="utf-8").read()
-i = t.index("DO $pos$")
-open(p, "w", encoding="utf-8").write(t[:i])
-PY
-  derruba
-  if ! P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1; then
-    echo "  ⚠️  $rot: espelho não aplicou — $(grep -m1 ERROR "$SAB/s.log" | head -c 300)"; FAIL=$((FAIL+1)); return
+  if ! aplica_espelho; then
+    echo "  ⚠️  $rot: espelho não aplicou — $(grep -m1 ERROR "$SAB/s.log" | head -c 300)"; FAIL=$((FAIL+1)); restaura; return
   fi
-  local f0=$FAIL p0=$PASS; QUIETO=1; "$chk"; QUIETO=0
-  if [ "$FAIL" -gt "$f0" ]; then echo "  ✅ $rot: $chk ficou VERMELHO"; FAIL=$f0; PASS=$p0; SABS=$((SABS+1))
+  local f0=$FAIL p0=$PASS; VERMELHOS=""; QUIETO=1; "$chk"; QUIETO=0
+  if [ "$FAIL" -gt "$f0" ]; then
+    case "$VERMELHOS|" in
+      *"|${EXIGE:-}"*) echo "  ✅ $rot: $chk ficou VERMELHO em ${VERMELHOS#|}"; FAIL=$f0; PASS=$p0; SABS=$((SABS+1));;
+      *) echo "  ❌ $rot: vermelho em ${VERMELHOS#|}, mas não em $EXIGE"; FAIL=$((f0+1)); PASS=$p0;;
+    esac
   else echo "  ❌ $rot: $chk continuou VERDE (camada redundante ou inalcançada)"; FAIL=$((f0+1)); PASS=$p0; fi
-  derruba; P -q -1 -f "$MIG" >/dev/null
+  restaura
 }
+# parte da $MIG crua: a pós-condição sob prova é a dela, e o PÓS dela recusaria o corpo da virada (vermelho pelo motivo errado)
 sabota_aplica() { # rótulo velho novo — a pós-condição TEM de abortar
-  espelho "$2" "$3"
+  ORIGEM="$MIG" espelho "$2" "$3"
   if P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1; then echo "  ❌ $1: pós-condição não pegou"; FAIL=$((FAIL+1))
   else case "$(cat "$SAB/s.log")" in *"POS FALHOU"*) echo "  ✅ $1: pós-condição abortou"; SABS=$((SABS+1));;
        *) echo "  ❌ $1: falhou por outro motivo — $(head -c 300 "$SAB/s.log")"; FAIL=$((FAIL+1));; esac; fi
 }
+
+# controle DENTRO da falsificação: a base sem sabotagem, pelo MESMO caminho (espelho + derruba), deixa TODOS os checks verdes.
+# Sem ele, um assert vermelho por causa do espelho aprovaria qualquer sabotagem.
+cp "$BASE" "$SAB/m.sql"
+aplica_espelho || { echo "controle: a base sem sabotagem não aplicou — $(grep -m1 ERROR "$SAB/s.log" | head -c 300)"; exit 1; }
+f0=$FAIL; p0=$PASS; VERMELHOS=""; QUIETO=1; for c in "${TODOS[@]}"; do "$c"; done; QUIETO=0
+[ "$FAIL" = "$f0" ] || { echo "controle do espelho vermelho em ${VERMELHOS#|}: falsificação não roda"; exit 1; }
+echo "  ✅ controle do espelho: base sem sabotagem, $((PASS-p0)) asserts verdes"; PASS=$p0
+restaura
 
 sabota "S1 portão ignora a chave" check_chave \
   "  IF v_cfg.envio_ativo IS NOT TRUE THEN
@@ -2419,8 +2454,11 @@ sabota_aplica "P8 policy de escrita do staff em whatsapp_messages (r8 P0-3)" \
   FOR ALL TO authenticated"
 P -q -1 -f "$MIG" >/dev/null
 
-# volta ao estado verdadeiro e reconfirma o controle
+# volta ao estado verdadeiro e reconfirma o controle (o snapshot inclui o W20b, que só fica verde com a migration da virada)
+restaura
 check_feliz >/dev/null
+f0=$FAIL; check_d4_snapshot >/dev/null
+[ "$FAIL" = "$f0" ] || { echo "controle pós-restauração vermelho em ${VERMELHOS#|}"; exit 1; }
 # decisão B — uma camada por vez (controle verde acima, na MESMA invocação)
 sabota "SB1 positivo com horário depois da 1ª recepção" check_b_casos "  v_ts_ok := p_wa_timestamp IS NOT NULL AND p_wa_timestamp <= v_rec;" "  v_ts_ok := p_wa_timestamp IS NOT NULL;"
 sabota "SB2 OFERTAS sem exigir R > S" check_b_casos "COALESCE(v_reaberta > v_corte AND p_wa_timestamp - c_delta > v_reaberta, false)" "COALESCE(p_wa_timestamp - c_delta > v_reaberta, false)"
@@ -2532,7 +2570,9 @@ sabota "SB72 proposta sem o veto de consentimento na consulta final (revisão PR
 sabota "SB73 motor sem a supressão por compra relida na consulta final (revisão PR-6)" check_d4_releitura_compra "               CASE WHEN v_motor THEN public.whatsapp_disparo_rota_vaga_leitura(" "               CASE WHEN false THEN public.whatsapp_disparo_rota_vaga_leitura("
 sabota "SB74 grava o limite inferior (v_ref) em reservado_em e no dia do contador (Codex D4-r9 #1/#2)" check_d4_snapshot "    v_instante := v_fim;" "    v_instante := v_ref;"
 sabota "SB75 dispensa do destino pelo limite superior (Codex D4-r9 #1)" check_d4_snapshot "           t.created_at AS em_inf" "           GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at)) AS em_inf"
-sabota "SB76 virada do dia fora da proposta não recusa (Codex D4-r10 #2)" check_d4_snapshot "    IF v_motivo IS NULL AND p_origem <> 'proposta'" "    IF false AND v_motivo IS NULL AND p_origem <> 'proposta'"
+EXIGE=D4.W20b sabota "SB76 virada do dia fora da proposta não recusa (Codex D4-r10 #2)" check_d4_snapshot "    IF v_motivo IS NULL AND p_origem <> 'proposta'" "    IF false AND v_motivo IS NULL AND p_origem <> 'proposta'"
+EXIGE=D4.W20b sabota "SB83 virada volta ao código do teto diário (#4735)" check_d4_snapshot "'virada do dia durante a decisão' USING ERRCODE = 'WT432'" "'virada do dia durante a decisão' USING ERRCODE = 'WT429'"
+EXIGE=D4.W20b sabota "SB84 virada sem o handler próprio (#4735)" check_d4_snapshot "    WHEN SQLSTATE 'WT432' THEN" "    WHEN SQLSTATE 'WT499' THEN"
 sabota "SB77 portão do motor sem a reconferência da dispensa (Codex D4-r10 #1)" check_d4_snapshot "  IF v_contado AND (v_contado_ate IS NULL OR v_contado_ate <= pg_catalog.clock_timestamp()) THEN" "  IF false THEN"
 sabota "SB78 vaga do ledger conta pelo início da transação (Codex D4-r11 #2)" check_d4_snapshot "    SELECT l.phone_key AS chave, l.decidido_ate AS em, NULL::timestamptz AS em_inf" "    SELECT l.phone_key AS chave, l.criado_em AS em, NULL::timestamptz AS em_inf" "     WHERE l.decisao IN ('reservado','incerto') AND l.decidido_ate >= p_ref - interval '24 hours'" "     WHERE l.decisao IN ('reservado','incerto') AND l.criado_em >= p_ref - interval '24 hours'"
 sabota "SB79 portão lê o limite e a ocupação em consultas distintas (espera entre elas) (Codex D4-r11 #1)" check_d4_snapshot "  SELECT r.meta_tier_cap, tr.total, tr.contado, tr.contado_ate INTO v_cap_meta, v_24h, v_contado, v_contado_ate
@@ -2553,6 +2593,7 @@ sabota "SB35 reaplicação sem a conversa canônica (achado 9)" check_d4_reparos
 sabota "SB36 corte S sem as ocorrências resolvidas (achado 9)" check_d4_reparos "      WHERE p.chave = ANY (p_variantes) AND p.resolvida_em IS NOT NULL));" "      WHERE false));"
 sabota "SB37 reconciliar sem as paradas abertas" check_d4_reconciliar "  v_p := (SELECT count(*) FROM public.whatsapp_inbound_paradas p WHERE p.resolvida_em IS NULL)" "  v_p := (SELECT 0)"
 sabota "SB38 sem o trigger do bruto (pendência nunca nasce)" check_d4_fluxo "  FOR EACH ROW EXECUTE FUNCTION public.whatsapp_inbound_paradas_do_bruto();" "  FOR EACH ROW WHEN (false) EXECUTE FUNCTION public.whatsapp_inbound_paradas_do_bruto();"
+derruba; P -q -1 -f "$MIG" >/dev/null  # a pós-condição sob prova é a da $MIG (o PRE dela recusa o corpo da virada)
 sabota_aplica "SBP4 pós-condição pega a tabela da pendência aberta ao service_role" "REVOKE ALL ON public.whatsapp_inbound_paradas FROM PUBLIC, anon, authenticated, service_role;" "REVOKE ALL ON public.whatsapp_inbound_paradas FROM PUBLIC, anon, authenticated, service_role; GRANT SELECT ON public.whatsapp_inbound_paradas TO service_role;"
 echo "sabotagens vermelhas: $SABS"
 echo "RESULTADO: PASS=$PASS FAIL=$FAIL locale=$LC_ALL datcollate=$(q "SELECT datcollate FROM pg_database WHERE datname = current_database()")"
