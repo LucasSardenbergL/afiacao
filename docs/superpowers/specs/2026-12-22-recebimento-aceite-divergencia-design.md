@@ -167,6 +167,15 @@ ele é inconclusão, e é a régua do banco que decide o aceite.
 | `tint_entrada_wp_nfs` (corante) | creditaria os litros da NF como se nada divergisse | itens da NF aceita viram desconhecidos (`nf_aceita_com_divergencia`), lidos de `divergencia_aceita_em`. Arquivo próprio; **pré-requisito de ligar a escrita** |
 | estoque e custo | vêm do Omie, não deste status | nenhuma |
 
+**Corante: o que "desconhecido" causa** (Fable, 2026-12-22; provado em `db/test-tint-estoque-wp-estimador.sh`, cenários
+NA e NB). É o comportamento de hoje das NFs divergentes, herdado pela aceita:
+
+- O WP da nota fica `desconhecido` até sair do livro: cerca de 60 dias da emissão, com uma contagem feita 30 dias ou mais
+  depois dela. Recontar logo não libera. O aceite é por NF: todos os WPs da nota ficam assim, mesmo sem divergência neles.
+- A nota sem litros não fecha o pedido, que volta ao a caminho por até 30 dias do envio. Com a política WP ligada, o físico
+  do Omie (que já inclui a lata) somaria com o pedido e o app **compraria a menos**.
+- Hoje não pesa: política WP ligada em 0 de 14, nenhum aceite. **Resolver antes de ligar a política WP** junto com a escrita.
+
 ## 8. Prova
 
 PG17 com falsificação em `C` e `pt_BR.UTF-8`: cada recusa pela SQLSTATE, com controle verde; login real de

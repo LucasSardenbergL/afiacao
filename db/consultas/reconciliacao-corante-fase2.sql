@@ -44,12 +44,13 @@ WITH params AS (
          -- conferida, e entrega parcial ou conferência zerada (medido em prod, 2026-10-28) faria o quantidade_nfe
          -- fabricar retirada. Unidade ≠ L ou conferência incompleta → o WP não é medido.
          CASE WHEN bool_or(n.unidade_nfe IS DISTINCT FROM 'L'
-                           OR n.quantidade_conferida IS DISTINCT FROM n.quantidade_esperada)
+                           OR n.quantidade_conferida IS DISTINCT FROM n.quantidade_esperada
+                           OR n.divergencia_aceita_em IS NOT NULL)   -- o Omie recebeu outra quantidade
                      FILTER (WHERE n.item_id IS NOT NULL) THEN NULL
               ELSE COALESCE(sum(n.quantidade_nfe), 0) END AS recebido_l
     FROM skus s
     LEFT JOIN (SELECT i.id AS item_id, i.produto_omie_id, i.unidade_nfe, i.quantidade_nfe,
-                      i.quantidade_conferida, i.quantidade_esperada
+                      i.quantidade_conferida, i.quantidade_esperada, r.divergencia_aceita_em
                  FROM nfe_recebimento_itens i
                  JOIN nfe_recebimentos r ON r.id = i.nfe_recebimento_id
                  CROSS JOIN params
