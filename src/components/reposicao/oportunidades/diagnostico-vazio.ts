@@ -97,12 +97,16 @@ export function explicarVazio(d: DiagnosticoVazio | null): ExplicacaoVazio {
     }
   }
 
+  // Com outra promoção ainda aberta, a vencida também precisa aparecer: o indicador do topo conta as duas.
+  const vencidas =
+    d.promocoesPrazoVencido > 0 ? ` (e ${d.promocoesPrazoVencido} com o prazo de pedido vencido)` : "";
+
   if (motivos.length === 0) {
     // Há insumo, mas nada virou oportunidade: o elo que falta é o vínculo item → SKU.
     return {
       titulo: "Nenhum SKU afetado hoje",
       descricao:
-        `Há ${d.promocoesVigentes} promoção(ões) vigente(s) e ${d.aumentosVigentes} aumento(s) vigente(s), mas nenhum ` +
+        `Há ${d.promocoesVigentes} promoção(ões) vigente(s)${vencidas} e ${d.aumentosVigentes} aumento(s) vigente(s), mas nenhum ` +
         `SKU com estoque gerido foi afetado. ${CONFIRA}`,
       acoes: [
         { rotulo: "Ver promoções", aba: "promocoes" },
@@ -115,7 +119,7 @@ export function explicarVazio(d: DiagnosticoVazio | null): ExplicacaoVazio {
   // Só um lado falta: o outro EXISTE e também não gerou nada — dizer "nem desconto nem aumento" seria falso.
   let fecho = " — sem isso o motor não tem desconto nem aumento para capturar.";
   if (d.promocoesVigentes > 0) {
-    fecho = `. Há ${d.promocoesVigentes} promoção(ões) vigente(s), mas nenhum SKU foi afetado. ${CONFIRA}`;
+    fecho = `. Há ${d.promocoesVigentes} promoção(ões) vigente(s)${vencidas}, mas nenhum SKU foi afetado. ${CONFIRA}`;
     acoes.push({ rotulo: "Ver promoções", aba: "promocoes" });
   } else if (d.aumentosVigentes > 0) {
     fecho = `. Há ${d.aumentosVigentes} aumento(s) vigente(s), mas nenhum SKU foi afetado. ${CONFIRA}`;

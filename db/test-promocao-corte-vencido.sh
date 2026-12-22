@@ -181,7 +181,7 @@ eq D1 "sai a promoção vencida; ficam corte de hoje, sem corte, e o AUMENTO do 
 eq D2 "avaliação do ciclo normal: só corte de hoje e sem corte" "$(aval "$MEIO_DIA")" "$E_AVAL"
 eq D3 "pedido normal: 6102 e 6108 com preço e quantidade cheios" "$(normal)" "$E_NORMAL"
 D4="$(ciclo)"
-eq D4 "ciclo de oportunidade: sem 6102/6108, e 6104 só com o desconto do aumento" "$D4" "6101@10 6103@10 6104@8"
+eq D4 "ciclo de oportunidade: sem 6102, e 6104 só com o desconto do aumento (flat não entra: a semente não tem qtde base)" "$D4" "6101@10 6103@10 6104@8"
 eq D5 "23:59:59 BRT do dia do corte (já D+1 em UTC): ainda vale" "$(oport 2025-03-13T02:59:59Z)" "$E_OPORT"
 eq D6 "00:00 BRT do dia seguinte: sai da oportunidade" "$(oport 2025-03-13T03:00:00Z)" "6103=promo_volume/10 6104=aumento_apenas/8"
 eq D7 "... e da avaliação" "$(aval 2025-03-13T03:00:00Z)" "6103=forward_buying"

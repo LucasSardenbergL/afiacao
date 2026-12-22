@@ -64,6 +64,12 @@ describe("explicarVazio — a tela vazia diz POR QUE", () => {
     expect(explicarVazio(d({ promocoesPrazoVencido: 2 })).descricao).toMatch(/^As 2 promoções vigentes já passaram do prazo de pedido/);
   });
 
+  it("uma promoção aberta e outra com prazo vencido: cita as duas, com ou sem aumento", () => {
+    const misto = { promocoesVigentes: 1, promocoesPrazoVencido: 1, campanhasTotal: 2 };
+    expect(explicarVazio(d(misto)).descricao).toMatch(/Há 1 promoção\(ões\) vigente\(s\) \(e 1 com o prazo de pedido vencido\), mas/);
+    expect(explicarVazio(d({ ...misto, aumentosVigentes: 1, aumentosCadastrados: 1 })).descricao).toMatch(/\(e 1 com o prazo de pedido vencido\) e 1 aumento/);
+  });
+
   it("última encerrada à mão antes do prazo: não diz que 'terminou' numa data futura", () => {
     const e = explicarVazio(d({ ultimaPromocaoFim: "2026-12-31", ultimaEncerradaAntes: true, campanhasTotal: 1 }));
     expect(e.descricao).toMatch(/\(a última foi encerrada antes do prazo, 31\/12\/2026\)/);

@@ -30,6 +30,9 @@ type DetalhesTabProps = {
   setFormInicio: (value: string) => void;
   formFim: string;
   setFormFim: (value: string) => void;
+  /** data_corte_pedido; "" = sem corte próprio (vale até a data fim). */
+  formCorte: string;
+  setFormCorte: (value: string) => void;
   formObs: string;
   setFormObs: (value: string) => void;
   tipoOrigem: string | undefined;
@@ -47,6 +50,8 @@ export function DetalhesTab({
   setFormInicio,
   formFim,
   setFormFim,
+  formCorte,
+  setFormCorte,
   formObs,
   setFormObs,
   tipoOrigem,
@@ -163,6 +168,19 @@ export function DetalhesTab({
                 value={formFim}
                 onChange={(e) => setFormFim(e.target.value)}
               />
+            </div>
+            <div>
+              <Label htmlFor="promo-corte-pedido">Último dia para pedir (opcional)</Label>
+              <Input
+                id="promo-corte-pedido"
+                type="date"
+                value={formCorte}
+                onChange={(e) => setFormCorte(e.target.value)}
+                aria-describedby="promo-corte-pedido-ajuda"
+              />
+              <p id="promo-corte-pedido-ajuda" className="mt-1 text-xs text-muted-foreground">
+                Depois desse dia a promoção sai das oportunidades e do preço dos pedidos. Vazio: vale até a data fim.
+              </p>
             </div>
           </div>
           <div>
