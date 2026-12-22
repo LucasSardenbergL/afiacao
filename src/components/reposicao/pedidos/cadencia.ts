@@ -9,7 +9,7 @@
  */
 
 /** Prefixo das chaves da tela (mutations invalidam por ele inteiro — isso não muda). */
-export const PREFIXO_PEDIDOS_CICLO = 'pedidos-ciclo';
+const PREFIXO_PEDIDOS_CICLO = 'pedidos-ciclo';
 
 /**
  * Chaves sob o prefixo que NÃO dependem de `pedido_compra_sugerido` nem são escritas pela geração do
