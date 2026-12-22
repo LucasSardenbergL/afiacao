@@ -361,6 +361,17 @@ suite() { # <arquivo sql> <rótulo>
   espera_sqlstate "N4a anon não encerra" 42501 "SET LOCAL ROLE anon; PERFORM $(ENC 3)"
   espera_sqlstate "N4b authenticated não encerra" 42501 "SET LOCAL ROLE authenticated; PERFORM $(ENC 3)"
   espera_sqlstate "N4c service_role não encerra (só o dono)" 42501 "SET LOCAL ROLE service_role; PERFORM $(ENC 3)"
+  # N6 (revisão Fable): a edge pré-conserto rebaixava a NF para falha_efetivacao depois da intenção (o Omie
+  # rejeitou o Alterar) — a NF ficava em retomada sem saída. O encerramento tem de aceitá-la; o rebaixamento é
+  # feito como a edge faz (service_role) e desfeito no fim, para o N2 seguir provando o caminho em parcial.
+  eq "N6 NF rebaixada para falha_efetivacao depois da intenção ainda sai pelo encerramento" \
+    "$(Pq -c "BEGIN" -c "SET LOCAL ROLE service_role" -c "UPDATE nfe_recebimentos SET status = 'falha_efetivacao' WHERE id = $A3" -c "RESET ROLE" \
+          -c "SELECT ($(ENC 3))->>'encerrada'" -c "ROLLBACK" 2>&1 | grep -vxE 'BEGIN|ROLLBACK|SET|RESET|UPDATE [0-9]+')" "true"
+  espera_sqlstate "N6b controle: NF em outro status (conferido) continua recusada → RCB09" RCB09 \
+    "UPDATE nfe_recebimentos SET status = 'conferido' WHERE id = $A3; PERFORM $(ENC 3)"
+  eq "N6c sem p_por, o autor é quem executa (session_user) — runbook sem dado pessoal" \
+    "$(Pq -c "BEGIN" -c "SELECT recebimento_encerrar_retomada_nfe($A3, 'Omie sem recebimento depois de 2 dias, conferido')->>'encerrada'" \
+          -c "SELECT detalhe->>'por' FROM nfe_efetivacao_tentativas WHERE nfe_recebimento_id = $A3 AND operacao = 'retomada_encerrada'" -c "ROLLBACK" 2>&1 | grep -vxE 'BEGIN|ROLLBACK' | tr '\n' ',')" "true,postgres,"
   local antes hist total
   antes="$(Pq -c "SELECT status || ':' || alterar_recebimento_ok || alterar_etapa_ok || concluir_recebimento_ok || ':' || efetivacao_tentativas || ':' || efetivacao_epoca FROM nfe_recebimentos WHERE id = $A3")"
   hist="$(Pq -c "SELECT md5(string_agg(id::text || operacao || fase || coalesce(detalhe::text, ''), ',' ORDER BY id)) FROM nfe_efetivacao_tentativas WHERE nfe_recebimento_id = $A3")"
@@ -511,6 +522,7 @@ encerrar_30min:N1b
 encerrar_sucesso:N1e
 encerrar_acl:N4c
 encerrar_fabrica:N2b
+encerrar_falha_presa:N6
 c1_sem_encerrada:C1
 tregua_outra_chamada:T2
 tregua_sem_intervalo:T5
@@ -637,6 +649,7 @@ ancora_de() {
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC'"
       ANC2="    IF has_function_privilege('service_role', to_regprocedure(r.assinatura), 'EXECUTE') IS DISTINCT FROM r.service_role THEN"; SUB2="    IF false THEN"
       ANC3="    IF v_fora IS NOT NULL THEN"; SUB3="    IF false THEN" ;;
+    encerrar_falha_presa) ANC="  IF v_nfe.status IS DISTINCT FROM 'efetivacao_parcial' AND v_nfe.status IS DISTINCT FROM 'falha_efetivacao' THEN"; SUB="  IF v_nfe.status IS DISTINCT FROM 'efetivacao_parcial' THEN" ;;
     encerrar_fabrica) ANC="  UPDATE public.nfe_recebimentos SET efetivacao_erro = c_msg WHERE id = p_nfe_id;"; SUB="  UPDATE public.nfe_recebimentos SET efetivacao_erro = c_msg, alterar_recebimento_ok = true WHERE id = p_nfe_id;" ;;
     c1_sem_encerrada) ANC="                          'retomada_encerrada')"; SUB="                          'reconciliado')" ;;
     tregua_outra_chamada) ANC="      RETURN jsonb_build_object('ok', false,

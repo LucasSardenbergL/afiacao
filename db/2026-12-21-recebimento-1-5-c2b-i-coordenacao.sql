@@ -96,7 +96,7 @@ BEGIN
       ('public.registrar_intencao_escrita_nfe(uuid,timestamptz,bigint,uuid,integer,text,jsonb,uuid,text)', 'b90ff3dcf4923998f94be6f7e51721ec'),
       ('public.autorizar_envio_concluir_nfe(uuid,timestamptz,bigint,uuid,uuid)', 'b3326c16e1ce3a71877d0fc1878911bc'),
       ('public.registrar_concluir_nao_enviado_nfe(uuid,timestamptz,bigint,uuid,integer,uuid,text,uuid,text)', '45815bc8063573271abd6a0329addd96'),
-      ('public.recebimento_encerrar_retomada_nfe(uuid,text,uuid)', 'c9db4d85ad578ae36a693f6c91dc8d9f'),
+      ('public.recebimento_encerrar_retomada_nfe(uuid,text,uuid)', 'b87aa71f7a3c83534dd8db79572b57c9'),
       ('public.omie_tregua_canonizar(text,text,jsonb)', '4bb8a5348344351a9cd3ddaa1b76c65d'),
       ('public.omie_tregua_reservar(text,text,jsonb,uuid,uuid)', '5c88c866ac32ada4ca67f1f6ce3e1da4'),
       ('public.omie_tregua_liberar(text,text,jsonb,uuid,uuid,boolean,boolean)', '3a23ecd051149035a7df2d2d90631833'),
@@ -783,7 +783,7 @@ COMMENT ON FUNCTION public.registrar_concluir_nao_enviado_nfe(uuid, timestamptz,
   'Recebimento 1.5-C2b-i: única prova de não envio do Concluir (decisão nao_enviado + resultado + motivo de retomada + pendência desta execução fechada). RCB20 se já há decisão.';
 
 -- ── 7. Saída manual do E4 (só o dono) ──
-CREATE OR REPLACE FUNCTION public.recebimento_encerrar_retomada_nfe(p_nfe_id uuid, p_justificativa text, p_por uuid)
+CREATE OR REPLACE FUNCTION public.recebimento_encerrar_retomada_nfe(p_nfe_id uuid, p_justificativa text, p_por uuid DEFAULT NULL)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -796,8 +796,9 @@ DECLARE
   v_nfe public.nfe_recebimentos%ROWTYPE;
   v_ultima timestamptz;
 BEGIN
-  IF p_nfe_id IS NULL OR p_por IS NULL OR length(btrim(coalesce(p_justificativa, ''))) < 15 THEN
-    RAISE EXCEPTION 'NF, autor e justificativa (>= 15 caracteres) são obrigatórios' USING ERRCODE = '22023';
+  -- Autor: `p_por` quando dado; senão quem executa (`session_user`) — o runbook roda sem dado pessoal.
+  IF p_nfe_id IS NULL OR length(btrim(coalesce(p_justificativa, ''))) < 15 THEN
+    RAISE EXCEPTION 'NF e justificativa (>= 15 caracteres) são obrigatórias' USING ERRCODE = '22023';
   END IF;
   SELECT * INTO v_nfe FROM public.nfe_recebimentos n WHERE n.id = p_nfe_id FOR UPDATE;
   IF NOT FOUND THEN
@@ -806,8 +807,10 @@ BEGIN
   IF v_nfe.efetivacao_lock_at IS NOT NULL AND v_nfe.efetivacao_lock_at >= clock_timestamp() - interval '10 minutes' THEN
     RAISE EXCEPTION 'efetivação em andamento (lock vivo): espere ou tente depois' USING ERRCODE = 'RCB09';
   END IF;
-  IF v_nfe.status IS DISTINCT FROM 'efetivacao_parcial' THEN
-    RAISE EXCEPTION 'só NF em efetivacao_parcial (está em "%")', coalesce(v_nfe.status, '<null>') USING ERRCODE = 'RCB09';
+  -- `falha_efetivacao` COM intenção (exigida abaixo) também sai: uma edge que rebaixe a NF depois da intenção
+  -- não pode deixá-la em retomada sem saída (revisão Fable C2b-i; condição "nenhuma NF presa sem saída").
+  IF v_nfe.status IS DISTINCT FROM 'efetivacao_parcial' AND v_nfe.status IS DISTINCT FROM 'falha_efetivacao' THEN
+    RAISE EXCEPTION 'só NF em efetivacao_parcial ou falha_efetivacao com intenção (está em "%")', coalesce(v_nfe.status, '<null>') USING ERRCODE = 'RCB09';
   END IF;
   IF EXISTS (SELECT 1 FROM public.nfe_efetivacao_tentativas t
               WHERE t.nfe_recebimento_id = p_nfe_id AND t.operacao = 'retomada_encerrada') THEN
@@ -835,7 +838,7 @@ BEGIN
   END IF;
   INSERT INTO public.nfe_efetivacao_tentativas (nfe_recebimento_id, tentativa, operacao, sucesso, fase, detalhe)
   VALUES (p_nfe_id, greatest(v_nfe.efetivacao_tentativas, 1), 'retomada_encerrada', true, 'resultado',
-          jsonb_build_object('justificativa', btrim(p_justificativa), 'por', p_por::text));
+          jsonb_build_object('justificativa', btrim(p_justificativa), 'por', coalesce(p_por::text, session_user::text)));
   UPDATE public.nfe_recebimentos SET efetivacao_erro = c_msg WHERE id = p_nfe_id;
   RETURN jsonb_build_object('encerrada', true, 'efetivacao_erro', c_msg);
 END;
@@ -1402,7 +1405,7 @@ BEGIN
       ('public.registrar_intencao_escrita_nfe(uuid,timestamptz,bigint,uuid,integer,text,jsonb,uuid,text)', 'b90ff3dcf4923998f94be6f7e51721ec'),
       ('public.autorizar_envio_concluir_nfe(uuid,timestamptz,bigint,uuid,uuid)', 'b3326c16e1ce3a71877d0fc1878911bc'),
       ('public.registrar_concluir_nao_enviado_nfe(uuid,timestamptz,bigint,uuid,integer,uuid,text,uuid,text)', '45815bc8063573271abd6a0329addd96'),
-      ('public.recebimento_encerrar_retomada_nfe(uuid,text,uuid)', 'c9db4d85ad578ae36a693f6c91dc8d9f'),
+      ('public.recebimento_encerrar_retomada_nfe(uuid,text,uuid)', 'b87aa71f7a3c83534dd8db79572b57c9'),
       ('public.omie_tregua_canonizar(text,text,jsonb)', '4bb8a5348344351a9cd3ddaa1b76c65d'),
       ('public.omie_tregua_reservar(text,text,jsonb,uuid,uuid)', '5c88c866ac32ada4ca67f1f6ce3e1da4'),
       ('public.omie_tregua_liberar(text,text,jsonb,uuid,uuid,boolean,boolean)', '3a23ecd051149035a7df2d2d90631833'),

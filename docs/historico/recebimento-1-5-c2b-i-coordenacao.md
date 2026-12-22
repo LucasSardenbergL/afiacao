@@ -39,30 +39,29 @@ O Codex ficou sem cota até **26/12 18:50** (exit 75, plano `prolite`). A sessã
 
 ## Provas
 
-- **PG17** `db/test-recebimento-1-5-c2b-i-coordenacao.sh`: 109/109 em `LC_ALL=C` e `pt_BR.UTF-8`; `--falsificar` 57/57 vermelhas nos dois, controle verde na mesma invocação.
+- **PG17** `db/test-recebimento-1-5-c2b-i-coordenacao.sh`: 112/112 em `LC_ALL=C` e `pt_BR.UTF-8`; `--falsificar` 58/58 vermelhas nos dois, controle verde na mesma invocação.
 - **Deno** `fluxo_test.ts` + `historico_test.ts`: 224 testes. Provas da régua: D-AUT4 (F-P01), D-AUT-PERDIDA, D-AUT-FALSE, D-TRG1, D-TRG-ESPERA, D-TRG-ERRO, D-TRG-LIBERAR (P0.1), D-RET3, matriz I(A)N(A) × {aberta 40, etapa 80, lote, escrita desligada}, D-QUEDA + D-QUEDA-2 (R1), retomada do Concluir sem SET tentado, D-CAS (R2), D-PAYLOAD (R3), época em todo UPDATE/liberar/RPC, época velha, D-REC7, retomada encerrada, D-TRG-40 (R5).
-- **Falsificação Deno** `scripts/falsificar-recebimento-c2b-i-edge.sh`: 14 sabotagens, uma camada por vez, controle verde na mesma invocação, **14/14 vermelhas no teste certo** em `LC_ALL=C` e em `pt_BR.UTF-8`. Lição: a guarda `retomadaConcluir` ficava mascarada pelas flags dos SETs — o teste passou a desligar as flags para que a guarda seja a camada que segura; e um `&& false` dentro do `if` do último portão estreitava o tipo (a suíte nem rodava), daí a sabotagem por `ultimoPortao.length < 0`.
+- **Falsificação Deno** `scripts/falsificar-recebimento-c2b-i-edge.sh`: 16 sabotagens, uma camada por vez, controle verde na mesma invocação, **16/16 vermelhas no teste certo** em `LC_ALL=C` e em `pt_BR.UTF-8`. Lição: a guarda `retomadaConcluir` ficava mascarada pelas flags dos SETs — o teste passou a desligar as flags para que a guarda seja a camada que segura; e um `&& false` dentro do `if` do último portão estreitava o tipo (a suíte nem rodava), daí a sabotagem por `ultimoPortao.length < 0`.
 - **Tela:** teste de render (aviso sem `line-clamp`, motivo comum cortado); a sabotagem "corte incondicional" deixa o teste vermelho.
 
 ## Runbook — `recebimento_encerrar_retomada_nfe` (saída manual do E4)
 
 **Quem executa:** o **founder**, no SQL Editor do Supabase (papel dono). Nenhum papel do app executa: a prova PG17 N4a/N4b/N4c mostra **anon, authenticated e service_role recusados com 42501**; só o dono encerra (N2).
 
-**Quando usar:** a NF está em `efetivacao_parcial` com o Concluir **pedido** (intenção sem prova de não envio: autorizado e segurado pelo último portão, resposta da autorização perdida, resposta do Omie perdida/indeterminada, ou rejeitado) e o Omie **nunca** passa a mostrar a NF recebida. Antes de encerrar, confira no Omie (Recebimento de NF-e → a NF pela chave): ela **não** está recebida, e a etapa e as quantidades são as que o app pediu. Se estiver recebida, **não encerre**: use "Já recebida no Omie?".
+**Quando usar:** a NF está em `efetivacao_parcial` (ou em `falha_efetivacao` depois de uma intenção) com o Concluir **pedido** (intenção sem prova de não envio: autorizado e segurado pelo último portão, resposta da autorização perdida, resposta do Omie perdida/indeterminada, ou rejeitado) e o Omie **nunca** passa a mostrar a NF recebida. Antes de encerrar, confira no Omie (Recebimento de NF-e → a NF pela chave): ela **não** está recebida, e a etapa e as quantidades são as que o app pediu. Se estiver recebida, **não encerre**: use "Já recebida no Omie?".
 
-**Pré-condições que a RPC exige (cada uma recusa com SQLSTATE própria — N1a–N1f, N3):** lock livre ou vencido (10 min); status `efetivacao_parcial`; há intenção de escrita; a última intenção tem ≥ 30 min; nenhuma evidência de recebida (`omie_recebida_vista`, `reconciliado` ou a marca no motivo); nenhum resultado de Concluir com sucesso ou "já concluído"; ainda não encerrada; justificativa com ≥ 15 caracteres.
+**Pré-condições que a RPC exige (cada uma recusa com SQLSTATE própria — N1a–N1f, N3):** lock livre ou vencido (10 min); status `efetivacao_parcial` ou `falha_efetivacao` (N6); há intenção de escrita; a última intenção tem ≥ 30 min; nenhuma evidência de recebida (`omie_recebida_vista`, `reconciliado` ou a marca no motivo); nenhum resultado de Concluir com sucesso ou "já concluído"; ainda não encerrada; justificativa com ≥ 15 caracteres.
 
-**SQL exato** (troque só a chave de acesso de 44 dígitos e a justificativa; o autor é o seu usuário no `auth.users`):
+**SQL exato** (os dois valores são da NF e do caso: a chave de acesso de 44 dígitos e a justificativa de ≥ 15 caracteres; o autor a função resolve sozinha — `session_user`, quem executa —, então o runbook não carrega dado pessoal):
 
 ```sql
 SELECT public.recebimento_encerrar_retomada_nfe(
   (SELECT id FROM public.nfe_recebimentos WHERE chave_acesso = '42261212345678000190550010000955811000955811'),
-  'Conferido no Omie em 2026-12-27: NF não recebida, etapa 40, quantidades iguais às pedidas pelo app',
-  (SELECT id FROM auth.users WHERE email = '<e-mail do founder>')
+  'Conferido no Omie em 2026-12-27: NF não recebida, etapa 40, quantidades iguais às pedidas pelo app'
 );
 ```
 
-**Efeito (N2b–N2d, N5, C1):** acrescenta a linha `retomada_encerrada` no ledger (`detalhe {justificativa, por}`) e troca o motivo para `retomada_encerrada: o app NÃO escreve mais nesta NF — confira no Omie: se não estiver recebida lá, receba no Omie e use "Já recebida no Omie?"`. **Não** muda status, flags, tentativas nem época, e não apaga evidência (o ledger anterior fica intacto). Depois: a RPC de intenção recusa (RCB21); a edge recusa `efetivar` antes de ler itens e responde `aberta_no_omie` no reconciliar; receber no Omie passa a ser a saída, e o "Já recebida no Omie?" confronta com a intenção.
+**Efeito (N2b–N2d, N5, C1):** acrescenta a linha `retomada_encerrada` no ledger (`detalhe {justificativa, por}`, `por` = `session_user` quando `p_por` não é dado — registra o **papel** que executou, `postgres` no SQL Editor, não a pessoa; o dono é único) e troca o motivo para `retomada_encerrada: o app NÃO escreve mais nesta NF — confira no Omie: se não estiver recebida lá, receba no Omie e use "Já recebida no Omie?"`. **Não** muda status, flags, tentativas nem época, e não apaga evidência (o ledger anterior fica intacto). Depois: a RPC de intenção recusa (RCB21); a edge recusa `efetivar` antes de ler itens e responde `aberta_no_omie` no reconciliar; receber no Omie passa a ser a saída, e o "Já recebida no Omie?" confronta com a intenção.
 
 **Conferir depois:** `SELECT status, efetivacao_erro FROM public.nfe_recebimentos WHERE chave_acesso = '…';` mostra o motivo acima e o status inalterado.
 
@@ -85,6 +84,7 @@ Ressalvas abertas (follow-ups, nenhuma move dinheiro):
 - A tela não mostra `causa`; NF presa em retomada por causa permanente só mostra "use Reprocessar". Escalar a orientação para "acione o responsável" depois de N tentativas iguais.
 - A trégua chaveia `ConsultarRecebimento` pelo parâmetro (3 formatos para a mesma NF) e não cobre o diagnóstico nem o cron `omie-nfe-reconcile`; o comentário do fluxo diz que a trava do Omie é por método e conta. Degrada para throttle.
 - `omie_tregua_canonizar` exige conta `^[A-Z]{2,10}$` sem `trim` na edge (código fora do padrão vira 429 eterno em vez de erro de configuração); `liberarTregua` manda `chamou=true` mesmo sem chamada (61 s de trégua à toa); falha ao liberar custa até ~241 s.
+- ~~NF rebaixada para `falha_efetivacao` sem saída~~ — **consertado também no banco** (pedido da sessão-mãe): `recebimento_encerrar_retomada_nfe` aceita `falha_efetivacao` com intenção; PG17 N6 reproduz a sequência (intenção → rebaixamento como a edge fazia, via `service_role` → encerramento) e a sabotagem `encerrar_falha_presa` reabre o bug e exige vermelho. O runbook deixou de ter placeholder (`p_por` opcional, autor = `session_user`).
 - O encerramento confia só no runbook humano para o Concluir indeterminado (endurecer: exigir consulta posterior à última intenção mostrando a NF aberta).
 
 ## Follow-ups delimitados
