@@ -59,7 +59,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authentic
 -- Default ACL de TABELA da prod (pg_default_acl 2026-12-22): sandbox_exec* = ar, claude_ro = r.
 -- Sem isto o PG17 ficou verde e o ensaio em prod barrou na postcondição de tabela privada.
 DO $$ BEGIN CREATE ROLE sandbox_exec; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-DO $$ BEGIN CREATE ROLE claude_ro; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE ROLE claude_ro BYPASSRLS; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT ON TABLES TO sandbox_exec, sandbox_exec_fzvklzpomgnyikkfkzai;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO claude_ro;
 ALTER ROLE service_role BYPASSRLS;
@@ -378,6 +378,10 @@ suite() { # <arquivo sql> <rótulo>
   eq "N6c sem p_por, o autor é quem executa (session_user) — runbook sem dado pessoal" \
     "$(Pq -c "BEGIN" -c "SELECT recebimento_encerrar_retomada_nfe($A3, 'Omie sem recebimento depois de 2 dias, conferido')->>'encerrada'" \
           -c "SELECT detalhe->>'por' FROM nfe_efetivacao_tentativas WHERE nfe_recebimento_id = $A3 AND operacao = 'retomada_encerrada'" -c "ROLLBACK" 2>&1 | grep -vxE 'BEGIN|ROLLBACK' | tr '\n' ',')" "true,postgres,"
+  local cnt_ro
+  cnt_ro="SELECT (SELECT count(*) FROM nfe_concluir_decisao) || '/' || (SELECT count(*) FROM omie_tregua_parametro)"
+  eq "N7 claude_ro (psql-ro do diagnóstico) LÊ decisão e trégua, as mesmas linhas do dono" \
+    "$(Pq -c "BEGIN" -c "SET LOCAL ROLE claude_ro" -c "$cnt_ro" -c "ROLLBACK" 2>&1 | grep -vxE 'BEGIN|ROLLBACK|SET')" "$(Pq -c "$cnt_ro")"
   local antes hist total
   antes="$(Pq -c "SELECT status || ':' || alterar_recebimento_ok || alterar_etapa_ok || concluir_recebimento_ok || ':' || efetivacao_tentativas || ':' || efetivacao_epoca FROM nfe_recebimentos WHERE id = $A3")"
   hist="$(Pq -c "SELECT md5(string_agg(id::text || operacao || fase || coalesce(detalhe::text, ''), ',' ORDER BY id)) FROM nfe_efetivacao_tentativas WHERE nfe_recebimento_id = $A3")"
@@ -546,12 +550,15 @@ pre_intencao:P2
 md5_pos_pega:A00
 allowlist_pos_pega:A00
 privada_papeis_extras:A00
+claude_ro_sem_select:A00
+claude_ro_escreve:A00
 "
 msg_a00() {
   case "$1" in
     md5_pos_pega) echo "POS FALHOU: public.registrar_intencao_escrita_nfe" ;;
     allowlist_pos_pega) echo "POS FALHOU: EXECUTE de" ;;
     privada_papeis_extras) echo "tem privilégio em tabela privada nova" ;;
+    claude_ro_sem_select|claude_ro_escreve) echo "claude_ro deveria só LER" ;;
     *) echo "" ;;
   esac
 }
@@ -560,6 +567,8 @@ MD5_POS="    IF v_md5 IS DISTINCT FROM r.md5 THEN"
 ancora_de() {
   ANC2=""; SUB2=""; ANC3=""; SUB3=""; ANC4="$MD5_POS"; SUB4="    IF false THEN"
   case "$1" in
+    claude_ro_sem_select) ANC="        GRANT SELECT ON public.nfe_concluir_decisao, public.omie_tregua_parametro TO claude_ro;"; SUB="        NULL;" ;;
+    claude_ro_escreve) ANC="        GRANT SELECT ON public.nfe_concluir_decisao, public.omie_tregua_parametro TO claude_ro;"; SUB="        GRANT SELECT, INSERT ON public.nfe_concluir_decisao, public.omie_tregua_parametro TO claude_ro;" ;;
     privada_papeis_extras) ANC="    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_papel) THEN"; SUB="    IF false THEN" ;;
     reservar_sem_epoca) ANC="     SET efetivacao_lock_at = p_lock_ts,
          efetivacao_epoca   = n.efetivacao_epoca + 1

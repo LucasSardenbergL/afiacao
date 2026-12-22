@@ -957,12 +957,18 @@ REVOKE ALL ON public.omie_tregua_parametro FROM PUBLIC, anon, authenticated, ser
 -- sandbox_exec, sandbox_exec_<ref> e claude_ro (pg_default_acl, psql-ro 2026-12-22; o ensaio
 -- do db:aplicar barrou na postcondição). Tabela privada = nenhum papel além do dono: revoga
 -- nomeando cada papel, só onde ele existe (o PG17 local e outro ambiente podem não tê-lo).
+-- O claude_ro (read-only do diagnóstico, BYPASSRLS) volta a LER: sem SELECT, o psql-ro não vê
+-- uma decisão do Concluir nem uma trégua presa. Nenhuma das duas guarda dado sensível
+-- (ids/decisão/época; parâmetro do método Omie — a credencial vai fora dele).
 DO $revoga_extras$
 DECLARE v_papel text;
 BEGIN
   FOREACH v_papel IN ARRAY ARRAY['sandbox_exec', 'sandbox_exec_fzvklzpomgnyikkfkzai', 'claude_ro'] LOOP
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_papel) THEN
       EXECUTE format('REVOKE ALL ON public.nfe_concluir_decisao, public.omie_tregua_parametro FROM %I', v_papel);
+      IF v_papel = 'claude_ro' THEN
+        GRANT SELECT ON public.nfe_concluir_decisao, public.omie_tregua_parametro TO claude_ro;
+      END IF;
     END IF;
   END LOOP;
 END
@@ -1491,13 +1497,20 @@ BEGIN
     RAISE EXCEPTION 'POS FALHOU: tabela nova sem RLS';
   END IF;
   FOR v_papel IN SELECT rolname FROM pg_catalog.pg_roles
-                  WHERE rolname IN ('anon', 'authenticated', 'service_role', 'sandbox_exec', 'sandbox_exec_fzvklzpomgnyikkfkzai', 'claude_ro')
+                  WHERE rolname IN ('anon', 'authenticated', 'service_role', 'sandbox_exec', 'sandbox_exec_fzvklzpomgnyikkfkzai')
   LOOP
     IF has_table_privilege(v_papel, 'public.nfe_concluir_decisao', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
        OR has_table_privilege(v_papel, 'public.omie_tregua_parametro', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE') THEN
       RAISE EXCEPTION 'POS FALHOU: % tem privilégio em tabela privada nova', v_papel;
     END IF;
   END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'claude_ro')
+     AND (NOT has_table_privilege('claude_ro', 'public.nfe_concluir_decisao', 'SELECT')
+          OR NOT has_table_privilege('claude_ro', 'public.omie_tregua_parametro', 'SELECT')
+          OR has_table_privilege('claude_ro', 'public.nfe_concluir_decisao', 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+          OR has_table_privilege('claude_ro', 'public.omie_tregua_parametro', 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')) THEN
+    RAISE EXCEPTION 'POS FALHOU: claude_ro deveria só LER (SELECT) as tabelas privadas novas';
+  END IF;
   -- ACL das funções novas: allowlist provada pela ACL viva e pelo privilégio efetivo.
   FOR r IN
     SELECT * FROM (VALUES
