@@ -47,9 +47,7 @@ vermelha, o que confirma o comportamento.
 
 **Decisões conscientes (precisão > recall):**
 
-- Uma linha velha com estoque ALTO não dispara o gatilho `estoque <= PP`, então não chega ao gate nem ao log: o motor
-  não compra (lado seguro), mas a falta de compra não aparece em lugar nenhum. Na re-habilitação isso dura até o
-  próximo sync (≤ ~14 h).
+- ~~Uma linha velha com estoque ALTO não chega ao log~~: corrigido em 22/12, ver "Os 2 P2 da revisão" no fim.
 - Um grupo cujo membro fica para sempre fora da listagem fica suprimido para sempre, mas **visível** (motivo próprio),
   em vez de inflar o estoque do grupo em silêncio como antes.
 
@@ -122,3 +120,32 @@ corpo `59c4740f…` sem erro (`cron.job_run_details` = succeeded). Resultado: 5 
 capados, idêntico ao run das 07:15 com o corpo antigo. Era o esperado com 0 habilitados atrás da ref. Issue #4701
 fechada com essa evidência, sem escrita em 4872/5076. Edge: nenhuma alterada (nada a atestar em `pendencias:deploy`).
 Tela: o texto novo do alerta depende de Publish no Lovable.
+
+## Os 2 P2 da revisão (2026-12-22, `20261222120000`)
+
+A revisão independente do #4734 achou duas subcompras silenciosas que sobraram, reproduzidas em PG17. Em prod nenhuma
+acontecia (0 habilitado e 0 membro com retrato velho), então o conserto é preventivo.
+
+**P2-1, retrato velho ALTO.** O gatilho `estoque <= ponto` rodava com o número velho: um SKU re-habilitado com 90 un de
+30 dias atrás não disparava e não ia ao log. Decisão: "acima do ponto" com número de outra época não prova nada. Toda
+linha cuja decisão se apoia em retrato fora do sync entra na base, é suprimida e **vai ao log**, acima ou abaixo do
+ponto. Ela nunca vira pedido e nunca vira estoque 0. Vale também para o grupo com membro ativo velho, mesmo quando os
+outros membros já bastam: o aviso sobra, mas não some.
+
+**P2-2, membro INATIVO velho.** Ele não vota no gate (votar travaria o grupo para sempre), mas somava o físico e o
+pendente congelados. Decisão: quem não vota também não soma leitura velha. Dele só entra o que tem leitura atual:
+
+- a `inventory_position` lida em até 24 h do último sync (em prod há posição de membro inativo parada em 06/10);
+- o pedido do app dentro do corte do último sync, ou no portal ainda sem nº Omie. O corte pelo retrato congelado
+  recuaria meses e somaria pedido já recebido; zerar tudo compraria em dobro o que está a caminho.
+
+Inativo com retrato **fresco** segue somando, porque o saldo existe.
+
+**Limite aceito:** o pendente do Omie de um membro inativo e velho deixa de contar. Um PO antigo dele ainda por chegar
+pode gerar nova sugestão, que passa pela aprovação humana (`reposicao_auto_aprovacao_ativa` = false em prod).
+
+**Tela:** o alerta diz que o número antigo acima do ponto também não vale, dá os dois motivos de grupo travado (membro
+saiu do Omie, ou quantidade que o sync não lê), e "com retrato antigo" virou parte do total, não uma terceira fatia.
+
+**Prova:** `db/test-gate-estoque-nao-confirmado.sh`, blocos `V*` e `I*`, com 12 sabotagens novas, cada uma com controle
+verde e troca exata. Passou em `C` e em `pt_BR.UTF-8` (`LOCALE_TEST=`).

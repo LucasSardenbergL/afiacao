@@ -412,7 +412,9 @@ falsify_sem_pos() { # $1 desc | $2 programa perl (1 troca exata) | $3 valor | $4
 falsify_sem_pos "gatilho-cego-ao-velho" 's/OR COALESCE\(CASE WHEN dw\.estoque_fonte/OR false AND COALESCE(CASE WHEN dw.estoque_fonte/' 'log_conta 710001' "1"
 falsify_sem_pos "log-so-qtde-positiva"  's/\(sn\.qtde_sugerida > 0 OR sn\.retrato_fora_do_sync\)/(sn.qtde_sugerida > 0)/' 'log_conta 710001' "1"
 falsify_sem_pos "gatilho-cego-ao-grupo" 's/ELSE ge\.grupo_retrato_fora_do_sync END,\n/ELSE false END,\n/' 'log_conta 710003' "1"
+# shellcheck disable=SC2016  # $1 é o grupo capturado do perl, não variável do shell
 falsify_sem_pos "loga-todo-mundo"       's/(OR COALESCE\(CASE WHEN dw\.estoque_fonte)/OR true $1/ && s/COALESCE\(b\.grupo_retrato_fora_do_sync, b\.linha_retrato_fora_do_sync\) AS/true AS/ && s/b\.linha_nao_confirmada OR b\.linha_retrato_fora_do_sync\) AS suprimido/true) AS suprimido/' 'log_conta 710002' "0"
+# shellcheck disable=SC2016  # $1 é o grupo capturado do perl, não variável do shell
 falsify_sem_pos "inativo-velho-soma"    's/(COALESCE\(ssg\.ativo_no_omie, true\) = false)/$1 AND false/' 'qtd 720001' "10"
 falsify_sem_pos "pendente-velho-soma"   's/CASE WHEN mi\.inativo_velho THEN 0 ELSE COALESCE\(sea\.estoque_pendente_entrada, 0\) END/COALESCE(sea.estoque_pendente_entrada, 0)/' 'qtd 720002' "10"
 falsify_sem_pos "inativo-fresco-some"   's/= false\n\s+AND COALESCE\(sea\.ultima_sincronizacao < v_retrato_ref - INTERVAL .24 hours., false\) AS inativo_velho/= false AS inativo_velho/' 'qtd 720003' "0"
