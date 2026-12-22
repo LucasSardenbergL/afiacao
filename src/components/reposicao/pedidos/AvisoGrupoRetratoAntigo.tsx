@@ -4,9 +4,10 @@ import { useMembrosRetrato } from '../embalagem/useMembrosRetrato';
 
 /** Grupo fora da compra por número velho de um equivalente: aponta QUAL embalagem e leva à tela que resolve. */
 export function AvisoGrupoRetratoAntigo({ empresa, ancoras }: { empresa: string; ancoras: string[] }) {
-  const { data: membros, isError } = useMembrosRetrato(empresa, ancoras.length > 0);
+  const { data, isError } = useMembrosRetrato(empresa, ancoras.length > 0);
   if (ancoras.length === 0) return null;
 
+  const membros = data?.ativos;
   const grupos = new Set((membros ?? []).filter((m) => ancoras.includes(m.sku_codigo_omie)).map((m) => m.grupo_id));
   const culpados = (membros ?? []).filter((m) => grupos.has(m.grupo_id) && m.diagnostico.motivo != null);
 
@@ -14,9 +15,7 @@ export function AvisoGrupoRetratoAntigo({ empresa, ancoras }: { empresa: string;
     <div className="mb-2 text-sm space-y-1">
       <p>
         <strong>Grupo com retrato antigo:</strong> uma embalagem equivalente tem um número de estoque que o sync parou
-        de renovar. O grupo fica fora da compra até isso ser resolvido. Se ela saiu do Omie, desative-a em{' '}
-        <Link className="underline" to="/admin/reposicao/embalagem">Embalagem econômica</Link>. Se ainda é usada, corrija
-        no Omie o cadastro ou a quantidade do saldo ou do pedido de compra aberto.
+        de renovar. O grupo fica fora da compra até isso ser resolvido.
       </p>
       {isError ? (
         <p className="text-status-warning text-xs">Não foi possível ler qual embalagem travou o grupo. Recarregue a página.</p>
@@ -25,7 +24,10 @@ export function AvisoGrupoRetratoAntigo({ empresa, ancoras }: { empresa: string;
           {culpados.map((m) => (
             <li key={m.sku_codigo_omie}>
               {m.descricao} <span className="text-muted-foreground font-mono text-xs">· {m.sku_codigo_omie}</span>:{' '}
-              {descreverMotivo(m.diagnostico)}
+              {descreverMotivo(m.diagnostico)}.{' '}
+              {m.impedimento ?? (
+                <>Saiu do Omie: <Link className="underline" to="/admin/reposicao/embalagem">desative em Embalagem econômica</Link>.</>
+              )}
             </li>
           ))}
         </ul>

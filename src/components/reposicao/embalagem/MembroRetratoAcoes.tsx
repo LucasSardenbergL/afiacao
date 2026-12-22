@@ -24,8 +24,8 @@ export function MembroRetratoAcoes({ empresa, membro, podeAgir }: { empresa: str
         {membro.inativoNoOmie && <Badge variant="outline">inativo no Omie</Badge>}
         {motivo && <span className="text-status-warning text-xs">{motivo}</span>}
       </div>
-      {membro.ehBase ? (
-        <p className="text-muted-foreground text-xs">Embalagem base do grupo: corrija o cadastro no Omie.</p>
+      {membro.impedimento ? (
+        <p className="text-muted-foreground text-xs">{membro.impedimento}</p>
       ) : podeAgir && (
         <Button variant="outline" size="sm" onClick={() => setAberto(true)} disabled={desativar.isPending}>
           {desativar.isPending ? 'Desativando…' : 'Desativar no grupo'}
@@ -41,15 +41,20 @@ export function MembroRetratoAcoes({ empresa, membro, podeAgir }: { empresa: str
                   O motor de compra deixa de contar o estoque desta embalagem no grupo.{' '}
                   {soma == null
                     ? 'Não há estoque lido para ela.'
-                    : soma === 0
-                      ? 'O último número lido é zero.'
-                      : `O último número lido é ${numero(soma)}.`}{' '}
+                    : `O último número lido é ${soma === 0 ? 'zero' : numero(soma)}${membro.posicaoLida ? '' : ', sem contar a posição de estoque'}.`}{' '}
                   Se ainda houver unidades na prateleira ou a caminho, a próxima compra pode sair maior do que o necessário.
                 </p>
-                {membro.catalogoAtivo && (
+                {!membro.posicaoLida && (
                   <p className="text-status-warning">
-                    Ela ainda está ativa no catálogo: o cadastro automático diário pode colocá-la de volta. Para valer de
-                    vez, inative o produto no Omie.
+                    A posição de estoque não foi lida: seu acesso pode não incluí-la, e pode haver saldo ali. Peça a um
+                    gestor para conferir antes de desativar.
+                  </p>
+                )}
+                {membro.pedidosRecentes && (
+                  <p className="text-status-warning">
+                    Há {numero(membro.pedidosRecentes.quantidade)} embalagem(ns) em pedidos de compra dos últimos 90 dias, o
+                    último de {membro.pedidosRecentes.ultimoEm.split('-').reverse().join('/')}. Confira se já chegaram: o
+                    motor deixa de contar o que estiver a caminho.
                   </p>
                 )}
                 <p>Isto não altera o produto no Omie.</p>

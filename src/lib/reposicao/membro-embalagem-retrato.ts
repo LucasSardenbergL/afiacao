@@ -49,6 +49,29 @@ export function diagnosticarMembro(m: LeituraMembro, refSync: string | null): Di
   return { motivo: null, desde: null, somaNoGrupo };
 }
 
+/** O que decide se tirar o membro do grupo é seguro. null = não lido, e não lido não libera. */
+export interface SituacaoCadastro {
+  ehBase: boolean;
+  ativoNoOmie: boolean | null;
+  catalogoAtivo: boolean | null;
+  habilitadoReposicao: boolean;
+}
+
+/**
+ * Por que este membro NÃO pode sair do grupo; null = pode.
+ * O motor só impede o galão de comprar por conta própria enquanto ele é membro ATIVO do grupo ([P1-c]): fora dele,
+ * um galão vivo e habilitado vira âncora e compra ALÉM do quartinho, sem a conversão. Por isso só sai quem está
+ * inativo nas duas fontes e fora da reposição automática.
+ */
+export function impedimentoDesativar(c: SituacaoCadastro): string | null {
+  if (c.ehBase) return 'Embalagem base do grupo: corrija o cadastro ou a quantidade no Omie.';
+  if (c.ativoNoOmie !== false || c.catalogoAtivo !== false) {
+    return 'Ainda ativa no Omie: corrija lá a quantidade ou, se ela não é mais usada, inative o produto. Depois sincronize.';
+  }
+  if (c.habilitadoReposicao) return 'Ainda habilitada na reposição automática: desabilite-a nos parâmetros antes de tirar do grupo.';
+  return null;
+}
+
 function dia(iso: string | null): string {
   if (iso == null) return 'sem data';
   return `desde ${new Date(iso).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })}`;
