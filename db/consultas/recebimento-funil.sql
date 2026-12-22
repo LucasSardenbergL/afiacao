@@ -41,6 +41,10 @@ WITH nfe AS (
     r.status,
     r.conferido_at IS NOT NULL AS conferida_no_app,
     EXISTS (
+      SELECT 1 FROM public.nfe_efetivacao_tentativas a
+      WHERE a.nfe_recebimento_id = r.id AND a.operacao = 'divergencia_aceita'
+    ) AS aceita_com_divergencia,
+    EXISTS (
       SELECT 1 FROM public.nfe_efetivacao_tentativas t
       WHERE t.nfe_recebimento_id = r.id
         AND t.sucesso IS TRUE   -- a linha de INTENÇÃO (PR 1.4) tem sucesso NULL: não conta como escrita
@@ -57,8 +61,10 @@ SELECT
   count(*) FILTER (WHERE status <> 'descartado')                              AS importadas,
   count(*) FILTER (WHERE status = 'descartado')                               AS descartadas,
   count(*) FILTER (WHERE conferida_no_app)                                    AS conferidas_no_app,
-  count(*) FILTER (WHERE status = 'efetivado' AND escrita_pelo_app)           AS efetivadas_pelo_app,
-  count(*) FILTER (WHERE status = 'efetivado' AND NOT escrita_pelo_app)       AS efetivadas_fora_do_app,
+  count(*) FILTER (WHERE status = 'efetivado' AND escrita_pelo_app AND NOT aceita_com_divergencia)           AS efetivadas_pelo_app,
+  count(*) FILTER (WHERE status = 'efetivado' AND NOT escrita_pelo_app AND NOT aceita_com_divergencia)       AS efetivadas_fora_do_app,
+  -- Fora das duas colunas acima: master aceitou o Omie diferente do pedido (não é confirmação que bateu).
+  count(*) FILTER (WHERE aceita_com_divergencia)                              AS aceitas_com_divergencia,
   count(*) FILTER (WHERE status IN ('pendente', 'em_conferencia', 'conferido', 'divergencia', 'falha_efetivacao', 'efetivacao_parcial'))
                                                                               AS abertas
 FROM nfe
