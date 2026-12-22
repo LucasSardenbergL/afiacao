@@ -11,7 +11,9 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 
 import { Cenario, Oportunidade, OportunidadeComDecisao, comoOportunidade } from "@/components/reposicao/oportunidades/types";
-import { EMPRESA, ALL, CENARIOS, formatBRL, diasEntre, somarEconomiaConhecida, somarGanhoLiquido } from "@/components/reposicao/oportunidades/shared";
+import {
+  numeroInvalido,
+  numeroParaOrdenar, EMPRESA, ALL, CENARIOS, formatBRL, diasEntre, somarEconomiaConhecida, somarGanhoLiquido } from "@/components/reposicao/oportunidades/shared";
 import { avaliarComprarMais, type InsumoSku } from "@/lib/reposicao/compras-otimizador-helpers";
 import { DrawerConteudo } from "@/components/reposicao/oportunidades/components";
 import { KpiCards } from "@/components/reposicao/oportunidades/KpiCards";
@@ -43,8 +45,10 @@ function montarInsumo(o: Oportunidade): InsumoSku {
   const descPromo = Number(o.desconto_promo_perc ?? 0);
   // curva fase 1: 1 faixa — o desconto promocional vale a partir de qtde_oportunidade (qtd que o
   // sistema já sugere pra capturar a oportunidade). Sem desconto/qtd → curva vazia.
+  // Desconto inválido NÃO é "sem desconto": segue na curva e o helper devolve falta_dado. (Quantidade
+  // inválida o helper já pega em `qtd_oportunidade`.)
   const curva =
-    descPromo > 0 && qtdeOportunidade > 0
+    !Number.isFinite(descPromo) || (descPromo > 0 && qtdeOportunidade > 0)
       ? [{ volume_minimo: qtdeOportunidade, desconto_promo_perc: descPromo }]
       : [];
   return {
@@ -222,18 +226,19 @@ export default function AdminReposicaoOportunidades() {
       arr = arr.filter((o) => o.fornecedor_nome === filtroFornecedor);
     }
     if (apenasComEconomia) {
-      arr = arr.filter((o) => Number(o.economia_bruta_estimada ?? 0) > 0);
+      // Economia INVÁLIDA não é economia zero: a linha fica, com "Falta dado", senão o aviso some no filtro padrão.
+      arr = arr.filter((o) => numeroInvalido(o.economia_bruta_estimada) || Number(o.economia_bruta_estimada ?? 0) > 0);
     }
     arr.sort((a, b) => {
       switch (ordenacao) {
         case "net":
           return b.decisao.beneficio_liquido_rs - a.decisao.beneficio_liquido_rs;
         case "economia":
-          return Number(b.economia_bruta_estimada ?? 0) - Number(a.economia_bruta_estimada ?? 0);
+          return numeroParaOrdenar(b.economia_bruta_estimada) - numeroParaOrdenar(a.economia_bruta_estimada);
         case "data_limite":
           return (a.dias_ate_limite ?? 9999) - (b.dias_ate_limite ?? 9999);
         case "desconto":
-          return Number(b.desconto_total_perc ?? 0) - Number(a.desconto_total_perc ?? 0);
+          return numeroParaOrdenar(b.desconto_total_perc) - numeroParaOrdenar(a.desconto_total_perc);
         case "sku":
           return (a.sku_descricao ?? "").localeCompare(b.sku_descricao ?? "");
       }

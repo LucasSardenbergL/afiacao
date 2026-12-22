@@ -137,8 +137,9 @@ export function OportunidadesTable({
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <span className="font-medium">
-                      {formatNumber(o.decisao.q_base, 0)} →{" "}
-                      {formatNumber(o.decisao.q_candidata, 0)}
+                      {o.decisao.recomendacao === "falta_dado"
+                        ? "—"
+                        : `${formatNumber(o.decisao.q_base, 0)} → ${formatNumber(o.decisao.q_candidata, 0)}`}
                     </span>
                   </TooltipTrigger>
                   <TooltipContent>
@@ -154,7 +155,9 @@ export function OportunidadesTable({
                       </div>
                       <div>
                         Cobertura extra:{" "}
-                        {formatNumber(o.decisao.dias_cobertura_extra, 1)} dias
+                        {o.decisao.recomendacao === "falta_dado"
+                          ? "—"
+                          : `${formatNumber(o.decisao.dias_cobertura_extra, 1)} dias`}
                       </div>
                     </div>
                   </TooltipContent>
@@ -185,7 +188,7 @@ export function OportunidadesTable({
                       : "text-muted-foreground"
                 }`}
               >
-                {formatBRL(o.decisao.beneficio_liquido_rs)}
+                {o.decisao.recomendacao === "falta_dado" ? "—" : formatBRL(o.decisao.beneficio_liquido_rs)}
               </TableCell>
               <TableCell
                 className={`text-right tabular-nums font-medium ${
