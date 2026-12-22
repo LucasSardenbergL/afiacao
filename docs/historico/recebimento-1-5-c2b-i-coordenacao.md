@@ -110,4 +110,11 @@ Ressalvas abertas (follow-ups, nenhuma move dinheiro):
   - As sabotagens `claude_ro_sem_select` e `claude_ro_escreve` dão vermelho.
   - PG17 nos dois locales: 113/113, falsificação 61/0, exit 0.
 - **3º ensaio (32750d84f, sha256 517c3a6f…):** `🧪 ENSAIO ok — rodou inteiro e fez ROLLBACK. Nada foi gravado.`, rc=0.
-- **Aplicação real NÃO feita.** Segue aguardando o fechamento do Caminho B e uma ordem explícita do founder.
+- **APLICADA em prod (2026-12-22, ordem explícita do founder: "aplicar a migration de verdade").**
+  - Commit 8526a6ee3, com o mesmo sha256 do 3º ensaio (517c3a6f…). Saída: `✅ APLICADO — tentativa #2012 virou recibo, na mesma transação.`, rc=0.
+  - Validação por fora (psql-ro, rc=0):
+    - as duas tabelas existem, com ACL exatamente `{postgres=arwdDxtm/postgres,claude_ro=r/postgres}`;
+    - o `claude_ro` lê as duas (0/0 linhas);
+    - as 8 funções estão presentes; o md5 de `recebimento_encerrar_retomada_nfe` é `b87aa71f7a3c83534dd8db79572b57c9`, igual à PÓS;
+    - `anon` e `authenticated` não executam o encerramento.
+  - Edge no ar ainda v2.4: as RPCs que ela chama mantêm as assinaturas na prod, e `ARMAZENS_COM_ESCRITA` vazia na main. Falta o deploy da edge v2.5 e o merge.
