@@ -50,7 +50,7 @@ O Codex ficou sem cota até **26/12 18:50** (exit 75, plano `prolite`). A sessã
 
 **Quando usar:** a NF está em `efetivacao_parcial` (ou em `falha_efetivacao` depois de uma intenção) com o Concluir **pedido** (intenção sem prova de não envio: autorizado e segurado pelo último portão, resposta da autorização perdida, resposta do Omie perdida/indeterminada, ou rejeitado) e o Omie **nunca** passa a mostrar a NF recebida. Antes de encerrar, confira no Omie (Recebimento de NF-e → a NF pela chave): ela **não** está recebida, e a etapa e as quantidades são as que o app pediu. Se estiver recebida, **não encerre**: use "Já recebida no Omie?".
 
-**Pré-condições que a RPC exige (cada uma recusa com SQLSTATE própria — N1a–N1f, N3):** lock livre ou vencido (10 min); status `efetivacao_parcial` ou `falha_efetivacao` (N6); há intenção de escrita; a última intenção tem ≥ 30 min; nenhuma evidência de recebida (`omie_recebida_vista`, `reconciliado` ou a marca no motivo); nenhum resultado de Concluir com sucesso ou "já concluído"; ainda não encerrada; justificativa com ≥ 15 caracteres.
+**Pré-condições que a RPC exige (todas recusam com a mesma SQLSTATE, RCB09; o que distingue é a mensagem — N1a–N1f, N3):** lock livre ou vencido (10 min); status `efetivacao_parcial` ou `falha_efetivacao` (N6); há intenção de escrita; a última intenção tem ≥ 30 min; nenhuma evidência de recebida (`omie_recebida_vista`, `reconciliado` ou a marca no motivo); nenhum resultado de Concluir com sucesso ou "já concluído"; ainda não encerrada; justificativa com ≥ 15 caracteres.
 
 **SQL exato** (os dois valores são da NF e do caso: a chave de acesso de 44 dígitos e a justificativa de ≥ 15 caracteres; o autor a função resolve sozinha — `session_user`, quem executa —, então o runbook não carrega dado pessoal):
 
@@ -60,6 +60,8 @@ SELECT public.recebimento_encerrar_retomada_nfe(
   'Conferido no Omie em 2026-12-27: NF não recebida, etapa 40, quantidades iguais às pedidas pelo app'
 );
 ```
+
+⚠️ A justificativa acima é só exemplo: escreva o que você viu no Omie. Se o Omie **rejeitou** o Alterar, as quantidades não estão iguais às pedidas, e encerrar pode deixar a NF sem estado terminal (P1 na §"Revisão Fable do trecho final").
 
 **Efeito (N2b–N2d, N5, C1):** acrescenta a linha `retomada_encerrada` no ledger (`detalhe {justificativa, por}`, `por` = `session_user` quando `p_por` não é dado — registra o **papel** que executou, `postgres` no SQL Editor, não a pessoa; o dono é único) e troca o motivo para `retomada_encerrada: o app NÃO escreve mais nesta NF — confira no Omie: se não estiver recebida lá, receba no Omie e use "Já recebida no Omie?"`. **Não** muda status, flags, tentativas nem época, e não apaga evidência (o ledger anterior fica intacto). Depois: a RPC de intenção recusa (RCB21); a edge recusa `efetivar` antes de ler itens e responde `aberta_no_omie` no reconciliar; receber no Omie passa a ser a saída, e o "Já recebida no Omie?" confronta com a intenção.
 
@@ -126,3 +128,34 @@ Ressalvas abertas (follow-ups, nenhuma move dinheiro):
       - O `parar` com `concluir_recebimento` só roda se houver intenção de Concluir no histórico, e a PRÉ provou que havia zero.
     - **Só o caminho de efetivar quebra:** `registrar_intencao_efetivacao_nfe` recusa com RCB24. Esse caminho fica atrás do gate `escritaHabilitada`, e `ARMAZENS_COM_ESCRITA` está vazia na main, então é inalcançável até a v2.5.
   - Edge no ar ainda v2.4: as RPCs que ela chama mantêm as assinaturas na prod, e `ARMAZENS_COM_ESCRITA` vazia na main. Falta o deploy da edge v2.5 e o merge.
+
+## Merge e deploy da v2.5 (2026-12-22, ordem do founder: "Mergear e deployar")
+
+- **Merge:** #4728 na main, `e2ecb0049`, sem revisão do Codex (sem cota até 26/12); a 2ª opinião foi a do Fable, a pedido do founder.
+- **Deploy:** MCP do Lovable, 12:49 UTC, pacote `dfbb7ef14067` (1 edge, pré-condição de banco satisfeita). O agente reportou 17/17 hashes iguais.
+- **Sonda** (`db/sonda-omie-nfe-recebimento-v25-coordenacao-20261222.sql`, recibo #2015): HTTP 200, `v2.5-coordenacao-epoca-decisao-tregua`, fonte `8f6ba753…`, veredito `DEPLOY CONFIRMADO`.
+- **A janela v2.4 contra o banco novo está fechada.** `ARMAZENS_COM_ESCRITA` segue vazia: nada é escrito no Omie.
+- **Sensor de edição do bot:** exit 0 depois de 5 min do envio, sem commit do `gpt-engineer-app` fora dos gerados tolerados.
+
+## Revisão Fable do trecho final (pós-63bf453d0, 2026-12-22)
+
+Rodada pela sessão Estoque/Recebimentos com um revisor Fable novo, só leitura, sobre a migration em prod e os 4 desvios do desenho (os 4 aceitos). **DESENHO e CÓDIGO: APROVADO COM RESSALVAS, sem P0.** O Codex não revisou.
+
+**P1 — NF sem estado terminal. Resolver ANTES do D (ligar a escrita); a solução espera decisão do founder.** Inalcançável hoje, com `ARMAZENS_COM_ESCRITA` vazia. Sequência:
+
+1. A intenção é gravada e o Omie rejeita o Alterar → `falha_efetivacao`.
+2. O dono encerra a retomada.
+3. O operador recebe a NF no Omie e usa "Já recebida".
+4. `fluxo.ts` (`situacao === "recebida"`, ramo `appJaEscreveu`; ramo conferido na main) confronta com a intenção rejeitada, não bate e grava `efetivacao_parcial`.
+5. O app não escreve mais (RCB21) e a RPC recusa novo encerramento ("retomada já encerrada").
+
+**P2 — sem efeito hoje:**
+
+- A postcondição de ACL das 2 tabelas novas é denylist por nome: não compara `relacl`, então PUBLIC, `claude_rw` e `dashboard_user` escapariam. Em prod a ACL foi lida depois do apply e só tem `postgres` e `claude_ro=r`.
+- O md5 da PRÉ/PÓS cobre só o corpo, não DEFAULT, `prosecdef` nem `proconfig`.
+- `p_por` aceita uuid arbitrário e divide a chave `detalhe.por` com o `session_user`.
+- Testes fracos: N6c não distingue `session_user` de `current_user`; N7 compara 0 com 0 na trégua.
+- As recusas do encerramento são todas RCB09 (runbook corrigido acima).
+- O encerramento ignora `consulta_pendente` aberta e sobrescreve o `efetivacao_erro` anterior.
+
+**A auditar antes do D — `sandbox_exec*` forjar `reconciliado`/`omie_recebida_vista` no ledger.** Apurado em leitura (psql-ro, 2026-12-22), sem tentar o INSERT: os dois papéis têm `ar` (SELECT+INSERT) em `nfe_efetivacao_tentativas`, BYPASSRLS e login, e a guarda de INSERT não cita essas duas operações. A guarda de UPDATE/DELETE as torna imutáveis, então uma linha forjada também não sairia sem o dono. Os indícios são de que **conseguem**; falta provar no PG17 e decidir se o conserto é REVOKE ou guarda.
