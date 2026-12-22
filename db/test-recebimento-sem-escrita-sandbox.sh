@@ -169,41 +169,64 @@ if [ "$FALSIFICAR" = 0 ]; then
   [ $((FA+FAIL)) -eq 0 ]; exit
 fi
 
-V=0; F=0
-sabota() { # <nome> <asserts que TÊM de cair> <script perl -0>
-  local arq="$WORK/sab-$1.sql" a
-  perl -0pe "$3" "$MIG" > "$arq"
-  cmp -s "$arq" "$MIG" && { echo "SABOTAGEM $1 não mudou o arquivo"; F=$((F+1)); return 0; }
-  depois "$arq" "SABOTAGEM $1" > "$WORK/sab-$1.log"
-  # Sem a PÓS o arquivo tem de APLICAR: senão o vermelho viria de um SQL quebrado, e não da camada sabotada.
-  # shellcheck disable=SC2016  # $pos$ é o delimitador do SQL, não variável
-  case "$3" in *'DO \$pos'*) grep -q '^  ok   B0 ' "$WORK/sab-$1.log" || { echo "SABOTAGEM $1 não aplicou"; F=$((F+1)); return 0; };; esac
-  for a in $2; do grep -q "^  FAIL $a " "$WORK/sab-$1.log" || { echo "SEM DENTE $1: $a ficou verde"; F=$((F+1)); return 0; }; done
-  V=$((V+1)); echo "  VERMELHA $1 — caíram:$(grep -oE '^  FAIL [A-Z][0-9]+' "$WORK/sab-$1.log" | sort -u | awk '{printf " "$2}')"
-}
 controle() { depois "$MIG" "CONTROLE $1 (verdadeira)" > "$WORK/controle.log"; [ "$FAIL" -eq 0 ] || { cat "$WORK/controle.log"; echo "CONTROLE $1 vermelho:$FALHAS"; exit 1; }; echo "  CONTROLE $1 verde ($PASS)"; }
 # shellcheck disable=SC2016  # $pos$ é o delimitador do SQL, não variável
 SEM_POS='s/DO \$pos\$.*\$pos\$;//s;'
 SEM_APP="s/IF v_depois IS DISTINCT FROM v_antes THEN/IF false THEN/;"
+# <nome>:<asserts que TÊM de cair>. sem_* tira UM objeto do REVOKE, sem a PÓS (1ª camada); pos_* deixa a PÓS intacta,
+# que sozinha tem de abortar o apply (2ª camada).
+SABOTAGENS="
+sem_nfe_recebimentos:C1
+sem_nfe_recebimento_itens:C2
+sem_nfe_conferencia_eventos:C3
+sem_nfe_conferencia_eventos_anulados:C4
+sem_nfe_lotes_escaneados:C5
+sem_produto_conversao_fornecedor:C6
+sem_recebimento_staff_armazens:C7
+sem_registrar_contagem:E1
+sem_finalizar_conferencia:E2
+sem_anular_evento_pendente:E3
+sem_claim_nfe_efetivacao_lock:E4
+sem_registrar_intencao_efetivacao_nfe:E5
+so_um_papel:C1,C7,E2
+revoga_leitura:L1
+revoga_o_app:D1,D2,D3,D4,D5
+pos_pega_tabela:B0
+pos_pega_funcao:B0
+pos_pega_so_um_papel:B0
+pos_pega_leitura:B0
+pos_pega_o_app:B0
+"
+script_de() { # <nome> → o script perl -0 da sabotagem
+  local o="${1#sem_}"
+  case "$1" in
+    so_um_papel) echo "$SEM_POS s/, 'sandbox_exec_fzvklzpomgnyikkfkzai'\\]/]/";;
+    revoga_leitura) echo "$SEM_POS s/REVOKE INSERT ON TABLE/REVOKE ALL ON TABLE/";;
+    revoga_o_app) echo "$SEM_POS $SEM_APP s/ARRAY\\['sandbox_exec',/ARRAY['authenticated', 'service_role', 'sandbox_exec',/";;
+    pos_pega_tabela) echo "s/REVOKE INSERT ON TABLE/REVOKE UPDATE ON TABLE/";;
+    pos_pega_funcao) echo "s/(EXECUTE format\\('REVOKE EXECUTE[^;]*;)/NULL;/";;
+    pos_pega_so_um_papel) echo "s/, 'sandbox_exec_fzvklzpomgnyikkfkzai'\\]/]/";;
+    pos_pega_leitura) echo "s/REVOKE INSERT ON TABLE/REVOKE ALL ON TABLE/";;
+    pos_pega_o_app) echo "s/(format\\('REVOKE INSERT ON TABLE %s FROM %I)'/\$1, service_role'/";;
+    sem_nfe_*|sem_produto_*|sem_recebimento_*) printf '%s\n' "$SEM_POS s/FOREACH v_obj IN ARRAY c_tabelas LOOP\\n      EXECUTE/FOREACH v_obj IN ARRAY array_remove(c_tabelas, 'public.$o') LOOP\\n      EXECUTE/";;
+    sem_*) printf '%s\n' "$SEM_POS s/(EXECUTE format\\('REVOKE EXECUTE[^;]*;)/IF v_obj NOT LIKE '%$o%' THEN \$1 END IF;/";;
+  esac
+}
+V=0; F=0
+sem_dente() { echo "SEM DENTE $1"; F=$((F+1)); }
 controle inicial
-# 1ª camada (o REVOKE), com a PÓS removida: cada objeto da lista tem o seu assert.
-i=0
-for t in nfe_recebimentos nfe_recebimento_itens nfe_conferencia_eventos nfe_conferencia_eventos_anulados nfe_lotes_escaneados produto_conversao_fornecedor recebimento_staff_armazens; do
-  i=$((i+1)); sabota "sem_$t" "C$i" "$SEM_POS s/FOREACH v_obj IN ARRAY c_tabelas LOOP\\n      EXECUTE/FOREACH v_obj IN ARRAY array_remove(c_tabelas, 'public.$t') LOOP\\n      EXECUTE/"
+for sab in $SABOTAGENS; do
+  nome="${sab%%:*}"; verm="${sab#*:}"; arq="$WORK/sab-$nome.sql"; log="$WORK/sab-$nome.log"
+  perl -0pe "$(script_de "$nome")" "$MIG" > "$arq"
+  if cmp -s "$arq" "$MIG"; then sem_dente "$nome: a sabotagem não mudou o arquivo"; continue; fi
+  depois "$arq" "SABOTAGEM $nome" > "$log"
+  # Sem a PÓS o arquivo tem de APLICAR: senão o vermelho viria de um SQL quebrado, e não da camada sabotada.
+  case "$nome" in pos_*) ;; *) grep -q '^  ok   B0 ' "$log" || { sem_dente "$nome: não aplicou"; continue; };; esac
+  faltou=""
+  for a in ${verm//,/ }; do grep -q "^  FAIL $a " "$log" || faltou="$faltou $a"; done
+  if [ -n "$faltou" ]; then sem_dente "$nome: ficou verde$faltou"; continue; fi
+  V=$((V+1)); echo "  VERMELHA $nome — caíram:$(grep -oE '^  FAIL [A-Z][0-9]+' "$log" | sort -u | awk '{printf " "$2}')"
 done
-i=0
-for t in registrar_contagem finalizar_conferencia anular_evento_pendente claim_nfe_efetivacao_lock registrar_intencao_efetivacao_nfe; do
-  i=$((i+1)); sabota "sem_$t" "E$i" "$SEM_POS s/(EXECUTE format\\('REVOKE EXECUTE[^;]*;)/IF v_obj NOT LIKE '%$t%' THEN \$1 END IF;/"
-done
-sabota so_um_papel "C1 C7 E2" "$SEM_POS s/, 'sandbox_exec_fzvklzpomgnyikkfkzai'\\]/]/"
-sabota revoga_leitura "L1" "$SEM_POS s/REVOKE INSERT ON TABLE/REVOKE ALL ON TABLE/"
-sabota revoga_o_app "D1 D2 D3 D4 D5" "$SEM_POS $SEM_APP s/ARRAY\\['sandbox_exec',/ARRAY['authenticated', 'service_role', 'sandbox_exec',/"
-# 2ª camada (a PÓS intacta) sozinha tem de abortar o apply.
-sabota pos_pega_tabela "B0" "s/REVOKE INSERT ON TABLE/REVOKE UPDATE ON TABLE/"
-sabota pos_pega_funcao "B0" "s/(EXECUTE format\\('REVOKE EXECUTE[^;]*;)/NULL;/"
-sabota pos_pega_so_um_papel "B0" "s/, 'sandbox_exec_fzvklzpomgnyikkfkzai'\\]/]/"
-sabota pos_pega_leitura "B0" "s/REVOKE INSERT ON TABLE/REVOKE ALL ON TABLE/"
-sabota pos_pega_o_app "B0" "s/(format\\('REVOKE INSERT ON TABLE %s FROM %I)'/\$1, service_role'/"
 controle final
 echo "SABOTAGENS: $V vermelhas / $F falhas"
 [ "$F" -eq 0 ]
