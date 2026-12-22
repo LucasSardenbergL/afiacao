@@ -1346,3 +1346,10 @@ O componente mix do IPF do vendedor (20% da nota) era a média de `farmer_client
 **Sintoma:** página Mercado com seletor OBEN/COLACOR que só trocava 2 KPIs (abas e "Gerar ciclo" fixos em OBEN); toast do ciclo sempre "0 pedidos · R$ 0,00" (lia objeto, a RPC devolve lista); `aumentos_json` aninhado derrubaria a aba no 1º aumento; mapeamento de aumento fazia DELETE e INSERT em duas chamadas (falha no INSERT = item sem mapeamento).
 **Fix:** #4718 (front: empresa fixa, `lerResultadoCiclo`, KPIs com empresa/estado, `aumentosDe` achata, zeros falsos → "—"/falta_dado, `AvisoLeituraFalhou` em 3 abas) + `salvar_mapeamento_aumento` (RPC INVOKER, migration 20261221142219, prova `db/test-salvar-mapeamento-aumento.sh` com falsificação).
 **Lição:** RPC `RETURNS TABLE` chega no front como LISTA — leia `data[0]` com guarda de forma; `?? 0` no toast escondeu o bug por meses.
+
+### Ciclo de oportunidade comprava o mesmo item em todas as campanhas do fornecedor (2026-12-22, latente)
+
+- **Causa:** `gerar_pedidos_oportunidade_ciclo` cria um pedido por campanha/aumento, mas ligava os itens só por fornecedor + tipo. Com N campanhas ativas do mesmo fornecedor, cada item entrava nos N pedidos.
+- **Corrigir a ligação não bastava:** a view traz uma linha por ITEM de promoção; o mesmo SKU em 2 campanhas, ou em 2 faixas de volume da mesma, seguiria comprado 2 vezes. A lista agora tem uma linha por SKU (maior economia líquida, o critério do ciclo normal) e cabeçalho e itens leem a mesma lista.
+- **Como apareceu:** a prova da issue 4758 semeou 3 campanhas do mesmo fornecedor. As provas anteriores usavam uma só, e com uma o defeito é invisível.
+- **Alcance:** 0 pedidos de oportunidade em prod até a data. Prova: `db/test-oportunidade-item-unico.sh`.
