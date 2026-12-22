@@ -226,12 +226,13 @@ falsify "gate-off" \
   's/ AND NOT sn.suprimido//g' \
   'conta 100001' "0"
 # FAL2 — grupo-blind: ignora grupo_nao_confirmado (usa só a linha) → C4 âncora (confirmada) deixa de ser suprimida → GERA
+#   (desde o [RETRATO FORA DO SYNC] o 1º argumento do COALESCE é "grupo_nc OR grupo_rf": NULL nele = decide a linha)
 falsify "grupo-blind" \
-  's/COALESCE(b.grupo_nao_confirmado, b.linha_nao_confirmada) AS suprimido/COALESCE(b.linha_nao_confirmada, b.linha_nao_confirmada) AS suprimido/' \
+  's/COALESCE(b.grupo_nao_confirmado OR b.grupo_retrato_fora_do_sync,/COALESCE(NULL::boolean,/' \
   'conta 200001' "0"
 # FAL3 — suprime-tudo: suprimido := true → C2 (zero CONFIRMADO) deixa de comprar (gate super-restritivo)
 falsify "suprime-tudo" \
-  's/COALESCE(b.grupo_nao_confirmado, b.linha_nao_confirmada) AS suprimido/true AS suprimido/' \
+  's/COALESCE(b.grupo_nao_confirmado OR b.grupo_retrato_fora_do_sync,/COALESCE(true,/' \
   'conta 100002' "1"
 # FAL4 — inativo-vota: remove "membro inativo não vota" → C7 galão inativo passa a envenenar → âncora SUPRIME
 falsify "inativo-vota" \
@@ -254,6 +255,80 @@ eq "M2 run limpo tem n=0"        "$(Pq -c 'SELECT count(*) FROM reposicao_motor_
 eq "M2 run A mantém n=3"         "$(Pq -c 'SELECT count(*) FROM reposicao_motor_run WHERE suprimidos_n=3;')" "1"
 # a FILA ancorada no ÚLTIMO run (limpo) fica VAZIA: nenhuma linha de log pertence a um run com suprimidos_n=0
 eq "M2 fila do último=vazia"     "$(Pq -c 'SELECT count(*) FROM reposicao_estoque_nao_confirmado_log l JOIN reposicao_motor_run r ON r.run_id=l.run_id WHERE r.suprimidos_n=0;')" "0"
+
+# ── [RETRATO FORA DO SYNC] (2026-12-21) linha mais de 24 h atrás do retrato mais novo da empresa = número de outra
+#    época (o sync só renova habilitado ∪ membro: SKU re-habilitado antes do próximo sync, membro que sumiu da
+#    listagem). Medido em prod: 116 linhas OBEN velhas, todas de não habilitados; o 8689731064 tinha retrato de 24/10.
+echo "── retrato fora do sync ──"
+P -q <<'SQL'
+UPDATE sku_estoque_atual SET ultima_sincronizacao = now();   -- tudo fresco: a referência é agora
+INSERT INTO omie_products (omie_codigo_produto, account, descricao, familia, ativo, tipo_produto) VALUES
+ (400001,'oben','R1 LINHA VELHA','Concentrados',true,'00'),       -- 30 d atrás → SUPRIME (linha)
+ (400002,'oben','R2 LINHA 23H','Concentrados',true,'00'),         -- 23 h atrás → dentro do limiar → COMPRA
+ (400003,'oben','R3 VELHA+INV','Concentrados',true,'00'),         -- velha MAS inv presente → SUPRIME (inv não entra na conta da linha)
+ (500001,'oben','R4 ANCORA','Concentrados',true,'00'),            -- âncora fresca, galão ATIVO velho → GRUPO SUPRIME
+ (500002,'oben','R4 GALAO VELHO','Concentrados',true,'00'),
+ (600001,'oben','R5 ANCORA','Concentrados',true,'00'),            -- âncora fresca, galão velho INATIVO → não vota → COMPRA
+ (600002,'oben','R5 GALAO INATIVO','Concentrados',true,'00');
+INSERT INTO sku_parametros (empresa, sku_codigo_omie, sku_descricao, fornecedor_nome, ponto_pedido, estoque_maximo, minimo_forcado_manual, habilitado_reposicao_automatica, tipo_reposicao) VALUES
+ ('OBEN',400001,'R1 LINHA VELHA','Sayerlack',5,10,NULL,true,'automatica'),
+ ('OBEN',400002,'R2 LINHA 23H','Sayerlack',5,10,NULL,true,'automatica'),
+ ('OBEN',400003,'R3 VELHA+INV','Sayerlack',5,10,NULL,true,'automatica'),
+ ('OBEN',500001,'R4 ANCORA','Sayerlack',5,10,NULL,true,'automatica'),
+ ('OBEN',600001,'R5 ANCORA','Sayerlack',5,10,NULL,true,'automatica');
+INSERT INTO sku_estoque_atual (empresa, sku_codigo_omie, estoque_fisico, estoque_pendente_entrada, fonte_sync, ultima_sincronizacao) VALUES
+ ('OBEN','400001',0,0,'ListarPosEstoque', now() - interval '30 days'),
+ ('OBEN','400002',0,0,'ListarPosEstoque', now() - interval '23 hours'),
+ ('OBEN','400003',0,0,'ListarPosEstoque', now() - interval '30 days'),
+ ('OBEN','500001',0,0,'ListarPosEstoque', now()),
+ ('OBEN','500002',0,0,'ListarPosEstoque', now() - interval '30 days'),
+ ('OBEN','600001',0,0,'ListarPosEstoque', now()),
+ ('OBEN','600002',0,0,'ListarPosEstoque', now() - interval '30 days');
+INSERT INTO inventory_position (omie_codigo_produto, account, saldo, cmc, synced_at) VALUES (400003,'vendas',0,50, now());
+INSERT INTO sku_status_omie (empresa, sku_codigo_omie, ativo_no_omie) VALUES ('OBEN','600002',false);
+INSERT INTO sku_embalagem_equivalencia (empresa, grupo_id, sku_codigo_omie, fator_para_base, ativo) VALUES
+ ('oben','d4d4d4d4-0000-0000-0000-000000000004','500001',1,true),
+ ('oben','d4d4d4d4-0000-0000-0000-000000000004','500002',4,true),
+ ('oben','d5d5d5d5-0000-0000-0000-000000000005','600001',1,true),
+ ('oben','d5d5d5d5-0000-0000-0000-000000000005','600002',4,true);
+TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;
+SQL
+run_ciclo
+eq "R1 linha velha NÃO gera"        "$(conta '400001')" "0"
+eq "R1 motivo=linha_retrato"        "$(log_motivo '400001')" "linha_retrato_fora_do_sync"
+eq "R2 linha 23h COMPRA"            "$(conta '400002')" "1"
+eq "R2 não logou"                   "$(log_conta '400002')" "0"
+eq "R3 velha+inv NÃO gera"          "$(conta '400003')" "0"
+eq "R4 grupo velho SUPRIME âncora"  "$(conta '500001')" "0"
+eq "R4 motivo=grupo_retrato"        "$(log_motivo '500001')" "grupo_membro_retrato_fora_do_sync"
+eq "R5 galão velho inativo não vota" "$(conta '600001')" "1"
+eq "R0 controle C2 segue comprando" "$(conta '100002')" "1"
+
+falsify "linha-retrato-off" \
+  "s/COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false) AS linha_retrato_fora_do_sync/false AS linha_retrato_fora_do_sync/" \
+  'conta 400001' "0"
+falsify "grupo-retrato-off" \
+  "s/bool_or(COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)/bool_or(false/" \
+  'conta 500001' "0"
+falsify "limiar-1h" \
+  "s/v_retrato_ref - INTERVAL '24 hours'/v_retrato_ref - INTERVAL '1 hour'/g" \
+  'conta 400002' "1"
+falsify "inv-salva-linha" \
+  's/, false) AS linha_retrato_fora_do_sync/, false) AND isl.sku IS NULL AS linha_retrato_fora_do_sync/' \
+  'conta 400003' "0"
+falsify "inativo-vota-retrato" \
+  's/AND COALESCE(ssg.ativo_no_omie, true) = true)\( *AS grupo_retrato_fora_do_sync\)/)\1/' \
+  'conta 600001' "1"
+
+# RELATIVO: o sync inteiro parado (tudo 60 d mais velho) NÃO suprime todo mundo — só quem ficou para trás DELE.
+P -q -c "UPDATE sku_estoque_atual SET ultima_sincronizacao = ultima_sincronizacao - interval '60 days';" >/dev/null
+P -q -c "TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;" >/dev/null
+run_ciclo
+eq "R6 sync parado: C2 segue comprando"   "$(conta '100002')" "1"
+eq "R6 sync parado: R1 segue suprimido"   "$(conta '400001')" "0"
+falsify "relogio-absoluto" \
+  's/SELECT max(ultima_sincronizacao) INTO v_retrato_ref/SELECT now() INTO v_retrato_ref/' \
+  'conta 100002' "1"
 
 echo "──────────────────────────────"
 echo "RESULTADO: $PASS ok / $FAIL fail"

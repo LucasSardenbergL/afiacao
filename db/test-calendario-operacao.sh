@@ -3,6 +3,7 @@
 # (calendario_proximo_dia_recebimento · calendario_somar_dias_uteis_fornecedor · calendario_dias_sem_nf).
 # Task 4b: calendario_itens_antecipar (migration 20261119120000), bloco AANT* com hoje fixado em 2026-12-01.
 # Relógio do sync: 20261119140000 (trânsito do app = em_transito do motor 20261118120000), bloco ARELOGIO*.
+# Retrato fora do sync: 20261221190100 (linha >24 h atrás do retrato mais novo = sem_estoque), bloco ARETRATO*.
 # Spec: docs/superpowers/specs/2026-11-18-calendario-operacao-design.md §6.1.
 #
 # Rodar:  bash db/test-calendario-operacao.sh > log 2>&1; echo "exit=$?"   (NÃO pipe pra tail — engole o exit)
@@ -17,6 +18,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIG="$REPO_ROOT/supabase/migrations/20261119100000_calendario_operacao.sql"
 MIG_ANT="$REPO_ROOT/supabase/migrations/20261119120000_calendario_antecipar_recesso.sql"   # Task 4b
 MIG_REL="$REPO_ROOT/supabase/migrations/20261119140000_calendario_antecipar_relogio_do_sync.sql"   # relógio do sync
+MIG_RET="$REPO_ROOT/supabase/migrations/20261221190100_calendario_antecipar_retrato_fora_do_sync.sql"   # retrato fora do sync
 
 if [ "${1:-}" = "--falsificar" ]; then
   # <sabotagem>:<assert que TEM de acusá-la>; `POST!<marca>` = a postcondição da migration aborta com a marca.
@@ -41,7 +43,10 @@ if [ "${1:-}" = "--falsificar" ]; then
     rel_sem_conserto:ARELOGIOD1 rel_corte_velho:POST!nao_corta_pelo_relogio_do_retrato
     rel_corte_velho_sem_post:ARELOGIOD1 rel_sem_folga_sem_post:ARELOGIOFOLGA rel_utc_sem_post:ARELOGIOFOLGA
     rel_sem_least_sem_post:ARELOGIOLEAST rel_null_alarga_sem_post:ARELOGIONULL rel_pre_deriva:POST!PRE_FALHOU
-    rel_acl_anon:POST!anon_executa_a_avaliacao_de_antecipar rel_acl_estranho:POST!EXECUTE_concedido_fora"
+    rel_acl_anon:POST!anon_executa_a_avaliacao_de_antecipar rel_acl_estranho:POST!EXECUTE_concedido_fora
+    ret_sem_migration:ARETRATO1 ret_sem_gate:POST!calcula_cobertura_com_retrato_fora_do_sync
+    ret_sem_gate_sem_post:ARETRATO1 ret_limiar_1h_sem_post:ARETRATO23H ret_ref_sem_fonte_sem_post:ARETRATOFONTE
+    ret_pre_deriva:POST!PRE_FALHOU"
   LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/falsifica-calendario-operacao.XXXXXX")"
   echo "== CONTROLE =="
   if ! SABOTAGEM="" bash "$0" > "$LOGDIR/controle.log" 2>&1; then
@@ -82,6 +87,7 @@ DATA="$(mktemp -d "${TMPDIR:-/tmp}/pgtest-calendario-operacao.XXXXXX")/data"
 MIG_USADA="$(dirname "$DATA")/mig.sql"
 MIG_ANT_USADA="$(dirname "$DATA")/mig-ant.sql"
 MIG_REL_USADA="$(dirname "$DATA")/mig-rel.sql"
+MIG_RET_USADA="$(dirname "$DATA")/mig-ret.sql"
 # shellcheck disable=SC2329  # invocada via trap
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$(dirname "$DATA")"; }
 trap cleanup EXIT
@@ -89,6 +95,7 @@ trap cleanup EXIT
 cp "$MIG" "$MIG_USADA"
 cp "$MIG_ANT" "$MIG_ANT_USADA"
 cp "$MIG_REL" "$MIG_REL_USADA"
+cp "$MIG_RET" "$MIG_RET_USADA"
 sabotar() { sabotar_em "$MIG_USADA" "$@"; }
 # Sabota a migration da Task 4b. O corpo VIVO de calendario_antecipar_avaliacao é o da 20261119140000 (aplicada
 # depois): se o padrão também está lá, sabota as duas e desliga as guardas dela — senão o REPLACE desfaria a sabotagem.
@@ -99,6 +106,13 @@ sabotar_ant() {
 }
 contem() { python3 -I -c 'import sys; sys.exit(0 if sys.argv[2] in open(sys.argv[1], encoding="utf-8").read() else 1)' "$1" "$2"; }
 sabotar_rel() { sabotar_em "$MIG_REL_USADA" "$@"; }   # sabota a migration do relógio do sync
+sabotar_ret() { sabotar_em "$MIG_RET_USADA" "$@"; }   # sabota a migration do retrato fora do sync
+# Desliga PRE e PÓS do retrato (viram NOTICE): a sabotagem do CORPO chega viva aos asserts.
+ret_sem_guardas() {
+  sabotar_ret "RAISE EXCEPTION 'PRE FALHOU: calendario_antecipar_avaliacao" "RAISE NOTICE 'SABOTADO: calendario_antecipar_avaliacao"
+  sabotar_ret "RAISE EXCEPTION 'POS FALHOU: antecipar calcula" "RAISE NOTICE 'SABOTADO: antecipar calcula"
+  sabotar_ret "RAISE EXCEPTION 'POS FALHOU: corpo vivo" "RAISE NOTICE 'SABOTADO: corpo vivo"
+}
 # Desliga PRE e PÓS do relógio (viram NOTICE): a sabotagem do CORPO chega viva aos asserts — o "_sem_post".
 rel_sem_guardas() {
   sabotar_rel "RAISE EXCEPTION 'PRE FALHOU: calendario_antecipar_avaliacao" "RAISE NOTICE 'SABOTADO: calendario_antecipar_avaliacao"
@@ -115,6 +129,11 @@ rel_sem_guardas_acl() {
 REL_PRED="'concluido_recebido') AND pcs2.data_ciclo >= (LEAST(p_hoje, ((sea_c.ultima_sincronizacao - INTERVAL '1 hour') AT TIME ZONE 'America/Sao_Paulo')::date) - 7)"
 REL_PRED_VELHO="'concluido_recebido') AND pcs2.data_ciclo >= (p_hoje - INTERVAL '7 days')"
 APLICA_REL=1
+# A 20261221190100 recria calendario_antecipar_avaliacao DEPOIS da 20261119140000: aplicada sob uma sabotagem de outra
+# camada, o REPLACE desfaria a sabotagem (ou a PRE dela recusaria o corpo sabotado). Só entra no controle e nas ret_*;
+# fora delas a cadeia é a de antes (e os ARETRATO* ficam vermelhos junto — o verificador exige só a marca esperada).
+APLICA_RET=1
+case "${SABOTAGEM:-}" in ""|ret_*) ;; *) APLICA_RET=0 ;; esac
 sabotar_em() { # $1 = arquivo, $2 = de, $3 = para (literal; substitui TODAS as ocorrências; padrão ausente = erro)
   python3 -I - "$1" "$2" "$3" <<'PY'
 import sys
@@ -243,6 +262,15 @@ case "${SABOTAGEM:-}" in
   rel_pre_deriva)        sabotar_rel "v_vivo NOT IN ('aed4c41f86f6c2c1795a6619f7bd480c'" "v_vivo NOT IN ('00000000000000000000000000000000'" ;;
   rel_acl_anon)          sabotar_rel "-- PÓS: o corte novo no CÓDIGO" "GRANT EXECUTE ON FUNCTION public.calendario_antecipar_avaliacao(text, date, date) TO anon;
 -- PÓS: o corte novo no CÓDIGO" ;;
+  # Retrato fora do sync (20261221190100): sem a migration, sem o gate (com e sem PÓS), limiar, referência, PRE.
+  ret_sem_migration)     APLICA_RET=0 ;;
+  ret_sem_gate)          sabotar_ret "         AND NOT COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
+" "" ;;
+  ret_sem_gate_sem_post) sabotar_ret "         AND NOT COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
+" ""; ret_sem_guardas ;;
+  ret_limiar_1h_sem_post) sabotar_ret "v_retrato_ref - INTERVAL '24 hours'" "v_retrato_ref - INTERVAL '1 hour'"; ret_sem_guardas ;;
+  ret_ref_sem_fonte_sem_post) sabotar_ret "AND s.fonte_sync LIKE 'ListarPosEstoque%';" ";"; ret_sem_guardas ;;
+  ret_pre_deriva)        sabotar_ret "v_vivo NOT IN ('3034f3fc57c3850da61ef89c904b10a2'" "v_vivo NOT IN ('00000000000000000000000000000000'" ;;
   rel_acl_estranho)      sabotar_rel "-- PÓS: o corte novo no CÓDIGO" "GRANT EXECUTE ON FUNCTION public.calendario_antecipar_avaliacao(text, date, date) TO sem_grant;
 -- PÓS: o corte novo no CÓDIGO" ;;
   *) echo "sabotagem desconhecida: $SABOTAGEM"; exit 2 ;;
@@ -338,7 +366,8 @@ CREATE POLICY staff_calendario_feriados_select ON public.calendario_feriados FOR
 CREATE TABLE public.sku_parametros (id bigserial PRIMARY KEY, empresa text NOT NULL, sku_codigo_omie bigint NOT NULL,
   sku_descricao text, fornecedor_nome text, demanda_media_diaria numeric, lt_medio_dias_uteis numeric, ativo boolean);
 CREATE TABLE public.sku_estoque_atual (empresa text NOT NULL, sku_codigo_omie text NOT NULL, estoque_fisico numeric NOT NULL,
-  estoque_pendente_entrada numeric, ultima_sincronizacao timestamptz, PRIMARY KEY (empresa, sku_codigo_omie));
+  estoque_pendente_entrada numeric, ultima_sincronizacao timestamptz, PRIMARY KEY (empresa, sku_codigo_omie),
+  fonte_sync text);  -- [RETRATO FORA DO SYNC] a referência é o max dos retratos 'ListarPosEstoque%' (NULL nos seeds antigos = gate não morde)
 ALTER TABLE public.sku_parametros ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sku_estoque_atual ENABLE ROW LEVEL SECURITY;
 CREATE POLICY staff_sku_parametros_select ON public.sku_parametros FOR SELECT TO authenticated
@@ -357,6 +386,10 @@ PGOPTIONS="-c client_min_messages=warning" P -q -f "$MIG_ANT_USADA" >/dev/null
 if [ "$APLICA_REL" -eq 1 ]; then
   PGOPTIONS="-c client_min_messages=warning" P -q -1 -f "$MIG_REL_USADA" >/dev/null
   PGOPTIONS="-c client_min_messages=warning" P -q -1 -f "$MIG_REL_USADA" >/dev/null
+  if [ "$APLICA_RET" -eq 1 ]; then   # 2×: idempotência (a PRE aceita o próprio corpo)
+    PGOPTIONS="-c client_min_messages=warning" P -q -1 -f "$MIG_RET_USADA" >/dev/null
+    PGOPTIONS="-c client_min_messages=warning" P -q -1 -f "$MIG_RET_USADA" >/dev/null
+  fi
 fi
 eq "AIDEMP migration aplicada 2x sem erro" "ok" "ok"
 
@@ -637,6 +670,35 @@ eq "ARELOGIOLISTA a lista OBEN ganha so o 1021 (1018/1019/1020 cobertos pelo tr�
 eq "ARELOGIORES resumo: 19 avaliados, 6 listados, 6 sem dado" "$(res "'OBEN','2027-01-03','2026-12-01'")" "R=19/6/6"
 eq "ARELOGIOACL avaliacao: EXECUTE so authenticated/service_role (REPLACE preservou a ACL)" \
    "$(Pq -c "SELECT has_function_privilege('authenticated', 'public.calendario_antecipar_avaliacao(text,date,date)', 'EXECUTE') AND has_function_privilege('service_role', 'public.calendario_antecipar_avaliacao(text,date,date)', 'EXECUTE') AND NOT has_function_privilege('anon', 'public.calendario_antecipar_avaliacao(text,date,date)', 'EXECUTE') AND NOT has_function_privilege('sem_grant', 'public.calendario_antecipar_avaliacao(text,date,date)', 'EXECUTE')")" "t"
+
+# ── Retrato fora do sync (20261221190100): linha >24 h atrás do retrato mais novo da empresa = sem_estoque ─────────
+# Medido em prod (2026-12-21): 92 das 116 linhas congeladas OBEN (SKU desabilitado — o sync só renova habilitado ∪
+# membro) entravam na base e 62 recebiam listado/cobre com o físico de outubro. SKUs próprios, desfeitos no fim do bloco
+# (a referência nova envelheceria os retratos do bloco ARELOGIO).
+#   1022 retrato ref (02/01 09:00 SP), fisico 1      -> listado (cob 10): a regra não pega a própria referência
+#   1023 retrato 24/10, fisico 90 (cobriria: cob 900) -> sem_estoque, nunca "cobre" com o número velho
+#   1024 retrato 23 h antes da ref, fisico 1          -> listado: dentro do limiar
+#   1025 cold_start_seed MAIS NOVO (10/02) que a ref  -> não move a referência (só 'ListarPosEstoque%' conta)
+P -q <<'SQL'
+INSERT INTO public.sku_parametros (empresa, sku_codigo_omie, sku_descricao, fornecedor_nome, demanda_media_diaria, lt_medio_dias_uteis, ativo) VALUES
+  ('OBEN', 1022, 'retrato referencia',       'Fornecedor X', 0.1, 10, true),
+  ('OBEN', 1023, 'retrato congelado 24/10',  'Fornecedor X', 0.1, 10, true),
+  ('OBEN', 1024, 'retrato 23 h antes',       'Fornecedor X', 0.1, 10, true),
+  ('OBEN', 1025, 'seed mais novo que a ref', 'Fornecedor X', 0.1, 10, true);
+INSERT INTO public.sku_estoque_atual (empresa, sku_codigo_omie, estoque_fisico, estoque_pendente_entrada, ultima_sincronizacao, fonte_sync) VALUES
+  ('OBEN', '1022', 1, 0, '2027-01-02 09:00:00-03', 'ListarPosEstoque'),
+  ('OBEN', '1023', 90, 0, '2026-10-24 17:28:00-03', 'ListarPosEstoque'),
+  ('OBEN', '1024', 1, 0, '2027-01-01 10:00:00-03', 'ListarPosEstoque'),
+  ('OBEN', '1025', 1, 0, '2027-02-10 09:00:00-03', 'cold_start_seed');
+SQL
+eq "ARETRATO1 retrato de 24/10 (fisico 90): sem_estoque e cobertura NULL, nunca cobre com o numero velho" \
+   "$(Pq -c "SELECT COALESCE(string_agg(motivo||':'||COALESCE(cobertura_dias::text,'NULL'), ','), 'AUSENTE') FROM public.calendario_antecipar_avaliacao('OBEN','2027-01-03','2026-12-01') WHERE sku_codigo_omie = 1023")" "sem_estoque:NULL"
+eq "ARETRATOREF a propria referencia segue avaliada (listado, cob 10)" "$(mot 1022)" "1022:listado:10.00"
+eq "ARETRATO23H retrato 23 h antes da referencia: dentro do limiar (listado)" "$(mot 1024)" "1024:listado:10.00"
+eq "ARETRATOFONTE seed mais novo nao move a referencia: 1022 segue listado e o seed e avaliado" "$(mot 1022),$(mot 1025)" "1022:listado:10.00,1025:listado:10.00"
+P -q -c "DELETE FROM public.sku_estoque_atual WHERE sku_codigo_omie IN ('1022','1023','1024','1025'); DELETE FROM public.sku_parametros WHERE sku_codigo_omie IN (1022,1023,1024,1025);"
+eq "ARETRATODESFEITO bloco desfeito: a lista volta a ser a do relogio" \
+   "$(ant "'OBEN','2027-01-03','2026-12-01'")" "L=1011:10.00:45,1014:10.00:45,1015:10.00:45,1021:10.00:45,1001:20.00:45,1012:44.50:45"
 
 # ── calendario_previsao_pedido (P1c): a MESMA regra da edge v1.17, antes do disparo ─────────────────────────────
 prev() { Pq -c "SELECT 'P=' || COALESCE(promessa::text,'NULL')||'/'||COALESCE(recebimento::text,'NULL') FROM public.calendario_previsao_pedido($1)"; }

@@ -30,7 +30,7 @@ DATA="$(mktemp -d "/tmp/pgtest-${SLUG}.XXXXXX")/data"
 : "${LC_ALL:=C}"; export LC_ALL LANG="$LC_ALL"
 MIG_VIVA="$REPO_ROOT/supabase/migrations/20261101090000_reposicao_compra_suspensa.sql"
 MIG="$REPO_ROOT/supabase/migrations/20261118120000_reposicao_acaminho_relogio_do_sync.sql"
-FIXTURE="$REPO_ROOT/db/embalagem-motor-rpc.sql"
+FIXTURE_VIVA="$REPO_ROOT/db/embalagem-motor-rpc.sql"
 # md5(prosrc) do motor na PROD (psql-ro, 2026-11-18) — o pré-voo: a viva do repo É a da prod.
 MD5_PROD_VIVA="93b2407ddde45cbb068478f5acf86c85"
 
@@ -42,6 +42,14 @@ cp -Rn "$CELLAR"/lib/postgresql/. "/opt/homebrew/lib/postgresql@${PGVER}/" 2>/de
 # shellcheck disable=SC2329  # invocada via trap
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$(dirname "$DATA")"; }
 trap cleanup EXIT
+# [RETRATO FORA DO SYNC 2026-12-21] esta prova espalha retratos por DIAS (G2 = 3 dias sem sync) para medir a janela do
+# em_transito; o gate que suprime a linha mais de 24 h atrás do retrato mais novo mascararia isso (SKU "A" por outro
+# motivo). Isola: um ESPELHO da fixture viva com o limiar em 10 anos — o gate tem prova própria
+# (db/test-gate-estoque-nao-confirmado.sh R1-R6 + 6 falsificações). A troca tem de casar EXATAMENTE 3 vezes (linha,
+# grupo e a POS-RF1 da cauda): outro número = o texto mudou e o isolamento viraria no-op calado.
+FIXTURE="$(dirname "$DATA")/fixture-sem-gate-retrato.sql"
+perl -0pe '$n = s/v_retrato_ref - INTERVAL \x2724 hours\x27/v_retrato_ref - INTERVAL \x273650 days\x27/g; END { exit($n == 3 ? 0 : 3) }' \
+  "$FIXTURE_VIVA" > "$FIXTURE" || { echo "ISOLAMENTO: limiar do retrato fora do sync nao casou 3x na fixture"; exit 1; }
 "$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale=C >/dev/null
 "$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp" -l "/tmp/pg-${SLUG}.log" -w start >/dev/null
 "$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres prove

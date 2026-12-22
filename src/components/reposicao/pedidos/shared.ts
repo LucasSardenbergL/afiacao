@@ -435,6 +435,42 @@ export function selecionarUltimoRunSuprimido<T extends { run_id: string | null }
   return { runId, linhas: runId ? supLinhas.filter((s) => s.run_id === runId) : [] };
 }
 
+/**
+ * [GATE estoque-não-confirmado] contagem dos suprimidos de um run por CAMINHO (linha × grupo de equivalência) e por
+ * CAUSA (só cold-start × retrato fora do sync). Motivos do log (CHECK em reposicao_estoque_nao_confirmado_log):
+ * linha_seed_only · grupo_membro_seed_only · linha_retrato_fora_do_sync · grupo_membro_retrato_fora_do_sync.
+ * Motivo desconhecido não entra em nenhuma fatia e é contado à parte, nunca somado como "linha" de mentira.
+ */
+export function contarSuprimidosPorMotivo(linhas: readonly { motivo: string | null }[]): {
+  linha: number;
+  grupo: number;
+  retrato: number;
+  desconhecido: number;
+} {
+  const r = { linha: 0, grupo: 0, retrato: 0, desconhecido: 0 };
+  for (const { motivo } of linhas) {
+    switch (motivo) {
+      case 'linha_seed_only':
+        r.linha++;
+        break;
+      case 'linha_retrato_fora_do_sync':
+        r.linha++;
+        r.retrato++;
+        break;
+      case 'grupo_membro_seed_only':
+        r.grupo++;
+        break;
+      case 'grupo_membro_retrato_fora_do_sync':
+        r.grupo++;
+        r.retrato++;
+        break;
+      default:
+        r.desconhecido++;
+    }
+  }
+  return r;
+}
+
 /* ─── Split (PR5) — esconder o pai da lista ─── */
 //
 // Quando um pedido grande é dividido em chunks, o PAI vira status='split_em_filhos':

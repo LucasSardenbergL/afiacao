@@ -32,7 +32,7 @@ import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { PedidoSugerido } from '@/components/reposicao/pedidos/types';
 import { RecebeEmCalendario } from '@/components/reposicao/pedidos/RecebeEmCalendario';
-import { EMPRESA, edgeSyncOk, formatBRL, frescorEstoque, interpretarRespostaDisparo, particionarCicloHoje, pedidosVisiveis, resumoSyncRecalc, selecionarUltimoRunSuprimido, type RespostaDisparo } from '@/components/reposicao/pedidos/shared';
+import { EMPRESA, edgeSyncOk, formatBRL, frescorEstoque, interpretarRespostaDisparo, particionarCicloHoje, pedidosVisiveis, contarSuprimidosPorMotivo, resumoSyncRecalc, selecionarUltimoRunSuprimido, type RespostaDisparo } from '@/components/reposicao/pedidos/shared';
 import { StatusCiclo } from '@/components/reposicao/pedidos/StatusCiclo';
 import { ContadoresPendencias } from '@/components/reposicao/pedidos/ContadoresPendencias';
 import { montarContadores, type ChaveContador, type Leitura } from '@/components/reposicao/pedidos/contadores';
@@ -831,8 +831,12 @@ export default function AdminReposicaoPedidos() {
   // marcador ainda não populou. Run limpo ⇒ ultimoRunId sem linhas no log ⇒ supUltimoRun vazio ⇒ mensagem some.
   const supLinhas = suprimidos?.linhas ?? [];
   const { runId: ultimoRunId, linhas: supUltimoRun } = selecionarUltimoRunSuprimido(ultimoRunMotor, supLinhas);
-  const supLinhaQtd = supUltimoRun.filter((s) => s.motivo === 'linha_seed_only').length;
-  const supGrupoQtd = supUltimoRun.filter((s) => s.motivo === 'grupo_membro_seed_only').length;
+  // [RETRATO FORA DO SYNC] os motivos novos entram no mesmo caminho (linha/grupo) e numa fatia de causa à parte.
+  const {
+    linha: supLinhaQtd,
+    grupo: supGrupoQtd,
+    retrato: supRetratoQtd,
+  } = contarSuprimidosPorMotivo(supUltimoRun);
   const supTotal24h = suprimidos?.total24h ?? 0;
   const ultimoSupEm = supUltimoRun[0]?.criado_em ?? null;
 
@@ -848,10 +852,11 @@ export default function AdminReposicaoPedidos() {
         suprimidos_ultimo_run: supUltimoRun.length,
         por_linha: supLinhaQtd,
         por_grupo: supGrupoQtd,
+        por_retrato_fora_do_sync: supRetratoQtd,
         total_24h: supTotal24h,
       });
     }
-  }, [ultimoRunId, supUltimoRun.length, supLinhaQtd, supGrupoQtd, supTotal24h]);
+  }, [ultimoRunId, supUltimoRun.length, supLinhaQtd, supGrupoQtd, supRetratoQtd, supTotal24h]);
 
   // PO sumido só sobe para "Precisa de ação" quando há candidato ou a apuração falhou; sem nada, o
   // card (que mostra o frescor do detector) fica nos avisos.
@@ -1309,14 +1314,16 @@ export default function AdminReposicaoPedidos() {
           <AlertDescription>
             <p className="mb-1">
               No último recálculo{ultimoSupEm ? ` (${format(new Date(ultimoSupEm), "dd/MM 'às' HH:mm", { locale: ptBR })})` : ''} o
-              motor <strong>pulou</strong> estes SKUs: o estoque vinha só do cold-start (catálogo), sem confirmação do
-              ListarPosEstoque — comprar por cima seria capital empatado.
+              motor <strong>pulou</strong> estes SKUs: o estoque não tinha confirmação recente do ListarPosEstoque —
+              vinha só do cold-start (catálogo) ou de um retrato mais de 24 h anterior ao último sync (SKU que ficou
+              fora do sync, como um recém-habilitado). Comprar por cima de um número desconhecido seria chute.
             </p>
             {(supLinhaQtd > 0 || supGrupoQtd > 0) && (
               <p className="mb-2 text-xs text-muted-foreground">
                 {supLinhaQtd > 0 && `${supLinhaQtd} por estoque do próprio SKU`}
                 {supLinhaQtd > 0 && supGrupoQtd > 0 && ' · '}
                 {supGrupoQtd > 0 && `${supGrupoQtd} por estoque de um equivalente (mesmo galão)`}
+                {supRetratoQtd > 0 && ` · ${supRetratoQtd} com retrato antigo (fora do sync)`}
               </p>
             )}
             <p className="mb-2 text-sm">

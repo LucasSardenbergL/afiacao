@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { selecionarUltimoRunSuprimido } from '../shared';
+import { contarSuprimidosPorMotivo, selecionarUltimoRunSuprimido } from '../shared';
 
 // Linha do log de estoque-não-confirmado (só os campos que o helper toca).
 const linha = (run_id: string, sku: string) => ({
@@ -53,5 +53,34 @@ describe('selecionarUltimoRunSuprimido — a fila ancora no ÚLTIMO run do motor
     ];
     const { linhas } = selecionarUltimoRunSuprimido({ run_id: 'RUN_NOVO' }, log);
     expect(linhas.map((l) => l.sku_codigo_omie)).toEqual(['A1', 'A2']);
+  });
+});
+
+describe('contarSuprimidosPorMotivo — caminho (linha × grupo) e causa (retrato fora do sync)', () => {
+  const m = (motivo: string | null) => ({ motivo });
+
+  it('os 4 motivos do CHECK do log caem cada um na sua fatia', () => {
+    expect(
+      contarSuprimidosPorMotivo([
+        m('linha_seed_only'),
+        m('linha_retrato_fora_do_sync'),
+        m('grupo_membro_seed_only'),
+        m('grupo_membro_retrato_fora_do_sync'),
+        m('grupo_membro_retrato_fora_do_sync'),
+      ]),
+    ).toEqual({ linha: 2, grupo: 3, retrato: 3, desconhecido: 0 });
+  });
+
+  it('motivo desconhecido ou NULL não vira "linha" de mentira: conta à parte', () => {
+    expect(contarSuprimidosPorMotivo([m('motivo_futuro'), m(null)])).toEqual({
+      linha: 0,
+      grupo: 0,
+      retrato: 0,
+      desconhecido: 2,
+    });
+  });
+
+  it('lista vazia: tudo zero (o alerta nem aparece)', () => {
+    expect(contarSuprimidosPorMotivo([])).toEqual({ linha: 0, grupo: 0, retrato: 0, desconhecido: 0 });
   });
 });
