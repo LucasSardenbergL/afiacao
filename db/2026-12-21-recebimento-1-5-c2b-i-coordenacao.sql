@@ -953,6 +953,20 @@ CREATE TABLE IF NOT EXISTS public.omie_tregua_parametro (
 );
 ALTER TABLE public.omie_tregua_parametro ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.omie_tregua_parametro FROM PUBLIC, anon, authenticated, service_role;
+-- A prod tem DEFAULT PRIVILEGES em public que dão SELECT(+INSERT) a toda tabela nova para
+-- sandbox_exec, sandbox_exec_<ref> e claude_ro (pg_default_acl, psql-ro 2026-12-22; o ensaio
+-- do db:aplicar barrou na postcondição). Tabela privada = nenhum papel além do dono: revoga
+-- nomeando cada papel, só onde ele existe (o PG17 local e outro ambiente podem não tê-lo).
+DO $revoga_extras$
+DECLARE v_papel text;
+BEGIN
+  FOREACH v_papel IN ARRAY ARRAY['sandbox_exec', 'sandbox_exec_fzvklzpomgnyikkfkzai', 'claude_ro'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_papel) THEN
+      EXECUTE format('REVOKE ALL ON public.nfe_concluir_decisao, public.omie_tregua_parametro FROM %I', v_papel);
+    END IF;
+  END LOOP;
+END
+$revoga_extras$;
 COMMENT ON TABLE public.omie_tregua_parametro IS
   'Recebimento 1.5-C2b-i: trégua do Omie (REDUNDANT por conta+método+parâmetro idêntico) coordenada entre execuções. Só as RPCs (dono) escrevem.';
 

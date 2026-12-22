@@ -56,6 +56,12 @@ cat > "$WORK/prereq.sql" <<'SQL'
 DO $$ BEGIN CREATE ROLE sandbox_exec_fzvklzpomgnyikkfkzai; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role, sandbox_exec_fzvklzpomgnyikkfkzai;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
+-- Default ACL de TABELA da prod (pg_default_acl 2026-12-22): sandbox_exec* = ar, claude_ro = r.
+-- Sem isto o PG17 ficou verde e o ensaio em prod barrou na postcondição de tabela privada.
+DO $$ BEGIN CREATE ROLE sandbox_exec; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE ROLE claude_ro; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT ON TABLES TO sandbox_exec, sandbox_exec_fzvklzpomgnyikkfkzai;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO claude_ro;
 ALTER ROLE service_role BYPASSRLS;
 CREATE TYPE public.app_role AS ENUM ('employee', 'customer', 'master');
 -- Staff qualquer (o RISCO do P0.3: a policy antiga deixava todo staff ler o ledger de todo armazém).
@@ -539,11 +545,13 @@ pre_claim:P1
 pre_intencao:P2
 md5_pos_pega:A00
 allowlist_pos_pega:A00
+privada_papeis_extras:A00
 "
 msg_a00() {
   case "$1" in
     md5_pos_pega) echo "POS FALHOU: public.registrar_intencao_escrita_nfe" ;;
     allowlist_pos_pega) echo "POS FALHOU: EXECUTE de" ;;
+    privada_papeis_extras) echo "tem privilégio em tabela privada nova" ;;
     *) echo "" ;;
   esac
 }
@@ -552,6 +560,7 @@ MD5_POS="    IF v_md5 IS DISTINCT FROM r.md5 THEN"
 ancora_de() {
   ANC2=""; SUB2=""; ANC3=""; SUB3=""; ANC4="$MD5_POS"; SUB4="    IF false THEN"
   case "$1" in
+    privada_papeis_extras) ANC="    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_papel) THEN"; SUB="    IF false THEN" ;;
     reservar_sem_epoca) ANC="     SET efetivacao_lock_at = p_lock_ts,
          efetivacao_epoca   = n.efetivacao_epoca + 1
    WHERE"; SUB="     SET efetivacao_lock_at = p_lock_ts,
