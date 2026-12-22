@@ -12,9 +12,10 @@ PGVER=17
 PGBIN="/opt/homebrew/opt/postgresql@${PGVER}/bin"
 PORT="${PGPORT_TEST:-5468}"
 SLUG="gate-estoque"
+LOC="${LOCALE_TEST:-C}"   # rodar nos dois: LOCALE_TEST=C e LOCALE_TEST=pt_BR.UTF-8
 DATA="$(mktemp -d "/tmp/pgtest-${SLUG}.XXXXXX")/data"
 RODADA="$(dirname "$DATA")"   # dir ÚNICO desta rodada (o trap apaga): temporário mora aqui, nunca em /tmp/<nome-fixo>
-export LC_ALL=C LANG=C
+export LC_ALL="$LOC" LANG="$LOC"
 MIG="$REPO_ROOT/db/embalagem-motor-rpc.sql"   # fixture VIVA: galão + gate estoque-não-confirmado
 
 [ -x "$PGBIN/initdb" ] || { echo "postgresql@${PGVER} ausente"; exit 1; }
@@ -24,7 +25,7 @@ mkdir -p "/opt/homebrew/lib/postgresql@${PGVER}"
 cp -Rn "$CELLAR"/lib/postgresql/. "/opt/homebrew/lib/postgresql@${PGVER}/" 2>/dev/null || true
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$(dirname "$DATA")"; }
 trap cleanup EXIT
-"$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale=C >/dev/null
+"$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale="$LOC" >/dev/null
 "$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp" -l "/tmp/pg-${SLUG}.log" -w start >/dev/null
 "$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres prove
 P()  { "$PGBIN/psql" -X -p "$PORT" -h /tmp -U postgres -d prove -v ON_ERROR_STOP=1 "$@"; }
@@ -328,6 +329,98 @@ falsify "data-null-some" \
 falsify "inativo-vota-retrato" \
   's/AND COALESCE(ssg.ativo_no_omie, true) = true)\( *AS grupo_retrato_fora_do_sync\)/)\1/' \
   'conta 600001' "1"
+
+# ── [RETRATO VELHO ALTO] + [MEMBRO INATIVO VELHO] (2026-12-22) os 2 P2 da revisão independente do #4734 ──
+# V*: "acima do ponto" com número de outra época não prova que não precisa comprar → não compra E loga.
+# I*: membro inativo velho não vota no gate, então também não pode somar o número congelado no grupo.
+echo "── retrato velho alto / membro inativo velho ──"
+P -q <<'SQL'
+CREATE TEMP TABLE s (anc bigint, gal bigint, nome text, anc_fis numeric, anc_idade interval, gal_fis numeric, gal_pend numeric,
+                     gal_idade interval, gal_ativo boolean);
+INSERT INTO s VALUES
+ (710001, NULL,  'V1 LINHA VELHA ALTA',          90, '30 days', NULL, NULL, NULL, NULL),    -- não compra + LOGA
+ (710002, NULL,  'V2 LINHA FRESCA ALTA',         90, '0',       NULL, NULL, NULL, NULL),    -- controle: não compra, NÃO loga
+ (710003, 710013,'V3 GRUPO ATIVO VELHO ALTO',     0, '0',         90,    0, '30 days', true), -- não compra + LOGA grupo
+ (710004, NULL,  'V4 LINHA 23H ALTA',            90, '23 hours', NULL, NULL, NULL, NULL),   -- dentro do limiar: não loga
+ (710005, 710015,'V5 ANCORA VELHA EM GRUPO',     90, '30 days',    0,    0, '0', true),     -- a âncora também é membro: LOGA grupo
+ (720001, 720011,'I1 INATIVO VELHO FISICO',       0, '0',         90,    0, '30 days', false), -- COMPRA 10
+ (720002, 720012,'I2 INATIVO VELHO PENDENTE',     0, '0',          0,   90, '30 days', false), -- COMPRA 10
+ (720003, 720013,'I3 INATIVO FRESCO',             0, '0',         90,    0, '0', false),     -- saldo existe: não compra, não loga
+ (720004, 720014,'I4 INATIVO VELHO INV FRESCA',   0, '0',         90,    0, '30 days', false), -- a posição fresca (4) conta: COMPRA 6
+ (720005, 720015,'I5 INATIVO VELHO INV VELHA',    0, '0',         90,    0, '30 days', false), -- posição congelada não conta: COMPRA 10
+ (720006, 720016,'I6 INATIVO VELHO A CAMINHO',    0, '0',         90,    0, '30 days', false), -- pedido de 3 d conta, o de 20 d não: COMPRA 6
+ (720007, 720017,'I7 INATIVO VELHO NO PORTAL',    0, '0',         90,    0, '30 days', false); -- no portal sem nº Omie há 20 d: conta, COMPRA 6
+INSERT INTO omie_products (omie_codigo_produto, account, descricao, familia, ativo, tipo_produto)
+ SELECT anc,'oben',nome,'Concentrados',true,'00' FROM s UNION ALL
+ SELECT gal,'oben',nome||' GALAO','Concentrados',true,'00' FROM s WHERE gal IS NOT NULL;
+INSERT INTO sku_parametros (empresa, sku_codigo_omie, sku_descricao, fornecedor_nome, ponto_pedido, estoque_maximo, habilitado_reposicao_automatica, tipo_reposicao)
+ SELECT 'OBEN',anc,nome,'Sayerlack',5,10,true,'automatica' FROM s;
+INSERT INTO sku_estoque_atual (empresa, sku_codigo_omie, estoque_fisico, estoque_pendente_entrada, fonte_sync, ultima_sincronizacao)
+ SELECT 'OBEN',anc::text,anc_fis,0,'ListarPosEstoque',now()-anc_idade FROM s UNION ALL
+ SELECT 'OBEN',gal::text,gal_fis,gal_pend,'ListarPosEstoque',now()-gal_idade FROM s WHERE gal IS NOT NULL;
+INSERT INTO sku_status_omie (empresa, sku_codigo_omie, ativo_no_omie) SELECT 'OBEN',gal::text,gal_ativo FROM s WHERE gal IS NOT NULL;
+INSERT INTO sku_embalagem_equivalencia (empresa, grupo_id, sku_codigo_omie, fator_para_base, ativo)
+ SELECT 'oben', md5(anc::text)::uuid, anc::text, 1, true FROM s WHERE gal IS NOT NULL UNION ALL
+ SELECT 'oben', md5(anc::text)::uuid, gal::text, 4, true FROM s WHERE gal IS NOT NULL;
+INSERT INTO inventory_position (omie_codigo_produto, account, saldo, cmc, synced_at) VALUES
+ (720014,'vendas', 4,50, now()), (720015,'vendas',90,50, now() - interval '30 days');
+WITH p AS (INSERT INTO pedido_compra_sugerido (empresa, fornecedor_nome, data_ciclo, status, status_envio_portal, portal_protocolo, omie_pedido_compra_numero)
+  VALUES ('OBEN','Sayerlack',CURRENT_DATE-3 ,'disparado',NULL,NULL,'N3'),
+         ('OBEN','Sayerlack',CURRENT_DATE-20,'disparado',NULL,NULL,'N20'),
+         ('OBEN','Sayerlack',CURRENT_DATE-20,'disparado','sucesso_portal','PROTO',NULL) RETURNING id, omie_pedido_compra_numero n)
+INSERT INTO pedido_compra_item (pedido_id, sku_codigo_omie, qtde_final)
+ SELECT id, CASE WHEN n IS NULL THEN '720017' ELSE '720016' END, CASE n WHEN 'N20' THEN 20 ELSE 1 END FROM p;
+TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;
+SQL
+qtd() { Pq -c "SELECT COALESCE(sum(i.qtde_final),0)::int FROM pedido_compra_item i JOIN pedido_compra_sugerido s ON s.id=i.pedido_id WHERE i.sku_codigo_omie='$1' AND $G;"; }
+run_ciclo
+eq "V1 linha velha alta NÃO compra"        "$(conta 710001)" "0"
+eq "V1 linha velha alta LOGA"              "$(log_conta 710001)" "1"
+eq "V1 motivo=linha_retrato"               "$(log_motivo 710001)" "linha_retrato_fora_do_sync"
+eq "V2 fresca alta não compra"             "$(conta 710002)" "0"
+eq "V2 fresca alta NÃO loga"               "$(log_conta 710002)" "0"
+eq "V3 grupo com membro velho alto NÃO compra" "$(conta 710003)" "0"
+eq "V3 motivo=grupo_retrato"               "$(log_motivo 710003)" "grupo_membro_retrato_fora_do_sync"
+eq "V4 23h alta NÃO loga"                  "$(log_conta 710004)" "0"
+eq "V5 âncora velha em grupo loga grupo"   "$(log_motivo 710005)" "grupo_membro_retrato_fora_do_sync"
+eq "V* suprimidos_n do marcador = log"     "$(Pq -c 'SELECT (SELECT suprimidos_n FROM reposicao_motor_run) = (SELECT count(*) FROM reposicao_estoque_nao_confirmado_log);')" "t"
+eq "I1 físico velho de inativo não soma"   "$(qtd 720001)" "10"
+eq "I1 não logou"                          "$(log_conta 720001)" "0"
+eq "I2 pendente velho de inativo não soma" "$(qtd 720002)" "10"
+eq "I3 inativo fresco segue somando"       "$(qtd 720003)" "0"
+eq "I3 não logou"                          "$(log_conta 720003)" "0"
+eq "I4 posição fresca do inativo conta"    "$(qtd 720004)" "6"
+eq "I5 posição velha do inativo não conta" "$(qtd 720005)" "10"
+eq "I6 a caminho: 3 d conta, 20 d não"     "$(qtd 720006)" "6"
+eq "I7 no portal sem nº Omie conta"        "$(qtd 720007)" "6"
+
+# As PÓS da fixture barram a sabotagem do texto que elas pinam: aqui elas saem, para a prova medir COMPORTAMENTO.
+falsify_sem_pos() { # $1 desc | $2 programa perl (1 troca exata) | $3 valor | $4 são
+  perl -0pe 's/DO \$pos_rva\$.*?\$pos_rva\$;//s; s/DO \$pos_rf\$.*?\$pos_rf\$;//s;' "$MIG" > "$RODADA/base-sab.sql"
+  if ! perl -0pe "\$n = $2; END { exit(\$n == 1 ? 0 : 3) }" "$RODADA/base-sab.sql" > "$RODADA/mig-gate-sab.sql"; then
+    bad "FALSIFY $1 — a sabotagem não casou exatamente 1 vez"; return
+  fi
+  P -q -f "$RODADA/base-sab.sql" >/dev/null   # CONTROLE: sem as PÓS e sem sabotagem o valor é o são
+  P -q -c "TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;" >/dev/null; run_ciclo
+  local ctl; ctl="$(eval "$3")"
+  P -q -f "$RODADA/mig-gate-sab.sql" >/dev/null
+  P -q -c "TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;" >/dev/null; run_ciclo
+  local got; got="$(eval "$3")"
+  if [ "$ctl" = "$4" ] && [ "$got" != "$4" ]; then ok "FALSIFY $1 (são=$ctl → furado=$got)"; else bad "FALSIFY $1 — controle=$ctl furado=$got (são=$4)"; fi
+  P -q -f "$MIG" >/dev/null
+}
+falsify_sem_pos "gatilho-cego-ao-velho" 's/OR COALESCE\(CASE WHEN dw\.estoque_fonte/OR false AND COALESCE(CASE WHEN dw.estoque_fonte/' 'log_conta 710001' "1"
+falsify_sem_pos "log-so-qtde-positiva"  's/\(sn\.qtde_sugerida > 0 OR sn\.retrato_fora_do_sync\)/(sn.qtde_sugerida > 0)/' 'log_conta 710001' "1"
+falsify_sem_pos "gatilho-cego-ao-grupo" 's/ELSE ge\.grupo_retrato_fora_do_sync END,\n/ELSE false END,\n/' 'log_conta 710003' "1"
+falsify_sem_pos "loga-todo-mundo"       's/(OR COALESCE\(CASE WHEN dw\.estoque_fonte)/OR true $1/ && s/COALESCE\(b\.grupo_retrato_fora_do_sync, b\.linha_retrato_fora_do_sync\) AS/true AS/ && s/b\.linha_nao_confirmada OR b\.linha_retrato_fora_do_sync\) AS suprimido/true) AS suprimido/' 'log_conta 710002' "0"
+falsify_sem_pos "inativo-velho-soma"    's/(COALESCE\(ssg\.ativo_no_omie, true\) = false)/$1 AND false/' 'qtd 720001' "10"
+falsify_sem_pos "pendente-velho-soma"   's/CASE WHEN mi\.inativo_velho THEN 0 ELSE COALESCE\(sea\.estoque_pendente_entrada, 0\) END/COALESCE(sea.estoque_pendente_entrada, 0)/' 'qtd 720002' "10"
+falsify_sem_pos "inativo-fresco-some"   's/= false\n\s+AND COALESCE\(sea\.ultima_sincronizacao < v_retrato_ref - INTERVAL .24 hours., false\) AS inativo_velho/= false AS inativo_velho/' 'qtd 720003' "0"
+falsify_sem_pos "inv-fresca-ignorada"   's/THEN GREATEST\(COALESCE\(inv\.saldo, 0\), 0\)/THEN 0/' 'qtd 720004' "6"
+falsify_sem_pos "inv-velha-conta"       's/WHEN inv\.synced_at >= v_retrato_ref - INTERVAL .24 hours. THEN/WHEN true THEN/' 'qtd 720005' "10"
+falsify_sem_pos "voo-corte-congelado"   's/THEN et\.qtde_ref ELSE et\.qtde END/THEN et.qtde ELSE et.qtde END/' 'qtd 720006' "6"
+falsify_sem_pos "voo-do-inativo-some"   's/THEN et\.qtde_ref ELSE et\.qtde END/THEN 0 ELSE et.qtde END/' 'qtd 720006' "6"
+falsify_sem_pos "portal-some"           's/\n\s+OR \(pcs2\.status_envio_portal IN \(.sucesso_portal.,.enviado_portal.\) AND pcs2\.portal_protocolo IS NOT NULL\n\s+AND pcs2\.omie_pedido_compra_numero IS NULL\)\) AS qtde_ref/) AS qtde_ref/' 'qtd 720007' "6"
 
 # RELATIVO: o sync inteiro parado (tudo 60 d mais velho) NÃO suprime todo mundo — só quem ficou para trás DELE.
 P -q -c "UPDATE sku_estoque_atual SET ultima_sincronizacao = ultima_sincronizacao - interval '60 days';" >/dev/null
