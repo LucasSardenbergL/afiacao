@@ -8,6 +8,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isStaff: false }) }
 vi.mock('@/components/reposicao/embalagem/useMembrosRetrato', () => ({
   useMembrosRetrato: () => ({ data: { ativos: [], desativados: [] }, isError: false }),
 }));
+vi.mock('@/components/reposicao/embalagem/EmbalagensDesativadas', () => ({ EmbalagensDesativadas: () => null }));
 vi.mock('@/components/reposicao/embalagem/PrecoEmbalagemDialog', () => ({ PrecoEmbalagemDialog: () => null }));
 vi.mock('@/components/reposicao/embalagem/useEmbalagemConsulta', () => ({
   useEmbalagemConsulta: () => ({ grupos: [grupo.atual], limiar: 5, isLoading: false, isError: false }),

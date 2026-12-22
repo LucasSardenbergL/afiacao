@@ -227,19 +227,18 @@ describe('v1.1 — crédito de reposição da sobra', () => {
     expect(r.dias_escoamento_sobra).toBeNull();
   });
 
-  // Decisão do founder (2026-06-11, spec §14.2): sem demanda registrada, recomenda
-  // pela embalagem mais barata por unidade-base (o item gira — consumo interno oculto),
-  // com aviso. NÃO banca crédito (sem escoamento estimável) → economia_vs_alternativa 0.
-  it('sem demanda: recomenda pelo menor custo/base (GL) com aviso, sem inventar economia', () => {
+  // Decisão do founder (2026-12-22, spec §14.3, revoga a §14.2): sem giro atual a sobra não vale nada,
+  // então vence o menor custo no caixa, e a economia é a diferença de caixa.
+  it('sem demanda: recomenda o menor custo de hoje (QT) com aviso, sem creditar a sobra', () => {
     const r = escolherEmbalagemEconomica({
       necessidade_base: 1,
       opcoes: [QT_WP01, GL_WP01],
       params: paramsWP01({ demanda_base_diaria: null }),
     });
-    expect(r.recomendada).toBe('GL_WP01'); // 76,62/base < 81,71/base
+    expect(r.recomendada).toBe('QT_WP01'); // R$ 81,71 hoje < R$ 306,50 hoje
     expect(r.flags).toContain('escoamento_nao_estimado');
     expect(r.flags).not.toContain('sobra_antecipa_compra'); // não banca sem demanda
-    expect(r.economia_vs_alternativa).toBe(0); // sem escoamento, não afirma R$ economizado
+    expect(r.economia_vs_alternativa).toBeCloseTo(306.4977 - 81.7068, 6);
     expect(r.capital_estimado).toBeNull();
   });
 
