@@ -38,6 +38,7 @@ export interface NfeEstado {
   concluir_recebimento_ok: boolean | null;
   efetivacao_erro: string | null;
   armazem: string | null;
+  confirmacao_intencao_id: string | null;
 }
 
 export interface LinhaEstado {
@@ -63,7 +64,7 @@ export function validarEstado(r: RespostaEstado, nfeId: string, teto = HISTORICO
   const n = obj(d.nfe);
   if (!n) throw new Error("ler_estado_efetivacao_nfe: resposta sem NF");
   if (n.id !== nfeId) throw new Error("ler_estado_efetivacao_nfe: a NF devolvida não é a do pedido");
-  for (const c of ["numero_nfe", "status", "chave_acesso", "efetivacao_erro", "armazem"]) {
+  for (const c of ["numero_nfe", "status", "chave_acesso", "efetivacao_erro", "armazem", "confirmacao_intencao_id"]) {
     if (!(c in n) || !txtOuNulo(n[c])) throw new Error(`ler_estado_efetivacao_nfe: NF com ${c} fora do contrato`);
   }
   for (const c of ["alterar_recebimento_ok", "alterar_etapa_ok", "concluir_recebimento_ok"]) {

@@ -29,7 +29,7 @@
 // Toda consulta repetida espera a trégua desde a ÚLTIMA chamada do mesmo método (de qualquer
 // parâmetro); a espera que passaria do prazo desta execução vira "adiada" (parcial, retomável) — nunca
 // timeout. A reconsulta final (juiz) saiu do caminho síncrono: 2×61s não cabem; quem confirma é o
-// "Reprocessar" (e, no PR C, o status durável + reconciliação). Sucesso de escrita exige cCodStatus "0"
+// cron de confirmação (confirmacao.ts, 1.5-C2b-ii) ou o "Já recebida no Omie?", e o juiz é o banco. Sucesso de escrita exige cCodStatus "0"
 // explícito e o nIdReceb ecoado (P1.9).
 //
 // Recusa ANTES de escrever não muda o `status` da NF — grava só `efetivacao_erro` e o ledger. Antes,
@@ -39,8 +39,9 @@
 // `estado_nao_gravado` — a próxima chamada consulta antes de escrever.
 import { statusHttpEfetivacao } from "./resposta.ts";
 import {
-  IMPRESSAO_VERSAO, impressaoDaLeitura, type ItemLido, JUSTIFICATIVA_MIN, leituraConclusiva, lerPedidoAceite, lidoDoAceite, mesmaLeitura, proposta,
+  IMPRESSAO_VERSAO, impressaoDaLeitura, type ItemLido, JUSTIFICATIVA_MIN, leituraConclusiva, lerPedidoAceite, lidoDoAceite, mesmaLeitura, proposta, type PropostaAceite,
 } from "./aceite.ts";
+import { type LeituraJuiz, leituraParaJuiz, type ResultadoJuiz } from "./juiz.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import {
   ARMAZENS_COM_ESCRITA, asRecord, asStr, avaliarLoteDoProduto, classificarRespostaEscrita, classificarRespostaOmie, confrontarAntesDoSet, confrontarComPretendidos,
@@ -50,7 +51,7 @@ import {
 } from "./regras.ts";
 
 /** TTL do lock. Cada chamada ao Omie pode levar até 140s; a posse é conferida antes de cada escrita. */
-const LOCK_TTL_MIN = 10;
+export const LOCK_TTL_MIN = 10;
 /** Trégua anti-redundância do Omie (~60s) — por MÉTODO e conta, não só para a chamada idêntica. */
 const TREGUA_MS = 61_000;
 /**
@@ -108,7 +109,7 @@ export function ehMotivoReceberManualObsoleto(txt: string | null | undefined): b
 }
 const MSG_LEITURA_INCOMPLETA = "não consegui ler o histórico desta NF — NÃO receba no Omie sem conferir lá antes; tente de novo em instantes";
 const MSG_RECEBIDA_TROCA = 'o Omie mostrou esta NF recebida — NÃO receba de novo; use "Já recebida no Omie?" para reconciliar';
-const MSG_AGUARDANDO_CONFIRMACAO = "ConcluirRecebimento aceito pelo Omie — confirmação pendente: use Reprocessar em 1 minuto";
+const MSG_AGUARDANDO_CONFIRMACAO = "ConcluirRecebimento aceito pelo Omie — confirmação pendente: o app confirma sozinho em alguns minutos. NÃO receba manualmente no Omie; \"Já recebida no Omie?\" confere na hora";
 const MSG_CONCLUIR_NAO_ENVIADO = "a conclusão anterior NÃO foi enviada ao Omie e um novo pedido ainda não é possível pelo app — receba a NF no Omie e use \"Já recebida no Omie?\"";
 const MSG_CONCLUIR_SEM_DESFECHO = "conclusão anterior sem desfecho — não reenviada; confira no Omie e use \"Já recebida no Omie?\"";
 const MSG_CONCLUSAO_PEDIDA = "o app já pediu a conclusão desta NF e o Omie ainda não mostra recebida — NÃO receba manualmente no Omie; tente de novo em 1 minuto";
@@ -150,6 +151,8 @@ export interface NfeRow {
   efetivacao_erro: string | null;
   /** `warehouses.code` da NF. */
   armazem: string | null;
+  /** Intenção do Concluir AUTORIZADA à espera de confirmação (1.5-C2b-ii): preenchida, quem promove é o banco. */
+  confirmacao_intencao_id: string | null;
 }
 
 export interface LinhaLedger {
@@ -221,6 +224,11 @@ export interface RepoEfetivacao {
    */
   aceitarDivergencia(posse: Posse, tentativa: number, pedido: { justificativa: string; impressao: string; impressaoVersao: number; lido: ItemLido[] }):
     Promise<{ tipo: "aceito"; concluirSemDesfecho: boolean } | { tipo: "recusado"; codigo: string; erro: string } | null>;
+  /**
+   * O banco julga a NF armada (RPC `resolver_confirmacao_nfe`): status, motivo, ledger e confirmação numa transação.
+   * `null` = posse perdida (nada mudou); lança = recusado ou resposta perdida (pode ter gravado).
+   */
+  resolverConfirmacao(posse: Posse, tentativa: number, intencaoId: string, leitura: LeituraJuiz): Promise<ResultadoJuiz | null>;
   /**
    * UPDATE condicionado ao lock E à época (`.eq(efetivacao_epoca)`, 1.5-C2b-i); lança se o banco recusou ou se ≠ 1 linha.
    * `statusEsperado`: compare-and-update — falha se o status mudou desde a leitura (conferência concorrente).
@@ -872,37 +880,63 @@ async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: 
       await registrar({ operacao: "reconciliado", sucesso: true, fase: "resultado", detalhe: { ja_efetivada: true } });
       return responder({ success: true, modo: "reconciliado" });
     }
+    // Aceite só com pedido legível, identidade íntegra e leitura conclusiva — o banco confere tudo de novo.
+    const lido = pretendidosConfiaveis ? leituraConclusiva(estado) : null;
+    const montarOferta = async (): Promise<PropostaAceite | null> => {
+      if (!pretendidosConfiaveis || !lido) return null;
+      const semDesfecho = concluirPedidoHist && !historico.some((r) => r.operacao === "concluir_recebimento" && r.fase === "resultado" &&
+        (r.sucesso === true || asRecord(r.detalhe).benigno === true));
+      return proposta(await impressaoDaLeitura(lido), pretendidosConfiaveis, lido, semDesfecho);
+    };
+    const processarAceite = async (pedido: NonNullable<PedidoAceite>, oferta: PropostaAceite | null, divergencias: string[]): Promise<RespostaFluxo> => {
+      const recusarAceite = async (modo: string, erro: string, extra: Record<string, unknown> = {}): Promise<RespostaFluxo> => {
+        await registrar({ operacao: "aceitar_divergencia", sucesso: false, erro, fase: "resultado", detalhe: { modo } });
+        return responder({ success: false, modo, erro, ...extra });
+      };
+      if (!oferta || !lido) return await recusarAceite("aceite_recusado", `a leitura do Omie não permite o aceite: ${divergencias.join(" | ")}`);
+      if (oferta.impressao !== pedido.impressao) {
+        return await recusarAceite("divergencia_mudou", "o Omie mostra números diferentes dos que você conferiu — confira de novo antes de aceitar", { aceite: oferta });
+      }
+      let r: Awaited<ReturnType<RepoEfetivacao["aceitarDivergencia"]>>;
+      try {
+        r = await repo.aceitarDivergencia(posse, tentativa, { justificativa: pedido.justificativa, impressao: oferta.impressao, impressaoVersao: IMPRESSAO_VERSAO, lido });
+      } catch (e) {
+        console.error("[omie-nfe-recebimento] aceite sem resposta do banco:", msgErro(e));
+        return await recusarAceite("aceite_nao_confirmado", 'não sei se o aceite foi gravado: espere 1 minuto e atualize a lista. Se a NF não aparecer como "Efetivado com divergência", aceite de novo');
+      }
+      if (!r) return await recusarAceite("aceite_recusado", "outra execução assumiu esta NF — tente de novo");
+      if (r.tipo === "recusado") return await recusarAceite("aceite_recusado", r.erro);
+      return responder({ success: true, modo: "divergencia_aceita", concluir_sem_desfecho: r.concluirSemDesfecho });
+    };
+    /**
+     * NF ARMADA (Concluir autorizado, 1.5-C2b-ii): o banco decide e grava, e a guarda RCB31 recusa o UPDATE direto.
+     * A oferta de aceite segue o desfecho do BANCO, não o confronto da edge: se as duas réguas discordarem, a NF
+     * divergente ainda tem saída (revisão Fable P1-1).
+     */
+    const armada = nfe.confirmacao_intencao_id;
+    const julgarNoBanco = async (intencaoId: string): Promise<RespostaFluxo> => {
+      let j: ResultadoJuiz | null;
+      try {
+        j = await repo.resolverConfirmacao(posse, tentativa, intencaoId, leituraParaJuiz(estado));
+      } catch (e) {
+        return estadoNaoGravado("NF recebida no Omie", e);
+      }
+      if (!j) return responder({ success: false, modo: "recusado", erro: "outra execução assumiu esta NF — tente de novo" });
+      if (j.desfecho === "confirmada") return responder({ success: true, modo: "reconciliado" });
+      const divergencias = [...j.diferencas, ...j.inconclusivos];
+      const oferta = j.desfecho === "divergente" ? await montarOferta() : null;
+      if (pedidoAceite) return await processarAceite(pedidoAceite, oferta, divergencias);
+      return responder({ success: false, modo: "efetivacao_parcial", divergencias, confirmacao: j.desfecho, ...(oferta ? { aceite: oferta } : {}) });
+    };
     if (appJaEscreveu) {
       // O app escreveu nesta NF: "recebida" só vale com o que o app pediu.
       const conf = pretendidosConfiaveis
         ? confrontarComPretendidos(estado, { nIdReceb, chaveAcesso, pretendidos: pretendidosConfiaveis, recebido: "S" })
         : { confirmado: false, divergencias: [MSG_SEM_INTENCAO_CONFIAVEL] };
       if (!conf.confirmado) {
-        // Aceite só com pedido legível, identidade íntegra e leitura conclusiva — o banco confere tudo de novo.
-        const lido = pretendidosConfiaveis ? leituraConclusiva(estado) : null;
-        const semDesfecho = concluirPedidoHist && !historico.some((r) => r.operacao === "concluir_recebimento" && r.fase === "resultado" &&
-          (r.sucesso === true || asRecord(r.detalhe).benigno === true));
-        const oferta = pretendidosConfiaveis && lido ? proposta(await impressaoDaLeitura(lido), pretendidosConfiaveis, lido, semDesfecho) : null;
-        if (pedidoAceite) {
-          const recusarAceite = async (modo: string, erro: string, extra: Record<string, unknown> = {}): Promise<RespostaFluxo> => {
-            await registrar({ operacao: "aceitar_divergencia", sucesso: false, erro, fase: "resultado", detalhe: { modo } });
-            return responder({ success: false, modo, erro, ...extra });
-          };
-          if (!oferta || !lido) return await recusarAceite("aceite_recusado", `a leitura do Omie não permite o aceite: ${conf.divergencias.join(" | ")}`);
-          if (oferta.impressao !== pedidoAceite.impressao) {
-            return await recusarAceite("divergencia_mudou", "o Omie mostra números diferentes dos que você conferiu — confira de novo antes de aceitar", { aceite: oferta });
-          }
-          let r: Awaited<ReturnType<RepoEfetivacao["aceitarDivergencia"]>>;
-          try {
-            r = await repo.aceitarDivergencia(posse, tentativa, { justificativa: pedidoAceite.justificativa, impressao: oferta.impressao, impressaoVersao: IMPRESSAO_VERSAO, lido });
-          } catch (e) {
-            console.error("[omie-nfe-recebimento] aceite sem resposta do banco:", msgErro(e));
-            return await recusarAceite("aceite_nao_confirmado", 'não sei se o aceite foi gravado: espere 1 minuto e atualize a lista. Se a NF não aparecer como "Efetivado com divergência", aceite de novo');
-          }
-          if (!r) return await recusarAceite("aceite_recusado", "outra execução assumiu esta NF — tente de novo");
-          if (r.tipo === "recusado") return await recusarAceite("aceite_recusado", r.erro);
-          return responder({ success: true, modo: "divergencia_aceita", concluir_sem_desfecho: r.concluirSemDesfecho });
-        }
+        const oferta = await montarOferta();
+        if (pedidoAceite) return await processarAceite(pedidoAceite, oferta, conf.divergencias);
+        if (armada) return await julgarNoBanco(armada);
         await registrar({ operacao: "reconciliado", sucesso: false, erro: conf.divergencias.join(" | "), fase: "resultado", detalhe: { com_intencao: true } });
         try {
           await repo.atualizarNfe(posse, { status: "efetivacao_parcial", efetivacao_erro: motivo(resumirErros(conf.divergencias.map((d) => ({ operacao: "reconsulta", erro: d })))) }, nfe.status ?? "");
@@ -912,6 +946,7 @@ async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: 
         return responder({ success: false, modo: "efetivacao_parcial", divergencias: conf.divergencias, ...(oferta ? { aceite: oferta } : {}) });
       }
     }
+    if (armada) return await julgarNoBanco(armada);
     try {
       // Compare-and-update pelo status lido (Codex P1.4): se a conferência mudou a NF no meio (ex.: virou
       // divergencia), o UPDATE não pega e nada é sobrescrito.
