@@ -12,12 +12,15 @@ import type { AbaMercado } from "../mercado/abas";
 export type DiagnosticoVazio = {
   promocoesVigentes: number;
   promocoesFuturas: number;
-  /** data_fim (ISO) da campanha ativa/encerrada que JÁ terminou mais recente; `null` = nenhuma terminou. */
+  /** data_fim (ISO) da campanha ativa/encerrada já iniciada mais recente; `null` = nenhuma começou. */
   ultimaPromocaoFim: string | null;
+  /** A última foi encerrada à mão com data_fim ainda por vir: a data é o PRAZO, não quando terminou. */
+  ultimaEncerradaAntes: boolean;
   /** Campanhas em qualquer estado — distingue "nenhuma cadastrada" de "nenhuma terminou ainda". */
   campanhasTotal: number;
-  /** Rascunho/negociando: o upload de PDF cria aqui — o passo é revisar e ativar, não cadastrar. */
-  campanhasRascunho: number;
+  /** Rascunho/negociando com data_fim ≥ hoje. Vencida não conta: ativá-la não gera nada (o motor exige
+   *  hoje ≤ data_fim), e prod tinha 2 rascunhos vencidos em 30/04/2026 anunciados como pendentes. */
+  campanhasAtivaveis: number;
   /** Aumentos no MESMO recorte do motor (v_sku_aumento_vigente): estado ativo/vigente, item ativo e
    *  confirmado, vigência efetiva ≥ hoje−7. Contar só por estado afirmava "há aumento" com aumento morto. */
   aumentosVigentes: number;
@@ -41,6 +44,8 @@ const GENERICA: ExplicacaoVazio = {
   ],
 };
 
+const CONFIRA = "Confira se os itens estão confirmados e vinculados a SKUs/famílias do Omie.";
+
 /** Puro: monta o porquê a partir do diagnóstico. `null` (leitura falhou/pendente) → texto genérico. */
 export function explicarVazio(d: DiagnosticoVazio | null): ExplicacaoVazio {
   if (!d) return GENERICA;
@@ -49,20 +54,24 @@ export function explicarVazio(d: DiagnosticoVazio | null): ExplicacaoVazio {
 
   if (d.promocoesVigentes === 0) {
     let m = "Nenhuma promoção vigente";
-    if (d.ultimaPromocaoFim) m += ` (a última terminou em ${formatDate(d.ultimaPromocaoFim)})`;
-    else if (d.campanhasTotal === 0) m += " (nenhuma campanha cadastrada)";
+    if (d.ultimaPromocaoFim) {
+      m += d.ultimaEncerradaAntes
+        ? ` (a última foi encerrada antes do prazo, ${formatDate(d.ultimaPromocaoFim)})`
+        : ` (a última terminou em ${formatDate(d.ultimaPromocaoFim)})`;
+    }
+    if (!d.ultimaPromocaoFim && d.campanhasTotal === 0) m += " (nenhuma campanha cadastrada)";
     if (d.promocoesFuturas > 0) {
       m += d.promocoesFuturas === 1 ? "; 1 campanha começa em breve" : `; ${d.promocoesFuturas} campanhas começam em breve`;
     }
-    if (d.campanhasRascunho > 0) {
-      m += d.campanhasRascunho === 1
-        ? "; 1 campanha em rascunho aguarda ativação"
-        : `; ${d.campanhasRascunho} campanhas em rascunho aguardam ativação`;
+    if (d.campanhasAtivaveis > 0) {
+      m += d.campanhasAtivaveis === 1
+        ? "; 1 campanha ainda no prazo aguarda ativação"
+        : `; ${d.campanhasAtivaveis} campanhas ainda no prazo aguardam ativação`;
     }
     motivos.push(m);
     acoes.push(
-      d.campanhasRascunho > 0
-        ? { rotulo: "Revisar rascunhos", aba: "promocoes" }
+      d.campanhasAtivaveis > 0
+        ? { rotulo: "Revisar campanhas", aba: "promocoes" }
         : { rotulo: "Cadastrar promoção", aba: "promocoes" },
     );
   }
@@ -86,7 +95,7 @@ export function explicarVazio(d: DiagnosticoVazio | null): ExplicacaoVazio {
       titulo: "Nenhum SKU afetado hoje",
       descricao:
         `Há ${d.promocoesVigentes} promoção(ões) vigente(s) e ${d.aumentosVigentes} aumento(s) vigente(s), mas nenhum ` +
-        "SKU com estoque gerido foi afetado. Confira o vínculo dos itens com SKUs/famílias do Omie.",
+        `SKU com estoque gerido foi afetado. ${CONFIRA}`,
       acoes: [
         { rotulo: "Ver promoções", aba: "promocoes" },
         { rotulo: "Ver aumentos", aba: "aumentos" },
@@ -95,9 +104,18 @@ export function explicarVazio(d: DiagnosticoVazio | null): ExplicacaoVazio {
   }
 
   const frase = motivos.join(" e ");
+  // Só um lado falta: o outro EXISTE e também não gerou nada — dizer "nem desconto nem aumento" seria falso.
+  let fecho = " — sem isso o motor não tem desconto nem aumento para capturar.";
+  if (d.promocoesVigentes > 0) {
+    fecho = `. Há ${d.promocoesVigentes} promoção(ões) vigente(s), mas nenhum SKU foi afetado. ${CONFIRA}`;
+    acoes.push({ rotulo: "Ver promoções", aba: "promocoes" });
+  } else if (d.aumentosVigentes > 0) {
+    fecho = `. Há ${d.aumentosVigentes} aumento(s) vigente(s), mas nenhum SKU foi afetado. ${CONFIRA}`;
+    acoes.push({ rotulo: "Ver aumentos", aba: "aumentos" });
+  }
   return {
     titulo: "Nenhuma oportunidade ativa",
-    descricao: `${frase.charAt(0).toUpperCase()}${frase.slice(1)} — sem isso o motor não tem desconto nem aumento para capturar.`,
+    descricao: `${frase.charAt(0).toUpperCase()}${frase.slice(1)}${fecho}`,
     acoes,
   };
 }
@@ -107,6 +125,7 @@ export function useDiagnosticoVazio(empresa: string, enabled: boolean) {
   return useQuery({
     queryKey: ["oportunidades-diagnostico-vazio", empresa],
     enabled,
+    staleTime: 0, // quem ativa uma campanha e volta não pode ler o porquê antigo por 60s
     queryFn: async (): Promise<DiagnosticoVazio> => {
       const hoje = hojeSP();
       const corteVigencia = addDias(hoje, -7);
@@ -119,11 +138,11 @@ export function useDiagnosticoVazio(empresa: string, enabled: boolean) {
           .select("data_fim")
           .eq("empresa", empresa)
           .in("estado", ["ativa", "encerrada"])
-          .lt("data_fim", hoje) // "terminou" é passado — campanha futura ou encerrada antes do fim não entra
+          .lte("data_inicio", hoje) // já começou; futura não é "a última"
           .order("data_fim", { ascending: false })
           .limit(1),
         campanhas(),
-        campanhas().in("estado", ["rascunho", "negociando"]),
+        campanhas().in("estado", ["rascunho", "negociando"]).gte("data_fim", hoje),
         supabase.from("fornecedor_aumento_anunciado").select("id", { count: "exact", head: true }).eq("empresa", empresa),
         // Itens no recorte do motor; a vigência efetiva (COALESCE item→aumento) é resolvida aqui.
         fetchAllPages(
@@ -155,12 +174,14 @@ export function useDiagnosticoVazio(empresa: string, enabled: boolean) {
         // Sem data efetiva o motor também descarta (NULL >= x é falso).
         if (vigencia && vigencia.slice(0, 10) >= corteVigencia) aumentosVigentes.add(it.aumento_id);
       }
+      const ultimaFim = (ult.data?.[0] as { data_fim: string | null } | undefined)?.data_fim ?? null;
       return {
         promocoesVigentes: vig.count as number,
         promocoesFuturas: fut.count as number,
-        ultimaPromocaoFim: (ult.data?.[0] as { data_fim: string | null } | undefined)?.data_fim ?? null,
+        ultimaPromocaoFim: ultimaFim,
+        ultimaEncerradaAntes: ultimaFim != null && ultimaFim.slice(0, 10) >= hoje,
         campanhasTotal: tot.count as number,
-        campanhasRascunho: ras.count as number,
+        campanhasAtivaveis: ras.count as number,
         aumentosVigentes: aumentosVigentes.size,
         aumentosCadastrados: aumTot.count as number,
       };
