@@ -16,6 +16,11 @@ gravam `reconciliado`, `omie_recebida_vista`, Concluir com sucesso, `alterar_rec
 `consulta_resolvida` sobre pendência real (a pendência some da leitura da edge), com autor e data falsos.
 `REVOKE INSERT` barra as cinco operações (42501) e preserva a leitura do papel e a escrita do `service_role`.
 
+**P1b — a mesma falta de saída sem encerramento.** O app conclui, o Omie mostra a NF recebida e divergente, e ninguém
+encerrou antes. Reproduzido no PG17 (2026-12-22, `C` e `pt_BR.UTF-8`, 6/6): sem recebida vista o encerramento passa
+(controle); depois que a edge grava `omie_recebida_vista`, ele é recusado com RCB09, pelo ramo da recebida vista. O
+teste do aceite tem de incluir este cenário.
+
 ## 2. Decisões do Lucas (2026-12-22)
 
 - Aceitar a divergência com registro.
