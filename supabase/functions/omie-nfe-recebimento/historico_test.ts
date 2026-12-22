@@ -3,7 +3,7 @@ import { validarEstado } from "./historico.ts";
 const NFE = "nfe-1";
 const nfe = (over: Record<string, unknown> = {}) => ({
   id: NFE, numero_nfe: "1", status: "conferido", omie_id_receb: 777, chave_acesso: "CH", efetivacao_tentativas: 0,
-  alterar_recebimento_ok: false, alterar_etapa_ok: false, concluir_recebimento_ok: false, efetivacao_erro: null, armazem: "OB",
+  alterar_recebimento_ok: false, alterar_etapa_ok: false, concluir_recebimento_ok: false, efetivacao_erro: null, armazem: "OB", confirmacao_intencao_id: null,
   ...over,
 });
 const linha = (i: number, over: Record<string, unknown> = {}) => ({

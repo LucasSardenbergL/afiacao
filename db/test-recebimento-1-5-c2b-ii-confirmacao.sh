@@ -10,6 +10,7 @@ MIG="$RAIZ/db/2026-12-23-recebimento-1-5-c2b-ii-confirmacao.sql"
 ACEITE="${ACEITE_DIR:-$RAIZ/db}/2026-12-22-recebimento-aceite-divergencia.sql"
 LEDGER="${ACEITE_DIR:-$RAIZ/db}/2026-12-22-recebimento-ledger-sem-insert-sandbox.sql"
 BASE="$RAIZ/db/test-recebimento-1-5-c2b-i-coordenacao.sh"
+VETORES="$RAIZ/supabase/functions/omie-nfe-recebimento/vetores-regua.json"
 MODO_II=normal
 [ "${1:-}" = "--falsificar" ] && MODO_II=falsificar
 [ "${1:-}" = "--imprimir-md5" ] && MODO_II=md5
@@ -33,7 +34,7 @@ aplica() { PGOPTIONS="-c client_min_messages=warning" P -q -1 -f "$1"; }
 aplica "$SQL_REAL" >/dev/null
 P -q <<SQL >/dev/null
 DROP SCHEMA IF EXISTS cron, net, vault CASCADE; CREATE SCHEMA cron; CREATE SCHEMA net; CREATE SCHEMA vault;
-CREATE TABLE cron.job (jobid bigserial PRIMARY KEY, jobname text UNIQUE, schedule text, command text, active boolean DEFAULT true);
+CREATE TABLE cron.job (jobid bigserial PRIMARY KEY, jobname text UNIQUE, schedule text, command text, active boolean DEFAULT true, username text DEFAULT current_user);
 CREATE FUNCTION cron.schedule(job_name text, schedule text, command text) RETURNS bigint LANGUAGE sql AS \$f\$
   INSERT INTO cron.job (jobname, schedule, command) VALUES (\$1, \$2, \$3)
   ON CONFLICT (jobname) DO UPDATE SET schedule = excluded.schedule, command = excluded.command RETURNING jobid \$f\$;
@@ -170,6 +171,34 @@ prova() { # <migration> <rótulo> <banco>
   eq "R22 diferença de 1e-9 ($l) → divergente, como na edge" "$(T "$SR" "SELECT $(RS 1 "{\"1\":{\"nQtdeRecebida\":$l}}")->>'desfecho'")" "divergente"
   eq "R21 unidade em branco no pedido → inconclusiva, nunca erro" "$(T "$SEM_TRG" "UPDATE nfe_efetivacao_tentativas SET detalhe=jsonb_set(detalhe,'{itens,0,unidade_nfe}','\"\"') WHERE id='$I1'" "$COM_TRG" "$SR" "SELECT $(RS 1 '{"1":{"cUnidadeNfe":"UN"}}')->>'desfecho'")" "inconclusiva"
 
+  # As duas réguas discordam (espaço não separável no pedido): divergente no banco ainda tem saída pelo aceite (Fable P1-1).
+  l="$(printf 'a%.0s' $(seq 64))"
+  eq "R23 divergente só no banco → o aceite, na mesma posse, efetiva" "$(T "SET LOCAL session_replication_role=replica" \
+    "UPDATE nfe_efetivacao_tentativas SET created_at=clock_timestamp()-interval '31 minutes', detalhe=jsonb_set(detalhe,'{itens,0,unidade_estoque}',to_jsonb((detalhe #>> '{itens,0,unidade_estoque}')||chr(160))) WHERE nfe_recebimento_id=$A1 AND fase='intencao'" \
+    "UPDATE nfe_efetivacao_tentativas SET detalhe=detalhe||jsonb_build_object('impressao','$l') WHERE nfe_recebimento_id=$A1 AND operacao='omie_recebida_vista'" \
+    "SET LOCAL session_replication_role=origin" "INSERT INTO user_roles VALUES ('$E6','master')" \
+    "CREATE TEMP TABLE lido ON COMMIT DROP AS SELECT jsonb_agg(jsonb_set(i,'{cUnidadeEstoque}',to_jsonb(rtrim(i->>'cUnidadeEstoque',chr(160))))) v FROM jsonb_array_elements($(LEIT 1)->'itensOmie') i" \
+    "CREATE TEMP TABLE juiz ON COMMIT DROP AS SELECT resolver_confirmacao_nfe($A1, $(LK "$A1"), $(EP "$A1"), '$E5'::uuid, 1, '$I1'::uuid, $(LEIT 1)||jsonb_build_object('itensOmie',(SELECT v FROM lido)), NULL, NULL, 'teste') r" \
+    "CREATE TEMP TABLE aceite ON COMMIT DROP AS SELECT aceitar_divergencia_recebimento_nfe($A1, $(LK "$A1"), $(EP "$A1"), '$E5'::uuid, 1, 'conferido na doca com o fornecedor', '$l', 1, (SELECT v FROM lido), '$E6'::uuid, 'teste') r" \
+    "SELECT (SELECT r->>'desfecho' FROM juiz)||':'||((SELECT r FROM aceite) IS NOT NULL)||':'||status||':'||(divergencia_aceita_em IS NOT NULL) FROM nfe_recebimentos WHERE id=$A1")" "divergente:true:efetivado:true"
+  # Vetores da edge (confirmacao_test.ts): a mesma régua dos dois lados. Duas diferenças CONHECIDAS, as duas para o
+  # lado seguro (o banco diz divergente): espaço não separável no pedido (0 de 534 itens na prod em 2026-12-22) e
+  # caixa de letra acentuada, só onde upper() é ASCII (LC_ALL=C; a prod é ICU en-US).
+  l="t"
+  [ "$(Pq -c "SELECT upper('ç')")" = "Ç" ] || l="$l;unidade não ASCII em caixa diferente: divergente"
+  l="$l;unidade com espaço não separável no pedido: divergente"
+  cat > "$WORK/z1.sql" <<'Z1'
+SELECT count(*) >= 25 FROM jsonb_array_elements(:'v'::jsonb);
+SELECT v ->> 'nome' || ': ' || d
+  FROM jsonb_array_elements(:'v'::jsonb) v,
+       LATERAL (SELECT nfe_confrontar_itens_recebimento(v -> 'pedido', v -> 'lido') c) r,
+       LATERAL (SELECT CASE WHEN jsonb_array_length(c -> 'diferencas') > 0 THEN 'divergente'
+                            WHEN (c ->> 'integro')::boolean AND jsonb_array_length(c -> 'inconclusivos') = 0 THEN 'confirmada'
+                            ELSE 'inconclusiva' END d) x
+ WHERE d IS DISTINCT FROM v ->> 'desfecho';
+Z1
+  eq "Z1 paridade edge x banco" "$(Pq -v v="$(cat "$VETORES")" -f "$WORK/z1.sql" 2>&1 | paste -sd';' -)" "$l"
+
   # ── reserva e fechamento ──
   c="UPDATE nfe_recebimentos SET efetivacao_lock_at=NULL WHERE id=$A1"
   eq "V1 reserva consome, sobe a época e traz a identidade" "$(T "$c" "$(VOO 1)" "$SR" "SELECT (r->>'ok')||':'||(r->>'omie_id_receb')||':'||(r->>'armazem')||':'||(r->>'chave_acesso'='${CHP}01')||':'||((r->>'epoca')::bigint=2) FROM (SELECT $(RSV 1) r) s")" "true:9001:OB:true:true"
@@ -244,6 +273,11 @@ prova() { # <migration> <rótulo> <banco>
   espera_sqlstate "L5 sandbox_exec não libera lock" 42501 "SET LOCAL ROLE sandbox_exec; PERFORM liberar_efetivacao_nfe(NULL,NULL,NULL)"
   eq "L6 allowlist exata" "$(Pq -c "SELECT string_agg(DISTINCT CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END||'='||a.privilege_type, ',') FROM pg_class c, LATERAL aclexplode(c.relacl) a WHERE c.relname IN ('nfe_confirmacao','nfe_confirmacao_job') AND a.grantee<>c.relowner")" "claude_ro=SELECT"
 
+  # ── PÓS: dono e papel dos jobs ──
+  P -q -c "ALTER TABLE cron.job ALTER username SET DEFAULT 'outro'" -c "UPDATE cron.job SET username='outro'"
+  aplica "$1" > "$WORK/pre.log" 2>&1 && l=aplicou || l=abortou
+  eq "M0 job que não roda como postgres aborta" "$l:$(grep -c 'POS FALHOU: job que' "$WORK/pre.log" || true)" "abortou:1"
+
   # ── PRÉ ──
   P -q -c "DO \$d\$ BEGIN EXECUTE replace(pg_get_functiondef('ler_estado_efetivacao_nfe'::regproc), 'confirmacao_intencao_id', 'confirmacao_intencao_id_d'); END \$d\$"
   aplica "$1" > "$WORK/pre.log" 2>&1 && l=aplicou || l=abortou
@@ -294,6 +328,7 @@ sabota chave         'R8.leitura.com."cChaveNfe":"x"' "s/AND p_leitura -> 'cChav
 sabota contrato      'R8.leitura.com."extra":1' 's/IF v_chaves IS DISTINCT FROM c_chaves\n/IF false\n/'
 sabota evidencia     "R9" 's/AND t\.execucao_id = p_execucao_id AND t\.epoca = p_epoca\) THEN\n    RAISE EXCEPTION .a recebida/AND t.epoca = p_epoca) THEN\n    RAISE EXCEPTION '"'"'a recebida/'
 sabota intencao      "R10 R11" 's/ OR v_nfe\.confirmacao_intencao_id IS DISTINCT FROM p_intencao_id\n     OR v_nfe\.status IS DISTINCT FROM .efetivacao_parcial. THEN\n    RAISE EXCEPTION .NF em/ THEN\n    RAISE EXCEPTION '"'"'NF em/; s/AND x\.nfe_recebimento_id = p_nfe_id FOR UPDATE;\n  IF NOT FOUND OR c\.estado NOT IN/FOR UPDATE;\n  IF c.estado NOT IN/; s/WHERE t\.id = p_intencao_id AND t\.nfe_recebimento_id = p_nfe_id\n     AND t\.operacao = .concluir_recebimento. AND t\.fase = .intencao.\n     AND t\.detalhe ->> .conta. = upper\(v_code\) AND t\.detalhe ->> .chave. = v_nfe\.chave_acesso\n     AND t\.detalhe ->> .nIdReceb. = v_nfe\.omie_id_receb::text;/WHERE t.id = p_intencao_id;/'
+# shellcheck disable=SC2016  # $1 é o grupo do perl, não do shell
 sabota posse-lock    "R12" 's/(PERFORM 1|SELECT \* INTO v_nfe) FROM public\.nfe_recebimentos n\n   WHERE n\.id = p_nfe_id AND n\.efetivacao_lock_at = p_lock_ts AND/$1 FROM public.nfe_recebimentos n\n   WHERE n.id = p_nfe_id AND/g'
 sabota posse-epoca   "R13" 's/SELECT \* INTO v_nfe FROM public\.nfe_recebimentos n\n   WHERE n\.id = p_nfe_id AND n\.efetivacao_lock_at = p_lock_ts AND n\.efetivacao_epoca = p_epoca/SELECT * INTO v_nfe FROM public.nfe_recebimentos n\n   WHERE n.id = p_nfe_id AND n.efetivacao_lock_at = p_lock_ts/'
 sabota ttl           "R14" "s/IF NOT FOUND OR p_lock_ts < clock_timestamp\(\) - interval '10 minutes' THEN/IF NOT FOUND THEN/"
@@ -324,6 +359,7 @@ sabota vigia-dono    "W5" "s/WHERE t\.nfe_recebimento_id = x\.nfe_recebimento_id
 sabota pula-trava    "K1" 's/         FOR UPDATE SKIP LOCKED;\n      CONTINUE WHEN NOT FOUND;\n      PERFORM 1/         FOR UPDATE;\n      CONTINUE WHEN NOT FOUND;\n      PERFORM 1/'
 sabota acl-tabela    "L6" "s/EXECUTE format\('GRANT SELECT ON %s TO claude_ro', v_tab\);/EXECUTE format('GRANT SELECT ON %s TO claude_ro, authenticated', v_tab);/; s/IF v_fora IS NOT NULL THEN/IF false THEN/"
 sabota acl-funcao    "L2" "s/IF r\.service_role THEN EXECUTE/IF true THEN EXECUTE/; s/IF v_fora <> \(CASE/IF false AND v_fora <> (CASE/"
+sabota pos-job      "M0" "s/AND j\.username IS DISTINCT FROM 'postgres'/AND false/"
 sabota pre-md5       "M1" 's/v_md5 NOT IN \(r\.predecessor, r\.propria\)/false/' mantem
 sabota pre-autorizado "M3" "s/WHERE decisao = 'envio_autorizado'/WHERE false/"
 

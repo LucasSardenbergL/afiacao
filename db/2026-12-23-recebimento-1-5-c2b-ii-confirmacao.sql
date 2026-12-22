@@ -858,9 +858,20 @@ BEGIN
   END LOOP;
   IF (SELECT count(*) FROM cron.job j WHERE j.active AND (j.jobname, j.schedule, j.command) IN (
         ('recebimento-confirmacao-despachar', '*/5 * * * *', 'SELECT public.recebimento_confirmacao_despachar()'),
-        ('recebimento-confirmacao-coletar', '2-59/5 * * * *', 'SELECT public.recebimento_confirmacao_coletar()'))) <> 2 THEN
+        ('recebimento-confirmacao-coletar', '2-59/5 * * * *', 'SELECT public.recebimento_confirmacao_coletar()'))) IS DISTINCT FROM 2 THEN
     RAISE EXCEPTION 'POS FALHOU: agenda dos dois jobs';
   END IF;
+  -- As guardas e os jobs dependem de rodar como `postgres`: dono errado falharia só em runtime.
+  SELECT string_agg(p.proname, ', ') INTO v_fora FROM pg_proc p
+   WHERE p.pronamespace = 'public'::regnamespace AND p.proowner <> 'postgres'::regrole
+     AND p.proname IN ('nfe_efetivacao_controle_guarda', 'autorizar_envio_concluir_nfe', 'ler_estado_efetivacao_nfe',
+       'resolver_confirmacao_nfe', 'reservar_confirmacao_nfe', 'fechar_despacho_confirmacao_nfe', 'liberar_efetivacao_nfe',
+       'nfe_confirmacao_contar', 'nfe_confirmacao_avisar_paradas', 'nfe_confirmacao_vigiar',
+       'recebimento_confirmacao_despachar', 'recebimento_confirmacao_coletar');
+  IF v_fora IS NOT NULL THEN RAISE EXCEPTION 'POS FALHOU: função sem dono postgres: %', v_fora; END IF;
+  SELECT string_agg(j.jobname, ', ') INTO v_fora FROM cron.job j
+   WHERE j.jobname IN ('recebimento-confirmacao-despachar', 'recebimento-confirmacao-coletar') AND j.username IS DISTINCT FROM 'postgres';
+  IF v_fora IS NOT NULL THEN RAISE EXCEPTION 'POS FALHOU: job que não roda como postgres: %', v_fora; END IF;
   RAISE NOTICE 'confirmação durável: estado, guarda, juiz, jobs, agenda e ACL ok';
 END
 $pos$;

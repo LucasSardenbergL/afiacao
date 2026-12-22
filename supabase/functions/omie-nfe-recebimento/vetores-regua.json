@@ -1,0 +1,1463 @@
+[
+ {
+  "nome": "igual",
+  "desfecho": "confirmada",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "item ignorado a mais",
+  "desfecho": "confirmada",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 3,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "S",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "produto",
+  "desfecho": "divergente",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 9,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "quantidade",
+  "desfecho": "divergente",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 5,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "quantidade 1e-9 acima",
+  "desfecho": "divergente",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4.000000001,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "quantidade 1e-10 acima",
+  "desfecho": "confirmada",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4.0000000001,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "unidade de estoque",
+  "desfecho": "divergente",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "CX",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "unidade da NF",
+  "desfecho": "divergente",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "CX",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "quantidade da NF",
+  "desfecho": "divergente",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 53,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "local",
+  "desfecho": "divergente",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 99
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "sem movimento",
+  "desfecho": "divergente",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "S",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "item ativo a mais",
+  "desfecho": "divergente",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 3,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "item a menos",
+  "desfecho": "divergente",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "item do pedido ignorado",
+  "desfecho": "divergente",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "S",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "produto ausente",
+  "desfecho": "inconclusiva",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": null,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "quantidade ausente",
+  "desfecho": "inconclusiva",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": null,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "unidade de estoque ausente",
+  "desfecho": "inconclusiva",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": null,
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "unidade da NF ausente",
+  "desfecho": "inconclusiva",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": null,
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "quantidade da NF ausente",
+  "desfecho": "inconclusiva",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": null,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "local ausente",
+  "desfecho": "inconclusiva",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": null
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "movimento ausente",
+  "desfecho": "inconclusiva",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": null,
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "movimento fora de S/N",
+  "desfecho": "inconclusiva",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "X",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "ignorar ausente",
+  "desfecho": "inconclusiva",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": null,
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "sequência repetida",
+  "desfecho": "inconclusiva",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 1,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "sequência ausente",
+  "desfecho": "inconclusiva",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": null,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "unidade em caixa diferente",
+  "desfecho": "confirmada",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "l",
+    "cUnidadeEstoque": "un",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "unidade não ASCII em caixa diferente",
+  "desfecho": "confirmada",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "PEÇA",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "peça",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "unidade não ASCII igual",
+  "desfecho": "confirmada",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "m²",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "m²",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ },
+ {
+  "nome": "unidade com espaço não separável no pedido",
+  "desfecho": "confirmada",
+  "pedido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeRecebida": 4,
+    "unidade_estoque": "UN ",
+    "conversao_status": "conhecida",
+    "unidade_nfe": "L",
+    "quantidade_nfe": 54,
+    "codigo_local_estoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeRecebida": 2.5,
+    "unidade_estoque": "KG",
+    "conversao_status": "mesma_unidade",
+    "unidade_nfe": "KG",
+    "quantidade_nfe": 2.5,
+    "codigo_local_estoque": 12
+   }
+  ],
+  "lido": [
+   {
+    "nSequencia": 1,
+    "nIdProduto": 501,
+    "nQtdeNFe": 54,
+    "nQtdeRecebida": 4,
+    "cUnidadeNfe": "L",
+    "cUnidadeEstoque": "UN",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   },
+   {
+    "nSequencia": 2,
+    "nIdProduto": 502,
+    "nQtdeNFe": 2.5,
+    "nQtdeRecebida": 2.5,
+    "cUnidadeNfe": "KG",
+    "cUnidadeEstoque": "KG",
+    "cIgnorarItem": "N",
+    "cNaoGerarMovEstoque": "N",
+    "codigoLocalEstoque": 12
+   }
+  ]
+ }
+]

@@ -6,8 +6,9 @@
 // nunca só "falhou". Os casos vêm do PR 1.4 (efetivação única) e da tabela de falsificação do Codex
 // challenge do desenho (2026-12-15). O caso norteador é a NF Sayerlack: 54 L = 3 baldes (UN).
 import { efetivarNfe, ehMotivoReceberManualObsoleto, MARCA_RECEBIDA_VISTA, type DepsEfetivacao, type LinhaLedger, type NfeRow, type Posse, type RegistroLedger } from "./fluxo.ts";
-import { ARMAZENS_COM_ESCRITA, asEtapa, asNum, classificarRespostaEscrita, classificarRespostaOmie, concluirFoiPedido, credenciaisDoArmazem, type DecisaoConversao, escritaHabilitada, type ItemApp, maxTentativasDoMetodo } from "./regras.ts";
+import { type ItemPretendido, confrontarComPretendidos, ARMAZENS_COM_ESCRITA, asEtapa, asNum, classificarRespostaEscrita, classificarRespostaOmie, concluirFoiPedido, credenciaisDoArmazem, type DecisaoConversao, escritaHabilitada, type ItemApp, maxTentativasDoMetodo } from "./regras.ts";
 import { statusHttpEfetivacao } from "./resposta.ts";
+import type { LeituraJuiz } from "./juiz.ts";
 
 function igual(a: unknown, b: unknown, msg: string) {
   const ja = JSON.stringify(a), jb = JSON.stringify(b);
@@ -62,7 +63,7 @@ function cenario(over: {
   const nfe: NfeRow & { efetivacao_lock_at: string | null; efetivacao_erro: string | null; efetivacao_epoca: number } = {
     id: "nfe-1", numero_nfe: "000955811", status: "conferido", omie_id_receb: 777, chave_acesso: CHAVE,
     efetivacao_tentativas: 0, alterar_recebimento_ok: false, alterar_etapa_ok: false, concluir_recebimento_ok: false,
-    armazem: "OB", efetivacao_lock_at: null, efetivacao_erro: null, efetivacao_epoca: 0, ...over.nfe,
+    armazem: "OB", confirmacao_intencao_id: null, efetivacao_lock_at: null, efetivacao_erro: null, efetivacao_epoca: 0, ...over.nfe,
   };
   const itens: ItemApp[] = (over.itens ?? [{}]).map((a, i) => ({
     id: `it-${i + 1}`, sequencia: i + 1, produto_omie_id: 501 + i, quantidade_nfe: 54, quantidade_conferida: 3,
@@ -111,7 +112,10 @@ function cenario(over: {
     treguaLiberar: false,
     /** RPC do aceite: `perdida` = grava e a resposta se perde; `recusa` = RCB33; `null` = posse perdida. */
     aceitar: "normal" as "normal" | "perdida" | "recusa" | "null",
+    /** RPC do juiz (1.5-C2b-ii): `perdida` = grava e a resposta se perde; `erro` = recusa; `null` = posse perdida. */
+    juiz: "normal" as "normal" | "perdida" | "erro" | "null" | "inconclusiva" | "discorda",
   };
+  const juizes: { intencaoId: string; leitura: LeituraJuiz }[] = [];
   const aceites: { justificativa: string; impressao: string; impressaoVersao: number; lido: unknown }[] = [];
   let relogio = Date.parse("2026-12-15T12:00:00Z");
   let ordem = 0;
@@ -242,6 +246,7 @@ function cenario(over: {
         if (falhas.autorizar === "false") return Promise.resolve(false);
         if (!possui(posse) || decisoes.has(intencaoId)) return Promise.resolve(false);
         decisoes.set(intencaoId, "envio_autorizado");
+        nfe.confirmacao_intencao_id = intencaoId; // arma na mesma transação (1.5-C2b-ii)
         if (falhas.autorizar === "perdida") return Promise.reject(new Error("fetch failed (resposta perdida depois do COMMIT)"));
         return Promise.resolve(true);
       },
@@ -287,7 +292,26 @@ function cenario(over: {
       },
       lerNfe: () => Promise.resolve(falhas.nfeGet({ ...nfe })),
       lerItens: () => Promise.resolve(itens.map((i) => ({ ...i }))),
+      resolverConfirmacao: (posse, tentativa, intencaoId, leitura) => {
+        // Espelho de `resolver_confirmacao_nfe`: posse, intenção armada, evidência desta execução; grava tudo junto.
+        posses.push({ metodo: "resolverConfirmacao", posse });
+        juizes.push({ intencaoId, leitura });
+        if (falhas.juiz === "null" || !possui(posse)) return Promise.resolve(null);
+        if (falhas.juiz === "erro" || nfe.confirmacao_intencao_id !== intencaoId) return Promise.reject(new Error("RCB32"));
+        if (!ledger.some((x) => x.operacao === "omie_recebida_vista" && asRecordT(x.detalhe).execucao === exec0())) return Promise.reject(new Error("RCB30"));
+        if (falhas.juiz === "inconclusiva") return Promise.resolve({ desfecho: "inconclusiva", diferencas: [], inconclusivos: ["seq 1: local de estoque ausente"], efetivacaoErro: nfe.efetivacao_erro });
+        if (falhas.juiz === "discorda") return Promise.resolve({ desfecho: "divergente", diferencas: ["seq 1: unidade de estoque UN ≠ UN\u00a0"], inconclusivos: [], efetivacaoErro: nfe.efetivacao_erro });
+        const pedido = [...historicoInicial, ...ledger].find((x) => x.operacao === "concluir_recebimento" && x.fase === "intencao");
+        const conf = confrontarComPretendidos(leitura, { nIdReceb: 777, chaveAcesso: CHAVE, pretendidos: asRecordT(pedido?.detalhe).itens as ItemPretendido[], recebido: "S" });
+        if (conf.confirmado) Object.assign(nfe, { status: "efetivado", efetivacao_erro: null, confirmacao_intencao_id: null });
+        else nfe.efetivacao_erro = `reconsulta: ${conf.divergencias.join(" | ")}`;
+        ledger.push({ tentativa, operacao: "reconciliado", sucesso: conf.confirmado, fase: "resultado", id: crypto.randomUUID(), epoca: posse.epoca, detalhe: { execucao: exec0(), epoca: posse.epoca }, ordem: ordem++ });
+        if (falhas.juiz === "perdida") return Promise.reject(new Error("fetch failed (resposta perdida depois do COMMIT)"));
+        return Promise.resolve({ desfecho: conf.confirmado ? "confirmada" : "divergente", diferencas: conf.divergencias, inconclusivos: [], efetivacaoErro: nfe.efetivacao_erro });
+      },
       atualizarNfe: (posse, patch, statusEsperado, erroEsperado) => {
+        // Guarda RCB31: NF armada não muda de status nem ganha data de efetivação por UPDATE direto.
+        if (nfe.confirmacao_intencao_id && ((patch.status !== undefined && patch.status !== nfe.status) || patch.efetivado_at !== undefined)) return Promise.reject(new Error("RCB31"));
         posses.push({ metodo: "atualizarNfe", posse });
         const lockTs = posse.epoca === nfe.efetivacao_epoca ? posse.lockTs : "época vencida";
         if (falhas.atualizar(patch)) return Promise.reject(new Error("nfe_recebimentos.update alterou 0 linhas (lock perdido?)"));
@@ -363,7 +387,7 @@ function cenario(over: {
   /** Execução no MESMO instante da anterior (mesmo `lockTs`): simula duas chamadas no mesmo milissegundo. */
   const rodarMesmoInstante = (corpo: Record<string, unknown> = { acao: "efetivar" }) => { execucoes++; return efetivarNfe(corpo, nfe.id, deps); };
   const escritas = () => chamadas.filter((c) => ESCRITAS.includes(c.metodo)).map((c) => c.metodo);
-  return { aceites, omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, consultaComCorpo, produtoFault, ganchos, falhas, rodar, rodarMesmoInstante, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio, decisoes, posses, tregua, tentativasIntencao };
+  return { aceites, juizes, omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, consultaComCorpo, produtoFault, ganchos, falhas, rodar, rodarMesmoInstante, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio, decisoes, posses, tregua, tentativasIntencao };
 }
 /**
  * 1ª execução até os SETs (contrato "cadastro nesta chamada", 1.5-B 5ª rodada): a consulta decisora dos SETs
@@ -2998,4 +3022,107 @@ Deno.test("aceite: evidência leva a impressão só quando a leitura é conclusi
   igual("impressao" in asRecordT(opsDo(sem, "omie_recebida_vista")[0].detalhe), false, "inconclusiva: sem impressão");
   const canc = divergente({ omie: { cCancelada: null } }); await canc.rodar({});
   igual("impressao" in asRecordT(opsDo(canc, "omie_recebida_vista")[0].detalhe), false, "cancelamento desconhecido: sem impressão");
+});
+
+// ── 1.5-C2b-ii: NF armada (Concluir autorizado) — quem promove é o banco ──
+async function armada(over: Parameters<typeof cenario>[0] = {}) {
+  const c = cenario(over);
+  await ateOsSets(c);
+  await c.rodar();
+  if (!c.nfe.confirmacao_intencao_id) throw new Error("cenário: o Concluir não armou a NF");
+  c.chamadas.length = 0;
+  c.avancar(61_000);
+  return c;
+}
+Deno.test("C2b-ii: NF armada e igual → o banco efetiva; a edge não faz UPDATE de status", async () => {
+  const c = await armada();
+  const id = c.nfe.confirmacao_intencao_id;
+  const patches: Record<string, unknown>[] = [];
+  c.falhas.atualizar = (p) => { patches.push(p); return false; };
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual([r.body.success, r.body.modo], [true, "reconciliado"], "resposta");
+  igual(c.juizes.map((j) => j.intencaoId), [id], "uma chamada ao juiz, com a intenção armada");
+  igual(Object.keys(c.juizes[0].leitura).sort(), ["cCancelada", "cChaveNfe", "cEtapa", "cRecebido", "chaveConflitante", "itensOmie", "nIdReceb"], "chaves exatas da leitura");
+  igual(patches.filter((p) => "status" in p || "efetivado_at" in p), [], "nenhum UPDATE de status");
+  igual([c.nfe.status, c.escritas()], ["efetivado", []], "efetivada sem escrita no Omie");
+});
+Deno.test("C2b-ii: NF armada e diferente → divergente pelo banco, com a oferta de aceite", async () => {
+  const c = await armada({ master: true });
+  c.omie.itens[0].qRec = 54;
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual([r.body.success, r.body.modo, r.body.confirmacao], [false, "efetivacao_parcial", "divergente"], "resposta");
+  if (!r.body.aceite) throw new Error("a oferta de aceite sumiu");
+  igual(c.nfe.status, "efetivacao_parcial", "segue parcial");
+  igual(c.ledger.filter((l) => l.operacao === "reconciliado").length, 1, "só o banco grava reconciliado");
+});
+Deno.test("C2b-ii: leitura inconclusiva → parcial, sem oferta de aceite", async () => {
+  const c = await armada({ master: true });
+  c.omie.itens[0].local = null;
+  c.falhas.juiz = "inconclusiva";
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual([r.body.modo, r.body.confirmacao, r.body.aceite], ["efetivacao_parcial", "inconclusiva", undefined], "resposta");
+  contem((r.body.divergencias as string[]).join("|"), "local de estoque ausente", "diz o campo que faltou");
+});
+Deno.test("C2b-ii: aceite de divergência numa NF armada decide antes: o juiz não é chamado, nem depois do aceite", async () => {
+  const c = await armada({ master: true });
+  c.omie.itens[0].qRec = 54;
+  const oferta = (await c.rodar({ acao: "reconciliar" })).body.aceite as { impressao: string };
+  c.juizes.length = 0;
+  c.avancar(61_000);
+  const corpo = { acao: "aceitar_divergencia", justificativa: "conferido na doca com o fornecedor", impressao: oferta.impressao };
+  igual((await c.rodar(corpo)).body.modo, "divergencia_aceita", "aceite");
+  c.avancar(61_000);
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "divergencia_aceita", "reconciliar depois do aceite");
+  igual(c.juizes.length, 0, "juiz nunca chamado");
+});
+Deno.test("C2b-ii: juiz sem resposta → estado_nao_gravado; a próxima chamada converge", async () => {
+  const c = await armada();
+  c.falhas.juiz = "perdida";
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual([r.http, r.body.modo], [500, "estado_nao_gravado"], "não afirma nada");
+  c.falhas.juiz = "normal";
+  c.avancar(61_000);
+  igual((await c.rodar({ acao: "reconciliar" })).body.success, true, "converge");
+});
+Deno.test("C2b-ii: juiz devolve posse perdida → recusado, sem reconciliado", async () => {
+  const c = await armada();
+  c.falhas.juiz = "null";
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual([r.body.success, r.body.modo], [false, "recusado"], "resposta");
+  igual(c.ledger.some((l) => l.operacao === "reconciliado"), false, "ledger");
+});
+Deno.test("C2b-ii: NF nunca armada segue pelo caminho antigo", async () => {
+  const c = cenario({ omie: { cRecebido: "S", cEtapa: "80" } });
+  igual((await c.rodar({ acao: "reconciliar" })).body.modo, "reconciliado", "modo");
+  igual([c.juizes.length, c.nfe.status], [0, "efetivado"], "sem juiz");
+});
+Deno.test("C2b-ii: depois do Concluir a tela diz que confirma sozinho e que não é para receber", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  const r = await c.rodar();
+  contem(r.body.erro, "o app confirma sozinho", "automático");
+  contem(r.body.erro, "NÃO receba manualmente no Omie", "não receber");
+  contem(r.body.erro, "Já recebida no Omie?", "o clique segue valendo");
+});
+Deno.test("C2b-ii: a edge acha igual e o banco diz divergente → a oferta aparece e o aceite funciona (Fable P1-1)", async () => {
+  const c = await armada({ master: true });
+  c.falhas.juiz = "discorda";
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual([r.body.success, r.body.confirmacao], [false, "divergente"], "vale o banco");
+  const oferta = r.body.aceite as { impressao: string } | undefined;
+  if (!oferta) throw new Error("NF sem saída: divergente no banco e sem oferta de aceite");
+  c.avancar(61_000);
+  const a = await c.rodar({ acao: "aceitar_divergencia", justificativa: "conferido na doca com o fornecedor", impressao: oferta.impressao });
+  igual([a.body.success, a.body.modo, c.nfe.status], [true, "divergencia_aceita", "efetivado"], "aceite");
+});
+Deno.test("C2b-ii: aceite pedido e o banco confirma igual → reconciliado, sem aceite gravado", async () => {
+  const c = await armada({ master: true });
+  const r = await c.rodar({ acao: "aceitar_divergencia", justificativa: "conferido na doca com o fornecedor", impressao: "0".repeat(64) });
+  igual([r.body.modo, c.aceites.length], ["reconciliado", 0], "sem divergência não há o que aceitar");
+});
+Deno.test("C2b-ii: a consulta do cron é a mesma da consulta inicial do clique", async () => {
+  const c = cenario();
+  await c.rodar({ acao: "reconciliar" });
+  igual(c.chamadas[0].param, { nIdReceb: 777, cChaveNfe: CHAVE }, "parâmetro da trégua");
 });

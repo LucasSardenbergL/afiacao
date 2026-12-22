@@ -54,8 +54,13 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 /** Resposta da sonda desta edge, com a identidade embutida (ver `criarRespostaSonda`). */
 export const respostaSonda = criarRespostaSonda("omie-nfe-recebimento");
 
+// PR 1.5-C2b-ii (v2.7): confirmação durável. Autorizar o Concluir arma a NF no banco, e daí em diante só a RPC
+// `resolver_confirmacao_nfe` a promove (a guarda RCB31 recusa o UPDATE direto). Modo cron (`origem:"cron"`, só com
+// `x-cron-secret`) em confirmacao.ts: consulta o Omie e chama o juiz; não escreve no Omie nem faz UPDATE na NF.
+// EXIGE db/2026-12-23-recebimento-1-5-c2b-ii-confirmacao.sql aplicada ANTES do deploy (sem ela toda execução recusa).
+
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v2.6-aceite-divergencia";
+export const VERSAO = "v2.7-confirmacao-duravel";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
