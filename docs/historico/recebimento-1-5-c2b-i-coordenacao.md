@@ -117,4 +117,12 @@ Ressalvas abertas (follow-ups, nenhuma move dinheiro):
     - o `claude_ro` lê as duas (0/0 linhas);
     - as 8 funções estão presentes; o md5 de `recebimento_encerrar_retomada_nfe` é `b87aa71f7a3c83534dd8db79572b57c9`, igual à PÓS;
     - `anon` e `authenticated` não executam o encerramento.
+  - **Janela v2.4 contra o banco novo (pergunta da coordenação C2, conferida no código da main e nos corpos em prod):**
+    - Os caminhos que rodam hoje seguem íntegros: reconciliar, diagnóstico, "Já recebida", consulta e pendência.
+      - O claim de 3 args só sobe a época, que a v2.4 ignora.
+      - O `incrementar_tentativa_efetivacao_nfe(uuid,timestamptz)` antigo continua em prod, filtrando só pelo lock.
+      - `ler_estado_efetivacao_nfe` tem a mesma assinatura.
+      - As linhas que a v2.4 grava são `fase='resultado'` de operações que não são Concluir, então não caem no `ck_nfe_efetivacao_prova` nem na guarda RCB05.
+      - O `parar` com `concluir_recebimento` só roda se houver intenção de Concluir no histórico, e a PRÉ provou que havia zero.
+    - **Só o caminho de efetivar quebra:** `registrar_intencao_efetivacao_nfe` recusa com RCB24. Esse caminho fica atrás do gate `escritaHabilitada`, e `ARMAZENS_COM_ESCRITA` está vazia na main, então é inalcançável até a v2.5.
   - Edge no ar ainda v2.4: as RPCs que ela chama mantêm as assinaturas na prod, e `ARMAZENS_COM_ESCRITA` vazia na main. Falta o deploy da edge v2.5 e o merge.
