@@ -26,6 +26,7 @@ Vocabulário que o founder assume ao falar de reposição (antes re-explicado a 
 - Os 28 membros dos 14 grupos estão em **litros no Omie**: QT = **0,81 L** e GL = **3,24 L** (versão base).
 - **Em litros:** estoque, demanda, ponto de pedido e máximo. O físico do grupo (L + L, sem fator) está **certo**.
 - **Em embalagens:** `qtde_final`, em trânsito e o `nQtde` do PO. O de-para do portal tem fator 1 nesses SKUs.
+- **Tela Embalagem econômica:** o giro vai de litros para unidade-base por `giroEmUnidadeBase` (÷ 0,81, nunca × fator). Até 2026-12-22 ela filtrava `'oben'` em `sku_parametros`/`v_sku_parametros_sugeridos`, que gravam `'OBEN'`: 0 linhas sem erro, e a calculadora indicava o galão pelo custo por base mesmo para 1 quartinho. ⚠️ O gêmeo `useEmbalagemPedido` (painel no pedido) tem a caixa invertida, `'OBEN'` em `sku_embalagem_equivalencia`, que grava `'oben'`: nunca acha grupo; ao ligá-lo, troque também o `dm * fator`.
 - **Consequências:**
   - `ceil(máx − efetivo)` lê litros como QT: compra **~19% a menos**;
   - a troca para galão divide por 4, quando deveria dividir por 3,24;
