@@ -84,6 +84,8 @@ prova() { # <migration> <rótulo> <banco>
   eq "S12 completa na mesma execução recomeça" "$(C "$(RV 3 "$E1" 90)" "$(RV 3 "$E1" 89 false)" "$(RV 3 "$E5" 5)" "$DI")" "5"
   eq "S13 aberta no meio recomeça" "$(C "$(RV 3 "$E1" 90)" "$(CQ 3 "$E6" 40)" "$(RV 3 "$E5" 5)" "$DI")" "5"
   eq "S14 cancelada no meio recomeça" "$(C "$(RV 3 "$E1" 90)" "$(VC 3 "$E6" 40)" "$(RV 3 "$E5" 5)" "$DI")" "5"
+  eq "S16 a execução que leu diferente e só depois viu cancelada recomeça" "$(C "$(VC 2 "$E1" 90)" "$(CQ 2 "$E6" 40)" "$(VC 2 "$E6" 39)" "$(VC 2 "$E5" 5)" "$DC")" "39"
+  eq "S17 diagnóstico no meio recomeça" "$(C "$(VC 2 "$E1" 90)" "$(L 2 diagnostico "$E6" 40)" "$(VC 2 "$E5" 5)" "$DC")" "5"
   eq "S15 situação desconhecida é erro" "$(C "SELECT nfe_leitura_omie_desde($A2,'x')")" "ERROR:  22023"
 
   # ── saída A: recusas ──
@@ -202,7 +204,9 @@ EN_='(FUNCTION public\.encerrar_nfe_cancelada_omie\(.*?'; AC_='(FUNCTION public\
 sabota desde-chave    "S6"          "s/t\.detalhe ->> 'chave' = n\.chave_acesso AND //"
 sabota desde-receb    "S7"          "s/ AND t\.detalhe ->> 'nIdReceb' = n\.omie_id_receb::text, false/, false/"
 sabota desde-interr   "S3 S4 S8 A8 S11 S13" "s/l\.created_at > coalesce\(i\.em, '-infinity'::timestamptz\)/true/"
-sabota desde-mesma    "S2 S5 S10"   "s/NOT EXISTS \(SELECT 1 FROM leituras e WHERE e\.evidencia AND e\.execucao_id = l\.execucao_id\)/true/"
+sabota desde-mesma    "S2 S5 S10"   "s/NOT EXISTS \(SELECT 1 FROM leituras e WHERE e\.evidencia AND e\.execucao_id = l\.execucao_id AND e\.created_at <= l\.created_at\)/true/"
+sabota desde-ordem    "S16"         "s/ AND e\.created_at <= l\.created_at//"
+sabota desde-diag     "S17"         "s/'consultar', 'diagnostico', /'consultar', /"
 sabota desde-falha    "S9"          "s/ AND t\.sucesso IS TRUE\n       AND t\.operacao IN \('consultar'/\n       AND t.operacao IN ('consultar'/"
 sabota desde-completa "S12"         "s/ OR \(p_situacao = 'incompleta' AND l\.operacao <> 'consultar'\)//"
 sabota a-posse        "A14"         "s/${EN_}) AND n\.efetivacao_lock_at = p_lock_ts/\$1/s"

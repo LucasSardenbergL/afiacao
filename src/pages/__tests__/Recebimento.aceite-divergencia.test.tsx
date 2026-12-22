@@ -126,8 +126,8 @@ describe('Recebimento — aceite de divergência', () => {
     expect(await screen.findByText('Efetivado com divergência')).toBeTruthy();
     expect(screen.getAllByText('Efetivado')).toHaveLength(1);
   });
-  it('selo: aceite com leitura incompleta diz que a conferência não foi completa', async () => {
-    h.linhas = [nf('efetivado', { divergencia_aceita_em: '2026-12-24T12:00:00Z', nfe_divergencia_aceita: { leitura_incompleta: true } })];
+  it.each([['objeto', { leitura_incompleta: true }], ['lista', [{ leitura_incompleta: true }]]])('selo: leitura incompleta diz que a conferência não foi completa (%s)', async (_n, registro) => {
+    h.linhas = [nf('efetivado', { divergencia_aceita_em: '2026-12-24T12:00:00Z', nfe_divergencia_aceita: registro })];
     montar();
     expect(await screen.findByText('Efetivado sem conferência completa')).toBeTruthy();
   });
@@ -154,6 +154,18 @@ describe('Recebimento — leitura incompleta', () => {
     fireEvent.click(aceitar());
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(h.invoke.mock.calls[1][1].body).toEqual({ nfe_recebimento_id: 'n1', acao: 'aceitar_divergencia', justificativa: JUST, impressao: IMP, ciente_incompleta: true });
+  });
+  it('item que falta numa lista legível "não consta"; "ilegível" só quando nenhum item casa', async () => {
+    const com = (itens: unknown[]) => erroHttp({ success: false, modo: 'efetivacao_parcial', aceite: { ...oferta(IMP, 3), incompleta: { avisos: [], liberado_em: null }, itens } });
+    const [i1] = oferta(IMP, 3).itens;
+    const semLido = { ...i1, nSequencia: 2, lido: null };
+    h.invoke.mockResolvedValueOnce(com([{ ...i1, lido: { ...i1.lido, codigoLocalEstoque: null } }, semLido]));
+    await abrirDialogo();
+    expect(screen.getAllByTestId('item-aceite')[1].textContent).toContain('não consta no Omie');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+    h.invoke.mockResolvedValueOnce(com([semLido]));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reprocessar' }));
+    expect((await screen.findByTestId('item-aceite')).textContent).toContain('forma legível');
   });
   it('antes de 1 hora não deixa clicar e diz quando libera', async () => {
     h.invoke.mockResolvedValueOnce(incompleta(daquiA(30)));

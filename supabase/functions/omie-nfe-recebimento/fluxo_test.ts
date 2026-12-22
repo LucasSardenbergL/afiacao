@@ -3122,6 +3122,15 @@ Deno.test("incompleta: aceita e o Omie segue igual → segue aceita; completou d
   c.omie.itens[0].local = 12;
   igual([(await c.rodar({})).body.modo, c.nfe.status], ["aceite_desatualizado", "efetivado"], "completou");
 });
+Deno.test("incompleta: resposta perdida → manda procurar o selo certo; repetir confirma sem segundo aceite", async () => {
+  const c = divergente({ item: { local: null } });
+  const o = oferta((await c.rodar({})).body);
+  c.falhas.aceitar = "perdida";
+  const r = await c.rodar({ ...aceitar(o.impressao), ciente_incompleta: true });
+  igual(r.body.modo, "aceite_nao_confirmado", "não afirma nada");
+  contem(r.body.erro, "Efetivado sem conferência completa", "o selo que a tela mostra");
+  igual([(await c.rodar({})).body.modo, c.aceites.length], ["divergencia_aceita", 1], "idempotente");
+});
 Deno.test("incompleta: o banco recusa por tempo → a oferta volta com o horário", async () => {
   const c = divergente({ item: { local: null } });
   const o = oferta((await c.rodar({})).body);

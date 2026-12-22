@@ -979,7 +979,7 @@ async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: 
         r = await repo.aceitarDivergencia(posse, tentativa, { justificativa: pedido.justificativa, impressao: oferta.impressao, impressaoVersao: oferta.impressao_versao, lido: lidoAceito, cienteIncompleta: pedido.cienteIncompleta });
       } catch (e) {
         console.error("[omie-nfe-recebimento] aceite sem resposta do banco:", msgErro(e));
-        return await recusarAceite("aceite_nao_confirmado", 'não sei se o aceite foi gravado: espere 1 minuto e atualize a lista. Se a NF não aparecer como "Efetivado com divergência", aceite de novo');
+        return await recusarAceite("aceite_nao_confirmado", `não sei se o aceite foi gravado: espere 1 minuto e atualize a lista. Se a NF não aparecer como "${oferta.incompleta ? "Efetivado sem conferência completa" : "Efetivado com divergência"}", aceite de novo`);
       }
       if (!r) return await recusarAceite("aceite_recusado", "outra execução assumiu esta NF — tente de novo");
       if (r.tipo === "recusado") return await recusarAceite("aceite_recusado", r.erro, oferta.incompleta ? { aceite: oferta } : {});

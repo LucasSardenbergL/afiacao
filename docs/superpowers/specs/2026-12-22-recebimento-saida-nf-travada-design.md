@@ -151,7 +151,12 @@ estão. Na v2.7, reconsultar uma aceita pela saída B responde "aceite desatuali
   mostra aquilo sem leitura bem-sucedida diferente no meio. As duas RPCs decidem por ela (RCB34) e a tela só exibe o horário.
 - **Toda leitura bem-sucedida deixa rastro,** inclusive no cron, que passou a gravar `consultar` e
   `omie_cancelada_vista`. Se o rastro não grava, o cron fecha como `sem_verificacao`: a sequência não fica com buraco.
+- **O diagnóstico também interrompe** a contagem: ele não guarda o que leu. Só atrasa, nunca libera antes da hora.
+- **Limites aceitos da contagem:** ela só vê as leituras desta edge (os syncs leem o Omie sem passar por este ledger); e, no
+  clique, uma leitura diferente cujo rastro o banco não gravou não interrompe (exige banco e Omie falhando juntos).
+- **Ordem do Publish:** depois das migrations. A lista lê `nfe_divergencia_aceita.leitura_incompleta`; sem a coluna, ela não abre.
 - **Resposta recusada pelo Omie não é leitura incompleta:** item faltando ali é defeito da resposta.
 - **A impressão da leitura incompleta é outra versão (2)** e nunca se compara com a da completa.
 - **Não provado:** a resolução do PostgREST entre as duas assinaturas do aceite (11 e 12 parâmetros) foi conferida pela
   aridade e por chamada nomeada em SQL, sem PostgREST real.
+  Também não: o que o Omie real devolve para uma NF cancelada (se vem sem chave ou com erro, ela segue travada, §6).

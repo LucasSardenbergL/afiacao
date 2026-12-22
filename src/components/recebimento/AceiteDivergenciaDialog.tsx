@@ -34,6 +34,8 @@ export function AceiteDivergenciaDialog({ numero, proposta, aviso, enviando, onA
   const [justificativa, setJustificativa] = useState('');
   const [ciente, setCiente] = useState(false);
   const { incompleta } = proposta;
+  // Lista do Omie ilegível: nenhum item casa. Com algum legível, o que falta falta mesmo.
+  const ilegivel = incompleta !== null && proposta.itens.every((i) => i.recebido === null);
   const aguardando = useAguardando(incompleta?.liberadoEm ?? null);
   const pronto = faltamNaJustificativa(justificativa) <= 0 && (!incompleta || (ciente && !aguardando));
   return (
@@ -72,8 +74,8 @@ export function AceiteDivergenciaDialog({ numero, proposta, aviso, enviando, onA
                   <TableRow key={i.sequencia} data-testid="item-aceite">
                     <TableCell className="py-2">{i.sequencia}</TableCell>
                     <TableCell className="py-2 text-right tabular-nums">{i.pedido ? formatarQuantidade(i.pedido.quantidade, i.pedido.unidade) : 'não consta'}</TableCell>
-                    <TableCell className="py-2 text-right tabular-nums">{i.recebido ? formatarQuantidade(i.recebido.quantidade, i.recebido.unidade) : incompleta ? 'não informado' : 'não consta'}</TableCell>
-                    <TableCell className={cn('py-2', difs.length > 0 ? 'text-status-error' : 'text-muted-foreground')}>{incompleta && !i.recebido ? 'o Omie não mostrou este item de forma legível' : difs.length > 0 ? difs.join('; ') : 'igual'}</TableCell>
+                    <TableCell className="py-2 text-right tabular-nums">{i.recebido ? formatarQuantidade(i.recebido.quantidade, i.recebido.unidade) : ilegivel ? 'não informado' : 'não consta'}</TableCell>
+                    <TableCell className={cn('py-2', difs.length > 0 ? 'text-status-error' : 'text-muted-foreground')}>{ilegivel ? 'o Omie não mostrou este item de forma legível' : difs.length > 0 ? difs.join('; ') : 'igual'}</TableCell>
                   </TableRow>
                 );
               })}

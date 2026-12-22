@@ -67,8 +67,9 @@ BEGIN
   IF p_nfe_id IS NULL OR coalesce(p_situacao, '') NOT IN ('cancelada', 'incompleta') THEN
     RAISE EXCEPTION 'nfe e situação (cancelada ou incompleta) são obrigatórias' USING ERRCODE = '22023';
   END IF;
-  -- Toda leitura bem-sucedida deixa `consultar`; a que viu esta situação deixa também a evidência, na MESMA execução.
-  -- Leitura sem a evidência interrompe a sequência. Execução ausente (linha antiga) nunca pareia: interrompe.
+  -- Toda leitura bem-sucedida deixa `consultar`; a que viu esta situação deixa ANTES a evidência, na MESMA execução.
+  -- `consultar` sem evidência anterior na execução é leitura diferente: interrompe, mesmo que ela veja a situação depois.
+  -- O diagnóstico não guarda o que leu: interrompe sempre (só atrasa, nunca libera antes da hora). Execução ausente (linha antiga) nunca pareia: interrompe.
   WITH leituras AS (
     SELECT t.created_at, t.execucao_id, t.operacao,
            CASE p_situacao
@@ -78,11 +79,11 @@ BEGIN
            END AS evidencia
       FROM public.nfe_efetivacao_tentativas t JOIN public.nfe_recebimentos n ON n.id = t.nfe_recebimento_id
      WHERE t.nfe_recebimento_id = p_nfe_id AND t.sucesso IS TRUE
-       AND t.operacao IN ('consultar', 'omie_recebida_vista', 'omie_cancelada_vista')
+       AND t.operacao IN ('consultar', 'diagnostico', 'omie_recebida_vista', 'omie_cancelada_vista')
   ), interrupcao AS (
     SELECT max(l.created_at) AS em FROM leituras l
      WHERE NOT l.evidencia
-       AND (NOT EXISTS (SELECT 1 FROM leituras e WHERE e.evidencia AND e.execucao_id = l.execucao_id)
+       AND (NOT EXISTS (SELECT 1 FROM leituras e WHERE e.evidencia AND e.execucao_id = l.execucao_id AND e.created_at <= l.created_at)
             -- Na mesma execução, uma leitura completa (ou cancelada) desmente a incompleta.
             OR (p_situacao = 'incompleta' AND l.operacao <> 'consultar'))
   )
@@ -587,7 +588,7 @@ BEGIN
       ('public.nfe_efetivacao_guarda_insert()', 'ca2501f607e7b63015cddcf087adc0ac'),
       ('public.nfe_efetivacao_guarda_intencao()', '860656f9459e98103ecc3c6e3a2576d5'),
       ('public.nfe_conferencia_guarda_nf()', '366fdaa995cff95960f231a17b473b27'),
-      ('public.nfe_leitura_omie_desde(uuid,text)', '4e7efcba610c49297f3283f6c0cf2bce'),
+      ('public.nfe_leitura_omie_desde(uuid,text)', 'd54aaacbf1470a584e362ccd4732048e'),
       ('public.encerrar_nfe_cancelada_omie(uuid,timestamptz,bigint,uuid,integer,text,uuid,text)', 'd359a281dffca8c53bed7f807867db10'),
       ('public.aceitar_divergencia_recebimento_nfe(uuid,timestamptz,bigint,uuid,integer,text,text,integer,jsonb,uuid,text,boolean)', '78e542358715d86484f1cc0e511907f6'),
       ('public.aceitar_divergencia_recebimento_nfe(uuid,timestamptz,bigint,uuid,integer,text,text,integer,jsonb,uuid,text)', 'd05f3dbd0c058da5560fd51176f329c3')
