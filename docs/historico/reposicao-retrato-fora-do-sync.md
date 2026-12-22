@@ -78,3 +78,14 @@ O trânsito fantasma morre sozinho no primeiro retrato fresco, sem tocar em pedi
 
 Codex sem cota até 26/12 (o servidor recusou): seguiu o Caminho B, com provas falsificáveis, autodesafio e revisor
 independente. **REVISÃO INDEPENDENTE PENDENTE** (Codex retroativo quando a cota voltar).
+
+Revisor independente (subagente, sem a minha conclusão no briefing): **0 P1**. Rodou as 3 provas e conferiu a
+paridade e os md5. O que foi consertado no mesmo PR:
+
+- **P2.** Um grupo com membro que saiu do Omie fica suprimido para sempre, e a tela mandava "Sincronizar", que não
+  resolve: a edge não renova membro fora da listagem nem o inativa (`inativarNaoEncontrados` só olha habilitados).
+  Agora a tela orienta a desativar o membro em Reposição → Embalagem econômica.
+- **P3.** A POS-RF2 era cega a constraint ausente (`NULL LIKE`) e conferia 1 dos 2 motivos.
+- **P3.** A POS-RF1 não conferia o predicado de grupo.
+- **P3.** O ramo de data NULL não tinha dente. Agora há o caso R7 e a sabotagem `data-null-some`: sem o `COALESCE`,
+  o suprimido vira NULL e a linha nem compra nem loga.

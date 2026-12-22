@@ -269,13 +269,15 @@ INSERT INTO omie_products (omie_codigo_produto, account, descricao, familia, ati
  (500001,'oben','R4 ANCORA','Concentrados',true,'00'),            -- âncora fresca, galão ATIVO velho → GRUPO SUPRIME
  (500002,'oben','R4 GALAO VELHO','Concentrados',true,'00'),
  (600001,'oben','R5 ANCORA','Concentrados',true,'00'),            -- âncora fresca, galão velho INATIVO → não vota → COMPRA
- (600002,'oben','R5 GALAO INATIVO','Concentrados',true,'00');
+ (600002,'oben','R5 GALAO INATIVO','Concentrados',true,'00'),
+ (400007,'oben','R7 DATA NULL','Concentrados',true,'00');        -- sem data, confirmado, sem grupo → COMPRA (nunca some calado)
 INSERT INTO sku_parametros (empresa, sku_codigo_omie, sku_descricao, fornecedor_nome, ponto_pedido, estoque_maximo, minimo_forcado_manual, habilitado_reposicao_automatica, tipo_reposicao) VALUES
  ('OBEN',400001,'R1 LINHA VELHA','Sayerlack',5,10,NULL,true,'automatica'),
  ('OBEN',400002,'R2 LINHA 23H','Sayerlack',5,10,NULL,true,'automatica'),
  ('OBEN',400003,'R3 VELHA+INV','Sayerlack',5,10,NULL,true,'automatica'),
  ('OBEN',500001,'R4 ANCORA','Sayerlack',5,10,NULL,true,'automatica'),
- ('OBEN',600001,'R5 ANCORA','Sayerlack',5,10,NULL,true,'automatica');
+ ('OBEN',600001,'R5 ANCORA','Sayerlack',5,10,NULL,true,'automatica'),
+ ('OBEN',400007,'R7 DATA NULL','Sayerlack',5,10,NULL,true,'automatica');
 INSERT INTO sku_estoque_atual (empresa, sku_codigo_omie, estoque_fisico, estoque_pendente_entrada, fonte_sync, ultima_sincronizacao) VALUES
  ('OBEN','400001',0,0,'ListarPosEstoque', now() - interval '30 days'),
  ('OBEN','400002',0,0,'ListarPosEstoque', now() - interval '23 hours'),
@@ -283,7 +285,8 @@ INSERT INTO sku_estoque_atual (empresa, sku_codigo_omie, estoque_fisico, estoque
  ('OBEN','500001',0,0,'ListarPosEstoque', now()),
  ('OBEN','500002',0,0,'ListarPosEstoque', now() - interval '30 days'),
  ('OBEN','600001',0,0,'ListarPosEstoque', now()),
- ('OBEN','600002',0,0,'ListarPosEstoque', now() - interval '30 days');
+ ('OBEN','600002',0,0,'ListarPosEstoque', now() - interval '30 days'),
+ ('OBEN','400007',0,0,'ListarPosEstoque', NULL);
 INSERT INTO inventory_position (omie_codigo_produto, account, saldo, cmc, synced_at) VALUES (400003,'vendas',0,50, now());
 INSERT INTO sku_status_omie (empresa, sku_codigo_omie, ativo_no_omie) VALUES ('OBEN','600002',false);
 INSERT INTO sku_embalagem_equivalencia (empresa, grupo_id, sku_codigo_omie, fator_para_base, ativo) VALUES
@@ -303,6 +306,8 @@ eq "R4 grupo velho SUPRIME âncora"  "$(conta '500001')" "0"
 eq "R4 motivo=grupo_retrato"        "$(log_motivo '500001')" "grupo_membro_retrato_fora_do_sync"
 eq "R5 galão velho inativo não vota" "$(conta '600001')" "1"
 eq "R0 controle C2 segue comprando" "$(conta '100002')" "1"
+eq "R7 data NULL compra (suprimido nunca NULL)" "$(conta '400007')" "1"
+eq "R7 data NULL não logou"         "$(log_conta '400007')" "0"
 
 falsify "linha-retrato-off" \
   "s/COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false) AS linha_retrato_fora_do_sync/false AS linha_retrato_fora_do_sync/" \
@@ -316,6 +321,10 @@ falsify "limiar-1h" \
 falsify "inv-salva-linha" \
   's/, false) AS linha_retrato_fora_do_sync/, false) AND isl.sku IS NULL AS linha_retrato_fora_do_sync/' \
   'conta 400003' "0"
+# sem o COALESCE da linha, data NULL deixa o suprimido NULL: nem compra nem loga (some calado) — revisão independente P3
+falsify "data-null-some" \
+  "s/COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false) AS linha_retrato_fora_do_sync/(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours') AS linha_retrato_fora_do_sync/" \
+  'conta 400007' "1"
 falsify "inativo-vota-retrato" \
   's/AND COALESCE(ssg.ativo_no_omie, true) = true)\( *AS grupo_retrato_fora_do_sync\)/)\1/' \
   'conta 600001' "1"

@@ -837,6 +837,8 @@ export default function AdminReposicaoPedidos() {
     grupo: supGrupoQtd,
     retrato: supRetratoQtd,
   } = contarSuprimidosPorMotivo(supUltimoRun);
+  // Grupo travado por membro fora do sync: Sincronizar NÃO resolve (o sync não renova membro que saiu da listagem).
+  const supGrupoRetratoQtd = supUltimoRun.filter((s) => s.motivo === 'grupo_membro_retrato_fora_do_sync').length;
   const supTotal24h = suprimidos?.total24h ?? 0;
   const ultimoSupEm = supUltimoRun[0]?.criado_em ?? null;
 
@@ -1331,6 +1333,13 @@ export default function AdminReposicaoPedidos() {
               que tiverem saldo real entram no ciclo; os genuinamente zerados voltam a comprar sozinhos assim que o
               sync confirmar.
             </p>
+            {supGrupoRetratoQtd > 0 && (
+              <p className="mb-2 text-sm">
+                <strong>Grupo com retrato antigo:</strong> se o equivalente (galão) saiu do Omie, o sync não o renova
+                e o grupo seguirá fora da compra. Desative o membro em Reposição → Embalagem econômica ou
+                corrija o cadastro no Omie.
+              </p>
+            )}
             <ul className="list-disc pl-5 space-y-0.5 text-sm">
               {supUltimoRun.slice(0, 10).map((s) => (
                 <li key={s.sku_codigo_omie}>

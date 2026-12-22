@@ -944,11 +944,16 @@ BEGIN
   IF position($c$WHERE empresa = p_empresa AND fonte_sync LIKE 'ListarPosEstoque%'$c$ IN v_cod) = 0
      OR position($c$COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false) AS linha_retrato_fora_do_sync$c$ IN v_cod) = 0
      OR position('b.linha_nao_confirmada OR b.linha_retrato_fora_do_sync) AS suprimido' IN v_cod) = 0
-     OR position('COALESCE(b.grupo_nao_confirmado OR b.grupo_retrato_fora_do_sync,' IN v_cod) = 0 THEN
+     OR position('COALESCE(b.grupo_nao_confirmado OR b.grupo_retrato_fora_do_sync,' IN v_cod) = 0
+     OR position($c$bool_or(COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)$c$ IN v_cod) = 0 THEN
     RAISE EXCEPTION 'POS-RF1 FALHOU: o motor não suprime a linha com retrato fora do sync (número de outra época vira estoque confirmado)';
   END IF;
-  IF pg_catalog.pg_get_constraintdef((SELECT oid FROM pg_catalog.pg_constraint
-        WHERE conname = 'reposicao_estoque_nao_confirmado_log_motivo_check')) NOT LIKE '%linha_retrato_fora_do_sync%' THEN
+  -- COALESCE: constraint AUSENTE dá NULL no LIKE e o IF não dispararia (revisão independente, P3).
+  IF NOT COALESCE((SELECT pg_catalog.pg_get_constraintdef(c.oid) LIKE '%''linha_retrato_fora_do_sync''%'
+                          AND pg_catalog.pg_get_constraintdef(c.oid) LIKE '%''grupo_membro_retrato_fora_do_sync''%'
+                     FROM pg_catalog.pg_constraint c
+                    WHERE c.conname = 'reposicao_estoque_nao_confirmado_log_motivo_check'
+                      AND c.conrelid = 'public.reposicao_estoque_nao_confirmado_log'::regclass), false) THEN
     RAISE EXCEPTION 'POS-RF2 FALHOU: o log do gate recusaria o motivo novo (o INSERT do motor abortaria o recálculo)';
   END IF;
   RAISE NOTICE 'RETRATO-FORA-DO-SYNC-MOTOR-OK';
