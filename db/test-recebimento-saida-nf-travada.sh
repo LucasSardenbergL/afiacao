@@ -256,5 +256,5 @@ while IFS='|' read -r nome alvos; do
   if [ "$alvos" = B0 ] && ! grep -q '^  FAIL B0.*POS FALHOU' "$log"; then falta="$falta B0 caiu por outro motivo"; fi
   if [ -z "$falta" ]; then V=$((V+1)); echo "  vermelha $nome ($alvos)"; else F=$((F+1)); echo "  SEM DENTE $nome:$falta"; grep FAIL "$log" | head -4 || true; fi
 done < "$LISTA"
-echo "SABOTAGENS ($LC_ALL): $V vermelhas / $F falhas (de $N)"
+echo "locale: $LC_ALL · $N sabotagens"; echo "SABOTAGENS: $V vermelhas / $F falhas"
 [ "$F" -eq 0 ] && [ "$V" -eq "$N" ]
