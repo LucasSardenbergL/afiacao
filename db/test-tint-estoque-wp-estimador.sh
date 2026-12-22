@@ -44,6 +44,8 @@ A2="$REPO_ROOT/supabase/migrations/20261206200000_tint_estimador_m02_taxa_empres
 MIG="$REPO_ROOT/supabase/migrations/20261207090000_tint_estimador_wp_p2s_fable.sql"           # sob prova
 # Por cima da pilha, à parte (suite_aceite): NF aceita com divergência = quantidade desconhecida. SO_ACEITE=1 roda só ela.
 ACE="$REPO_ROOT/db/2026-12-22-tint-corante-nf-aceita-divergencia.sql"
+# E por cima dela (suite_cancelada): NF cancelada no Omie depois de conferida = quantidade desconhecida.
+CAN="$REPO_ROOT/db/2026-12-24-tint-corante-nf-cancelada-encerrada.sql"
 export LC_ALL=C LANG=C
 
 [ -f "$SNAP" ] || { echo "INFRA: snapshot ausente: $SNAP"; exit 1; }
@@ -1469,13 +1471,45 @@ SELECT _t_eq('NB.divergente_de_hoje_igual_2430', _t_en('WP08', _t0(), 'a_caminho
 SELECT _t_assert('NB.leitura_anterior_ao_aceite', _t_e('WP01', _t0() - interval '60 hours', 'motivos') LIKE '%nf_recebida_diverge%', _t_e('WP01', _t0() - interval '60 hours', 'motivos'));
 SQL
 }
+# ── NF cancelada depois de conferida (db/2026-12-24-tint-corante-nf-cancelada-encerrada.sql) ──
+# WP01 encerrada (sem a marca creditaria) · WP08 descartada SEM a marca (as de hoje: seguem fora) · WP69 encerrada E com
+# unidade ilegível (a marca vem antes) · WP02 encerrada E com aceite (a marca vem antes; o banco não deixa acontecer).
+cen_NC() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_contar('11111111-0000-0000-0000-000000000b01', _t0() - interval '5 days', 'WP01', 0, 0, 0, 0);
+SELECT _t_contar('11111111-0000-0000-0000-000000000b02', _t0() - interval '5 days', 'WP08', 0, 0, 0, 0);
+SELECT _t_contar('11111111-0000-0000-0000-000000000b03', _t0() - interval '5 days', 'WP69', 0, 0, 0, 0);
+SELECT _t_contar('11111111-0000-0000-0000-000000000b04', _t0() - interval '5 days', 'WP02', 0, 0, 0, 0);
+CREATE TEMP TABLE n AS
+  SELECT 'WP01' AS wp, _t_nf(1001, 2.43, 'efetivacao_parcial', _t0() - interval '3 days', NULL, 'L', 'OB', NULL, 'conferido', 3) AS item
+  UNION ALL SELECT 'WP08', _t_nf(8001, 2.43, 'efetivacao_parcial', _t0() - interval '3 days', NULL, 'L', 'OB', NULL, 'conferido', 3)
+  UNION ALL SELECT 'WP69', _t_nf(6901, 0.81, 'efetivacao_parcial', _t0() - interval '3 days', NULL, 'CX', 'OB', NULL, 'conferido', 1)
+  UNION ALL SELECT 'WP02', _t_nf(201, 0.81, 'efetivacao_parcial', _t0() - interval '3 days', NULL, 'L', 'OB', NULL, 'conferido', 1);
+CREATE FUNCTION pg_temp.nf(p_wp text) RETURNS text LANGUAGE sql AS $$
+  SELECT coalesce(string_agg(COALESCE(f.ml::int::text, 'NULL') || '/' || COALESCE(f.desconhecido, '-'), ','), 'fora')
+    FROM tint_entrada_wp_nfs('OBEN', _t_wp(p_wp), '-infinity', _t0()) f $$;
+SELECT _t_eqt('NC.antes_creditava', pg_temp.nf('WP01'), '2430/-');
+UPDATE nfe_recebimentos nr SET status = 'descartado', cancelada_encerrada_em = CASE WHEN n.wp <> 'WP08' THEN _t0() - interval '2 days' END,
+       divergencia_aceita_em = CASE WHEN n.wp = 'WP02' THEN _t0() - interval '2 days' END
+  FROM nfe_recebimento_itens i JOIN n ON n.item = i.id WHERE nr.id = i.nfe_recebimento_id;
+SELECT _t_eqt('NC.item_desconhecido', pg_temp.nf('WP01'), 'NULL/nf_cancelada_apos_conferida');
+SELECT _t_eqt('NC.marca_antes_da_unidade', pg_temp.nf('WP69'), 'NULL/nf_cancelada_apos_conferida');
+SELECT _t_eqt('NC.marca_antes_do_aceite', pg_temp.nf('WP02'), 'NULL/nf_cancelada_apos_conferida');
+SELECT _t_eqt('NC.descartada_sem_marca_fora', pg_temp.nf('WP08'), 'fora');
+SELECT _t_eqt('NC.wp01_desconhecido', _t_e('WP01', _t0(), 'estado'), 'desconhecido');
+SELECT _t_assert('NC.wp01_motivo_publico', _t_e('WP01', _t0(), 'motivos') LIKE '%nf_recebida_diverge%', _t_e('WP01', _t0(), 'motivos'));
+SELECT _t_assert('NC.wp08_segue_conhecido', _t_e('WP08', _t0(), 'estado') IS DISTINCT FROM 'desconhecido', _t_e('WP08', _t0(), 'estado'));
+SQL
+}
+NESP_NC=8
 NESP_NA=21   # NA + NB
 CEN_ACEITE="D1 D2 D3 L3 L4 L5 L6 L7 H1 CV VF RC BP K2 OV"   # os cenários com NF, repetidos no controle sobre o corpo novo
 
 # neg_aceite <mig> — as guardas de deploy, cada uma pela própria mensagem.
 neg_aceite() {
-  local mig=$1 n prep marca
+  local mig=$1 n prep marca so="${2:-na_}"
   while IFS='|' read -r n prep marca; do
+    case "$n" in $so*) ;; *) continue ;; esac
     PA -q -d postgres -c "DROP DATABASE IF EXISTS tplx" -c "CREATE DATABASE tplx TEMPLATE tplp STRATEGY FILE_COPY" >/dev/null
     if ! PA -d tplx -q -c "$prep" >/dev/null 2>"$TMP/neg.err"; then echo "RES|NEG.$n|f|perturbação falhou"; continue; fi
     if PA -d tplx -q --single-transaction -f "$mig" >/dev/null 2>"$TMP/neg.err"; then echo "RES|NEG.$n|f|aplicou"
@@ -1485,12 +1519,15 @@ neg_aceite() {
 na_corpo|DO $x$ BEGIN EXECUTE replace(pg_get_functiondef('tint_entrada_wp_nfs(text,uuid,timestamptz,timestamptz)'::regprocedure), 'AS $function$', 'AS $function$ -- estranho'); END $x$|PRE FALHOU: corpo vivo
 na_coluna|ALTER TABLE nfe_recebimentos DROP COLUMN divergencia_aceita_em|PRE FALHOU: nfe_recebimentos.divergencia_aceita_em
 na_acl|GRANT EXECUTE ON FUNCTION tint_entrada_wp_nfs(text,uuid,timestamptz,timestamptz) TO authenticated|POS FALHOU: EXECUTE de authenticated
+nc_corpo|DO $x$ BEGIN EXECUTE replace(pg_get_functiondef('tint_entrada_wp_nfs(text,uuid,timestamptz,timestamptz)'::regprocedure), 'AS $function$', 'AS $function$ -- estranho'); END $x$|PRE FALHOU: corpo vivo
+nc_coluna|ALTER TABLE nfe_recebimentos ADD COLUMN cancelada_encerrada_em date|POS FALHOU: nfe_recebimentos.cancelada_encerrada_em
+nc_acl|GRANT EXECUTE ON FUNCTION tint_entrada_wp_nfs(text,uuid,timestamptz,timestamptz) TO authenticated|POS FALHOU: EXECUTE de authenticated
 NEG
 }
 # suite_aceite <mig> <cenários> — sobre a pilha da prod (tplp, montada uma vez). Aplica DUAS vezes: idempotência.
 suite_aceite() {
   local mig=$1 cens=$2 c db
-  neg_aceite "$mig"
+  neg_aceite "$mig" "${3:-na_}"
   PA -q -d postgres -c "DROP DATABASE IF EXISTS tpla" -c "CREATE DATABASE tpla TEMPLATE tplp STRATEGY FILE_COPY" >/dev/null
   if ! { PA -d tpla -q --single-transaction -f "$mig" && PA -d tpla -q --single-transaction -f "$mig"; } >/dev/null 2>"$TMP/apply.err"; then
     echo "RES|APPLY_NA|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"; return 0
@@ -1535,7 +1572,7 @@ if [ "$MODO" = falsificar ]; then
   # fals_na <nome> <esperado> <âncora> <novo> [<âncora> <novo>] — a régua de md5 da PÓS sai (é guarda de deploy).
   fals_na() {
     local nome=$1 esp=$2 got; shift 2
-    python3 - "$ACE" "$TMP/na.sql" "$@" <<'PY' || { echo "✗ sabotagem no-op ($nome)"; exit 1; }
+    python3 - "${BASE_NA:-$ACE}" "$TMP/na.sql" "$@" <<'PY' || { echo "✗ sabotagem no-op ($nome)"; exit 1; }
 import sys
 s = open(sys.argv[1]).read()
 def troca(a, b):
@@ -1552,7 +1589,7 @@ s = s.replace("IF v_md5 IS NULL OR v_md5 NOT IN (", "IF v_md5 IS NULL OR current
 s += "\nCOMMENT ON FUNCTION public.tint_entrada_wp_nfs(text, uuid, timestamptz, timestamptz) IS 'sab';\n"
 open(sys.argv[2], 'w').write(s)
 PY
-    got="$(suite_aceite "$TMP/na.sql" "NA NB" | falhas_de)"
+    got="$(suite_aceite "$TMP/na.sql" "${CENS_NA:-NA NB}" "${NEG_NA:-na_}" | falhas_de)"
     if [ "$got" = "$esp" ]; then echo "  ✓ $nome: vermelho EXATO [$got]"; NAV=$((NAV + 1))
     else echo "  ✗ $nome: esperado [$esp], veio [$got]"; NAF=$((NAF + 1)); fi
   }
@@ -1570,6 +1607,35 @@ PY
   fals_na "NA6 PRE sem a coluna" "NEG.na_coluna" "    RAISE EXCEPTION 'PRE FALHOU: nfe_recebimentos" "    RAISE NOTICE 'PRE FALHOU: nfe_recebimentos"
   fals_na "NA7 POS sem a ACL" "NEG.na_acl" "      RAISE EXCEPTION 'POS FALHOU: EXECUTE" "      RAISE NOTICE 'POS FALHOU: EXECUTE"
   echo "  → NF aceita: $NAV sabotagens vermelhas, $NAF falhas (de 7)"
+  if [ "$NAF" -ne 0 ] || [ "$NAV" -ne 7 ]; then exit 1; fi
+fi
+# ═══════════════ NF CANCELADA DEPOIS DE CONFERIDA: por cima da do aceite, que passa a ser a base ═══════════════
+echo "════ NF CANCELADA — migration real ════"
+PA -d tplp -q --single-transaction -f "$ACE" >/dev/null 2>"$TMP/apply.err" || { echo "INFRA: base do aceite não aplicou: $(head -c 300 "$TMP/apply.err")"; exit 1; }
+CNC="$(suite_aceite "$CAN" "NC NB $CEN_ACEITE" nc_)"
+FNC="$(printf '%s\n' "$CNC" | falhas_de)"
+QNC="$(printf '%s\n' "$CNC" | grep -c '^RES|NC\.' || true)"
+QCNEG="$(printf '%s\n' "$CNC" | grep -c '^RES|NEG\.nc_' || true)"
+printf '%s\n' "$CNC" | grep '^RES|' | awk -F'|' '$3 != "t" {print "  ✗ " $2 " — " $4}'
+if [ -n "$FNC" ] || [ "$QNC" -ne "$NESP_NC" ] || [ "$QCNEG" -ne 3 ]; then
+  echo "✗ NF CANCELADA NÃO-VERDE (falhas: [$FNC] · NC: $QNC de $NESP_NC · guardas: $QCNEG de 3)"
+  exit 1
+fi
+echo "  → NF cancelada: controle verde, $(printf '%s\n' "$CNC" | grep -c '^RES|' || true) asserts ($QNC do cenário, $QCNEG guardas, o resto dos cenários com NF)"
+if [ "$MODO" = falsificar ]; then
+  NAF=0; NAV=0; BASE_NA="$CAN"; CENS_NA="NC NB"; NEG_NA=nc_
+  K="        WHEN nr.cancelada_encerrada_em IS NOT NULL THEN 'nf_cancelada_apos_conferida'
+"
+  U="THEN 'nf_unidade_desconhecida'
+"
+  fals_na "NC1 encerrada some da conta" "NC.item_desconhecido NC.marca_antes_da_unidade NC.marca_antes_do_aceite NC.wp01_desconhecido NC.wp01_motivo_publico" " OR nr.cancelada_encerrada_em IS NOT NULL)" ")"
+  fals_na "NC2 marca depois do aceite e da unidade" "NC.marca_antes_da_unidade NC.marca_antes_do_aceite" "$K" "" "$U" "$U$K"
+  fals_na "NC3 encerrada que credita os litros" "NC.item_desconhecido NC.marca_antes_da_unidade NC.marca_antes_do_aceite" "CASE WHEN d.motivo IS NULL THEN" "CASE WHEN d.motivo IS NULL OR d.motivo = 'nf_cancelada_apos_conferida' THEN"
+  fals_na "NC4 toda descartada entra" "NC.descartada_sem_marca_fora" "(nr.status IS DISTINCT FROM 'descartado' OR nr.cancelada_encerrada_em IS NOT NULL)" "(true)"
+  fals_na "NC5 PRE sem a régua do corpo" "NEG.nc_corpo" "    RAISE EXCEPTION 'PRE FALHOU: corpo vivo" "    RAISE NOTICE 'PRE FALHOU: corpo vivo"
+  fals_na "NC6 POS sem a coluna" "NEG.nc_coluna" "    RAISE EXCEPTION 'POS FALHOU: nfe_recebimentos" "    RAISE NOTICE 'POS FALHOU: nfe_recebimentos"
+  fals_na "NC7 POS sem a ACL" "NEG.nc_acl" "      RAISE EXCEPTION 'POS FALHOU: EXECUTE" "      RAISE NOTICE 'POS FALHOU: EXECUTE"
+  echo "  → NF cancelada: $NAV sabotagens vermelhas, $NAF falhas (de 7)"
   if [ "$NAF" -ne 0 ] || [ "$NAV" -ne 7 ]; then exit 1; fi
 fi
 if [ "${SO_ACEITE:-}" = 1 ]; then echo "✅ NF ACEITA OK — só esta camada (SO_ACEITE=1) · locale=$LOC"; exit 0; fi
