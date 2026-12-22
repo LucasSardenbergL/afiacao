@@ -92,3 +92,14 @@ Ressalvas abertas (follow-ups, nenhuma move dinheiro):
 - `incrementar_tentativa_efetivacao_nfe` de 2 argumentos fica para o `omie-nfe-reconcile` legado (soma e libera por timestamp; não escreve no Omie).
 - Diagnóstico e edges irmãs não reservam a trégua (disponibilidade degradável; REDUNDANT segue throttle e alimenta `bloqueado_ate`).
 - Guardas por `current_user='postgres'`: papel NOLOGIN próprio é follow-up.
+
+## Ensaio do db:aplicar (2026-12-22, autorizado pelo founder)
+
+- **1º ensaio (commit 347954f2b): falhou na postcondição, rc=4, ROLLBACK, nada gravado.** Erro: `POS FALHOU: claude_ro tem privilégio em tabela privada nova`. Causa: a prod tem `DEFAULT PRIVILEGES` em `public` que dão `sandbox_exec*=ar` e `claude_ro=r` a toda tabela nova (`pg_default_acl`, psql-ro). O `REVOKE` só nomeava PUBLIC/anon/authenticated/service_role, e a fixture PG17 não espelhava esse default, por isso o teste ficou verde e a prod vermelha.
+- **Conserto (1cf79b2ff):**
+  - A migration revoga `nfe_concluir_decisao` e `omie_tregua_parametro` de `sandbox_exec`, `sandbox_exec_fzvklzpomgnyikkfkzai` e `claude_ro`, só onde o papel existe.
+  - A fixture passa a espelhar o default ACL de tabela da prod.
+  - A sabotagem nova `privada_papeis_extras` desliga esse REVOKE e exige vermelho no A00.
+- **Prova PG17 (1cf79b2ff):** C e pt_BR.UTF-8, os dois com exit 0: 112/112 VERDE; falsificação com 59 vermelhas / 0 falhas.
+- **2º ensaio (1cf79b2ff, sha256 9b9db0ee…):** `🧪 ENSAIO ok — rodou inteiro e fez ROLLBACK. Nada foi gravado.`, rc=0.
+- **Aplicação real NÃO feita.** Segue aguardando o fechamento do Caminho B e uma ordem explícita do founder.
