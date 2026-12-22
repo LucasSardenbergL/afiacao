@@ -1,6 +1,6 @@
 # Recebimento — saída para a NF travada depois do Concluir
 
-**Data:** 2026-12-22 · **Estado:** desenho revisado (Fable: aprovado com ressalvas, corrigidas aqui), nada implementado · **Pré-requisito do PR D** (ligar `ARMAZENS_COM_ESCRITA`)
+**Data:** 2026-12-22 · **Estado:** implementado, em PR draft; nada em produção · **Pré-requisito do PR D** (ligar `ARMAZENS_COM_ESCRITA`)
 **Origem:** diário do 1.5-C2b-ii, seção "Antes de ligar a escrita". O Lucas autorizou desenhar em 2026-12-22.
 
 ## 1. Problema
@@ -142,7 +142,7 @@ estão. Na v2.7, reconsultar uma aceita pela saída B responde "aceite desatuali
 2. **NF cancelada depois de conferida deixa o corante "desconhecido"** enquanto ela estiver na janela da conta, mesmo que a
    mercadoria tenha voltado para o fornecedor.
 
-## 9. O que a implementação definiu além do texto acima
+## 10. O que a implementação definiu além do texto acima
 
 - **Duas migrations, nesta ordem:** `db/2026-12-24-tint-corante-nf-cancelada-encerrada.sql` e depois
   `db/2026-12-24-recebimento-saida-nf-travada.sql`. A segunda recusa rodar sem a primeira: nunca existe NF encerrada
