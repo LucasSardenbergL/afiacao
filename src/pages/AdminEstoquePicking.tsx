@@ -458,7 +458,7 @@ export default function AdminEstoquePicking() {
       <KpiCards account={account} />
 
       <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
-        <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full">
+        <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full h-auto">
           <TabsTrigger value="supervisor">Supervisor</TabsTrigger>
           <TabsTrigger value="estoque">Estoque</TabsTrigger>
           <TabsTrigger value="movimentacoes">Movimentações</TabsTrigger>

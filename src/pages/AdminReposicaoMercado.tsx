@@ -221,7 +221,7 @@ export default function AdminReposicaoMercado() {
 
       <MercadoAbasProvider irPara={handleTab}>
       <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
-        <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full">
+        <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full h-auto">
           {ABAS.map(({ valor, rotulo, Pagina }) => (
             <TabsTrigger
               key={valor}

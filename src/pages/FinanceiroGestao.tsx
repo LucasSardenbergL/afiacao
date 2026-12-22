@@ -195,7 +195,7 @@ export default function FinanceiroGestao() {
       <KpiCards empresa={empresa} />
 
       <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
-        <TabsList className="grid grid-cols-2 sm:grid-cols-5 w-full">
+        <TabsList className="grid grid-cols-2 sm:grid-cols-5 w-full h-auto">
           <TabsTrigger value="painel">Painel</TabsTrigger>
           <TabsTrigger value="capital">Capital de Giro</TabsTrigger>
           <TabsTrigger value="conciliacao">Conciliação</TabsTrigger>

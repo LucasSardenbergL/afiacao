@@ -41,7 +41,7 @@ export default function AdminDesTrimestreAtual() {
       </div>
 
       <Tabs value={tab} onValueChange={setTab} className="space-y-6">
-        <TabsList className="grid w-full grid-cols-3 md:grid-cols-5 max-w-3xl">
+        <TabsList className="grid w-full grid-cols-3 md:grid-cols-5 max-w-3xl h-auto">
           <TabsTrigger value="posicao">Posição atual</TabsTrigger>
           <TabsTrigger value="checkin">Checkin qualitativo</TabsTrigger>
           <TabsTrigger value="simulador">Simulador</TabsTrigger>

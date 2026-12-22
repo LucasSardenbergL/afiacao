@@ -91,7 +91,7 @@ export default function TintCatalogo() {
       <KpiCards />
 
       <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
-        <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full">
+        <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full h-auto">
           <TabsTrigger value="formulas">Fórmulas</TabsTrigger>
           <TabsTrigger value="corantes">Corantes</TabsTrigger>
           <TabsTrigger value="mapeamento">Mapeamento</TabsTrigger>
