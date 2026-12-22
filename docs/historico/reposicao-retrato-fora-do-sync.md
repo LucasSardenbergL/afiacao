@@ -171,6 +171,9 @@ conferido às 14:52Z no chunk servido (`AdminReposicaoPedidos`: "desse total, N 
 |---|---|---|---|---|---|---|---|
 | 14:15, cron | antigo | 5 | 80 | R$ 90.662,03 | 0 | 34 | 6 |
 | 15:19, botão | novo | 5 | 79 | R$ 90.662,03 | 0 | 34 | 6 |
+| 16:15, cron | novo | 5 | 79 | R$ 90.662,03 | 0 | 34 | 6 |
+
+Cron `gerar-pedidos-intraday-oben` das 16:15Z: `succeeded` e HTTP 200 (`ok: true`, resposta 43692 em `net._http_response`).
 
 O SKU a menos não vem da correção: dos 116 retratos com mais de 24 h, 0 são de SKU habilitado e 0 de membro de grupo, e
 nada foi suprimido. O provável é um item sem preço (o total não mudou e agora nenhum item está sem preço), mas **não
