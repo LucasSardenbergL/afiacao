@@ -349,6 +349,7 @@ INSERT INTO s VALUES
  (720006, 720016,'I6 INATIVO VELHO A CAMINHO',    0, '0',          0,    0, '30 days', false), -- janela aberta pelo retrato velho: LOGA
  (720007, 720017,'I7 INATIVO FRESCO POS FRESCA',  0, '0',          0,    0, '0', false),       -- posição de agora (90): soma, NÃO loga
  (720008, 720018,'I8 INATIVO FRESCO POS VELHA 0', 0, '0',          0,    0, '0', false),       -- o caso de prod (06/10, saldo 0): COMPRA 10
+ (720009, 720019,'I9 INATIVO FRESCO POS SEM DATA', 0, '0',        0,    0, '0', false),       -- posição 90 sem data = desconhecida: LOGA
  (730001, 730011,'W1 WP ESTIMADO ACIMA',          0, '0',         90,    0, '30 days', true),  -- contagem 7 > pp 5: não compra, NÃO loga
  (730002, 730012,'W2 WP ESTIMADO ABAIXO',         0, '0',         90,    0, '30 days', true);  -- contagem 3 <= pp 5: COMPRA 7 (isento do retrato)
 INSERT INTO omie_products (omie_codigo_produto, account, descricao, familia, ativo, tipo_produto)
@@ -364,7 +365,8 @@ INSERT INTO sku_embalagem_equivalencia (empresa, grupo_id, sku_codigo_omie, fato
  SELECT 'oben', md5(anc::text)::uuid, anc::text, 1, true FROM s WHERE gal IS NOT NULL UNION ALL
  SELECT 'oben', md5(anc::text)::uuid, gal::text, 4, true FROM s WHERE gal IS NOT NULL;
 INSERT INTO inventory_position (omie_codigo_produto, account, saldo, cmc, synced_at) VALUES
- (720015,'vendas',90,50, now() - interval '30 days'), (720017,'vendas',90,50, now()), (720018,'vendas',0,50, now() - interval '77 days');
+ (720015,'vendas',90,50, now() - interval '30 days'), (720017,'vendas',90,50, now()), (720018,'vendas',0,50, now() - interval '77 days'),
+ (720019,'vendas',90,50, NULL);
 WITH p AS (INSERT INTO pedido_compra_sugerido (empresa, fornecedor_nome, data_ciclo, status, omie_pedido_compra_numero)
   VALUES ('OBEN','Sayerlack',CURRENT_DATE-20,'disparado','N20') RETURNING id)
 INSERT INTO pedido_compra_item (pedido_id, sku_codigo_omie, qtde_final) SELECT id, '720016', 20 FROM p;
@@ -404,6 +406,7 @@ eq "I6 a caminho pela janela velha LOGA"       "$(log_motivo 720006)" "grupo_mem
 eq "I7 posição fresca de inativo soma"         "$(qtd 720007)" "0"
 eq "I7 não logou"                              "$(log_conta 720007)" "0"
 eq "I8 posição velha ZERO não trava o grupo"   "$(qtd 720008)" "10"
+eq "I9 posição sem data de inativo LOGA"        "$(log_motivo 720009)" "grupo_membro_retrato_fora_do_sync"
 eq "W1 WP estimado acima do ponto não compra"  "$(qtd 730001)" "0"
 eq "W1 WP estimado acima do ponto não loga"    "$(log_conta 730001)" "0"
 eq "W2 WP estimado abaixo compra (isento)"     "$(qtd 730002)" "7"
@@ -434,8 +437,9 @@ falsify_sem_pos "caminho-velho-calado"  's/ \+ COALESCE\(et\.qtde, 0\) \* e\.con
 # shellcheck disable=SC2016  # $1 é o grupo capturado do perl, não variável do shell
 falsify_sem_pos "inativo-fresco-vota"   's/= false\n(\s+AND \()COALESCE\(sea\.ultima_sincronizacao < v_retrato_ref - INTERVAL .24 hours., false\)/= false\n$1true/' 'log_conta 720003' "0"
 falsify_sem_pos "inativo-zerado-trava"  's/\* e\.conv <> 0/* e.conv IS NOT NULL/' 'qtd 720004' "10"
-falsify_sem_pos "posicao-velha-calada"  's/OR COALESCE\(inv\.synced_at < v_retrato_ref/OR COALESCE(false AND inv.synced_at < v_retrato_ref/' 'log_conta 720005' "1"
-falsify_sem_pos "posicao-fresca-vota"   's/inv\.synced_at < v_retrato_ref - INTERVAL .24 hours.\n/true\n/' 'log_conta 720007' "0"
+falsify_sem_pos "posicao-velha-calada"  's/OR COALESCE\(\(inv\.synced_at IS NULL/OR COALESCE(false AND (inv.synced_at IS NULL/' 'log_conta 720005' "1"
+falsify_sem_pos "posicao-fresca-vota"   's/inv\.synced_at < v_retrato_ref - INTERVAL .24 hours.\)\n/true)\n/' 'log_conta 720007' "0"
+falsify_sem_pos "posicao-sem-data-soma" 's/inv\.synced_at IS NULL OR //' 'log_conta 720009' "1"
 falsify_sem_pos "posicao-zero-trava"    's/AND inv\.saldo > GREATEST/AND inv.saldo >= GREATEST/' 'qtd 720008' "10"
 # As 2 camadas do WP estimado: sem a isenção no gatilho a linha entra; só vira pedido se a 2ª camada também cair.
 falsify_sem_pos "wp-estimado-acima-compra" 's/OR COALESCE\(CASE WHEN dw\.estoque_fonte = .estimado. THEN false ELSE/OR COALESCE(CASE WHEN false THEN false ELSE/ && s/AND sn\.estoque_efetivo <= sn\.ponto_pedido//' 'qtd 730001' "0"

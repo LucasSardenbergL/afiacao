@@ -32,7 +32,7 @@ DECLARE
   v_vivo text := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p
                    WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)'));
 BEGIN
-  IF v_vivo IS NULL OR v_vivo NOT IN ('59c4740f74d83ddf779be171219aab93', '9e7fd9378d5ac5a873c5a1e32062545c') THEN
+  IF v_vivo IS NULL OR v_vivo NOT IN ('59c4740f74d83ddf779be171219aab93', 'ba3f14a7a831f4de1dc42e4708da4469') THEN
     RAISE EXCEPTION 'PRE FALHOU: gerar_pedidos_sugeridos_ciclo vivo (md5 %) não é o predecessor revisado nem este — reconcilie antes de aplicar', v_vivo;
   END IF;
 END
@@ -357,7 +357,7 @@ BEGIN
            bool_or(COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
                    AND COALESCE(ssg.ativo_no_omie, true) = true)
            -- [MEMBRO INATIVO VELHO] o INATIVO também vota, mas só quando SOMA número velho: retrato fora do sync com
-           -- contribuição ≠ 0, ou posição (inv) de mais de 24 h atrás do último sync acima do físico do retrato. Somar
+           -- contribuição ≠ 0, ou posição (inv) sem data ou de mais de 24 h atrás do último sync acima do físico do retrato. Somar
            -- calaria a compra; tirar da soma faria do desconhecido um zero e fabricaria compra. Suprimido e logado, a
            -- saída é humana (desativar o membro em Embalagem econômica). Contribuição zero não vota: descontinuado sem
            -- saldo não trava o grupo para sempre.
@@ -365,7 +365,7 @@ BEGIN
                       AND (COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
                            AND GREATEST(COALESCE(inv.saldo, 0), COALESCE(sea.estoque_fisico, 0))
                                + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) * e.conv <> 0
-                           OR COALESCE(inv.synced_at < v_retrato_ref - INTERVAL '24 hours'
+                           OR COALESCE((inv.synced_at IS NULL OR inv.synced_at < v_retrato_ref - INTERVAL '24 hours')
                                        AND inv.saldo > GREATEST(COALESCE(sea.estoque_fisico, 0), 0), false)))      AS grupo_retrato_fora_do_sync
     FROM equiv e
     LEFT JOIN sku_estoque_atual sea ON sea.empresa = p_empresa AND sea.sku_codigo_omie = e.sku
