@@ -17,7 +17,7 @@ import {
 import type { OportunidadeComDecisao } from "./types";
 
 export function OportunidadesTable({
-  isLoading, semLeitura, totalCount, rows, navigate, onOpenDrawer, onIgnorar,
+  isLoading, semLeitura, totalCount, rows, navigate, onOpenDrawer, onIgnorar, onLimparFiltros,
 }: {
   isLoading: boolean;
   /**
@@ -30,6 +30,8 @@ export function OportunidadesTable({
   navigate: ReturnType<typeof useNavigate>;
   onOpenDrawer: (o: OportunidadeComDecisao) => void;
   onIgnorar: (sku: number) => void;
+  /** Há linhas, mas os filtros esconderam todas → botão para limpar (antes: vazio sem saída). */
+  onLimparFiltros?: () => void;
 }) {
   if (isLoading) {
     return (
@@ -49,7 +51,7 @@ export function OportunidadesTable({
     );
   }
   if (totalCount === 0) {
-    return <EstadoVazio navigate={navigate} />;
+    return <EstadoVazio />;
   }
   return (
     <div className="overflow-x-auto">
@@ -72,7 +74,14 @@ export function OportunidadesTable({
           {rows.length === 0 && (
             <TableRow>
               <TableCell colSpan={10} className="text-center text-muted-foreground py-12">
-                Nenhum SKU bate os filtros atuais.
+                <span data-testid="vazio-por-filtro">
+                  Os filtros atuais escondem {totalCount === 1 ? "o 1 SKU" : `os ${totalCount} SKUs`} com oportunidade.
+                </span>
+                {onLimparFiltros && (
+                  <Button size="sm" variant="outline" className="ml-3" onClick={onLimparFiltros}>
+                    Limpar filtros
+                  </Button>
+                )}
               </TableCell>
             </TableRow>
           )}

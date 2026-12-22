@@ -15,8 +15,10 @@ import { CampanhasTable } from "@/components/reposicao/promocoes/CampanhasTable"
 import { estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
 import { UploadDialog } from "@/components/reposicao/promocoes/UploadDialog";
+import { useAbasMercado } from "@/components/reposicao/mercado/abas";
 
 export default function AdminReposicaoPromocoes() {
+  const { embutido } = useAbasMercado();
   const navigate = useNavigate();
   const qc = useQueryClient();
 
@@ -136,17 +138,19 @@ export default function AdminReposicaoPromocoes() {
   };
 
   return (
-    <div className="container mx-auto p-4 sm:p-6 space-y-6 max-w-7xl">
-      <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Percent className="h-6 w-6 text-primary" />
-          <div>
-            <h1 className="text-2xl font-bold">Promoções</h1>
-            <p className="text-sm text-muted-foreground">
-              Campanhas promocionais de fornecedores e negociações com clientes
-            </p>
+    <div className={embutido ? "space-y-4" : "container mx-auto p-4 sm:p-6 space-y-6 max-w-7xl"}>
+      <header className={`flex flex-col sm:flex-row sm:items-center gap-3 ${embutido ? "sm:justify-end" : "sm:justify-between"}`}>
+        {!embutido && (
+          <div className="flex items-center gap-3">
+            <Percent className="h-6 w-6 text-primary" />
+            <div>
+              <h1 className="text-2xl font-bold">Promoções</h1>
+              <p className="text-sm text-muted-foreground">
+                Campanhas promocionais de fornecedores e negociações com clientes
+              </p>
+            </div>
           </div>
-        </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" onClick={() => setUploadOpen(true)}>
             <Upload className="h-4 w-4" /> Upload PDF/imagem

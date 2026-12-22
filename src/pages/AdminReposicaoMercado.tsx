@@ -9,6 +9,7 @@ import { PageSkeleton } from "@/components/ui/page-skeleton";
 import { Badge } from "@/components/ui/badge";
 import { EMPRESA } from "@/components/reposicao/oportunidades/shared";
 import { KpiContagem } from "@/components/reposicao/KpiContagem";
+import { MercadoAbasProvider, type AbaMercado } from "@/components/reposicao/mercado/abas";
 
 // Reaproveita as 4 telas originais — mesmas queries Supabase, sem duplicar.
 //  - v_oportunidade_economica_hoje               → AdminReposicaoOportunidades
@@ -23,7 +24,7 @@ const AdminReposicaoNegociacaoParalela = lazy(() => import("./AdminReposicaoNego
 const TabFallback = () => <PageSkeleton variant="auto" />;
 
 /* ─── KPI Cards ─── */
-function KpiCards() {
+function KpiCards({ irPara }: { irPara: (aba: AbaMercado) => void }) {
   // Empresa FIXA: o módulo de reposição inteiro é OBEN (as 4 abas, pedidos, detalhes e o ciclo usam
   // a constante EMPRESA; 0 sku_parametros fora da OBEN em 2026-12). O antigo seletor OBEN/COLACOR só
   // trocava 2 destes 4 KPIs — com COLACOR na tela, as abas mostravam e o "Gerar ciclo" GRAVAVA OBEN.
@@ -107,38 +108,70 @@ function KpiCards() {
 
   return (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-      <KpiContagem
-        id="oportunidades-ativas"
-        label="Oportunidades ativas hoje"
-        icon={Sparkles}
-        query={oportunidades}
-        tone="text-status-success"
-        border="border-status-success/40"
-      />
-      <KpiContagem
-        id="promocoes-vigentes"
-        label="Promoções vigentes"
-        icon={Tag}
-        query={promocoes}
-        tone="text-primary"
-        border="border-primary/40"
-      />
-      <KpiContagem
-        id="aumentos-30d"
-        label="Aumentos próximos 30 dias"
-        icon={ArrowUpRight}
-        query={aumentos}
-        tone="text-status-warning"
-        border="border-status-warning/40"
-      />
-      <KpiContagem
-        id="negociacoes-sugeridas"
-        label="Negociações sugeridas"
-        icon={Handshake}
-        query={negociacoes}
-        tone="text-primary"
-        border="border-primary/40"
-      />
+      <button
+        type="button"
+        onClick={() => irPara("oportunidades")}
+        aria-label="Abrir a aba Oportunidades"
+        data-testid="kpi-link-oportunidades-ativas"
+        className="text-left rounded-lg transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <KpiContagem
+          id="oportunidades-ativas"
+          label="Oportunidades ativas hoje"
+          icon={Sparkles}
+          query={oportunidades}
+          tone="text-status-success"
+          border="border-status-success/40"
+        />
+      </button>
+      <button
+        type="button"
+        onClick={() => irPara("promocoes")}
+        aria-label="Abrir a aba Promoções"
+        data-testid="kpi-link-promocoes-vigentes"
+        className="text-left rounded-lg transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <KpiContagem
+          id="promocoes-vigentes"
+          label="Promoções vigentes"
+          icon={Tag}
+          query={promocoes}
+          tone="text-primary"
+          border="border-primary/40"
+        />
+      </button>
+      <button
+        type="button"
+        onClick={() => irPara("aumentos")}
+        aria-label="Abrir a aba Aumentos"
+        data-testid="kpi-link-aumentos-30d"
+        className="text-left rounded-lg transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <KpiContagem
+          id="aumentos-30d"
+          label="Aumentos próximos 30 dias"
+          icon={ArrowUpRight}
+          query={aumentos}
+          tone="text-status-warning"
+          border="border-status-warning/40"
+        />
+      </button>
+      <button
+        type="button"
+        onClick={() => irPara("negociacao")}
+        aria-label="Abrir a aba Negociação Paralela"
+        data-testid="kpi-link-negociacoes-sugeridas"
+        className="text-left rounded-lg transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <KpiContagem
+          id="negociacoes-sugeridas"
+          label="Negociações sugeridas"
+          icon={Handshake}
+          query={negociacoes}
+          tone="text-primary"
+          border="border-primary/40"
+        />
+      </button>
     </div>
   );
 }
@@ -148,6 +181,7 @@ export default function AdminReposicaoMercado() {
   const tab = params.get("tab") ?? "oportunidades";
 
   const handleTab = (v: string) => {
+    // KPIs, banner e estado vazio trocam de aba por aqui (MercadoAbasProvider), sem sair da tela.
     const next = new URLSearchParams(params);
     next.set("tab", v);
     setParams(next, { replace: true });
@@ -172,8 +206,9 @@ export default function AdminReposicaoMercado() {
         </div>
       </header>
 
-      <KpiCards />
+      <KpiCards irPara={handleTab} />
 
+      <MercadoAbasProvider irPara={handleTab}>
       <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
         <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full">
           <TabsTrigger value="oportunidades">Oportunidades</TabsTrigger>
@@ -206,6 +241,7 @@ export default function AdminReposicaoMercado() {
           </Suspense>
         </TabsContent>
       </Tabs>
+      </MercadoAbasProvider>
     </div>
   );
 }

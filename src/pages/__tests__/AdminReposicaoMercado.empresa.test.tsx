@@ -80,4 +80,12 @@ describe('AdminReposicaoMercado — KPIs recortados pela empresa do módulo', ()
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(await screen.findByLabelText('Empresa: OBEN')).toBeTruthy();
   });
+
+  it('Onda 2: clicar num KPI troca para a aba dele (sem sair da tela)', async () => {
+    renderPagina();
+    const aba = () => screen.getByRole('tab', { name: 'Aumentos' });
+    expect(aba().getAttribute('aria-selected')).toBe('false');
+    screen.getByTestId('kpi-link-aumentos-30d').click();
+    await waitFor(() => expect(aba().getAttribute('aria-selected')).toBe('true'));
+  });
 });
