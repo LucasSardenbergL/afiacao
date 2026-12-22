@@ -201,3 +201,20 @@ Prova de que a saída destrava: bloco `S1` do harness do gate (desativou → com
 (`sku_estoque_atual.ultima_sincronizacao` NULL); com `v_retrato_ref` NULL a posição sem data de inativo ainda vota; seed
 fresco e alto calado; data no futuro vira referência e suprime quase tudo; inativo zerado e velho com pedido recente do app
 trava mesmo sem a janela recuar; o assert `suprimidos_n = log` é tautológico e a 2ª camada não tem prova isolada.
+
+### O botão podia comprar em dobro (revisão do #4751 pelo Fable, 2026-12-22)
+
+**P1, do próprio botão.** O motor só impede o galão de ser âncora enquanto ele é membro **ativo** do grupo (guarda `[P1-c]`).
+Desativado, um galão vivo e habilitado (4 em prod: WP87, WP04, WP12, WP69) compra por conta própria, além do quartinho e
+sem a conversão. Reproduzido em PG17: 10 QT + 8 GL, contra 8 QT com ele no grupo. Ninguém tinha desativado nada em prod.
+
+**Regra:** só sai do grupo quem está inativo em `sku_status_omie` **e** em `omie_products`, e fora da reposição automática
+(`impedimentoDesativar`). Não lido não libera, e a gravação relê antes do UPDATE. Para os demais a saída é o Omie. O
+comentário do motor "hoje no-op: galões têm ponto/max NULL" está vencido: 13 dos 14 galões têm ponto e máximo.
+
+Também: a confirmação diz quando a posição não foi lida (RLS de custo devolve vazio, não erro) e mostra pedidos recentes do
+app; as desativadas ficam listadas com **Reativar** (antes só um toast de 4 s); o aviso de Pedidos diz a saída de cada
+embalagem, inclusive no grupo que ficou só com a base.
+
+**Aberto, sem efeito hoje:** `tint_estoque_wp_catalogo` lista o galão pela linha ativa do grupo. Com a política WP ligada
+(hoje desligada), um galão desativado sai da estimativa de estoque WP: rever antes de ligar.
