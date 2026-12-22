@@ -34,5 +34,5 @@
 ## Antes de ligar a escrita (PR D)
 
 - Decidir a saída de três casos: NF cancelada no Omie depois do Concluir; leitura que nunca vem completa; diferença provada junto com campo ausente (o aceite recusa por inconclusivo). Nos três, "Já recebida no Omie?" devolve o mesmo resultado.
-- Declarar `[functions.omie-nfe-recebimento]` no `supabase/config.toml`, que hoje não a lista.
+- ✅ `[functions.omie-nfe-recebimento]` declarada no `supabase/config.toml` com `verify_jwt = false`, o valor que a prod já usa: cron e sonda mandam só `x-cron-secret`, sem `Authorization`. Com o padrão `true`, o gateway recusaria os dois antes de a edge rodar.
 - 2ª opinião: o Fable revisou desenho e código, sem P0, no lugar do Codex, por decisão do Lucas.
