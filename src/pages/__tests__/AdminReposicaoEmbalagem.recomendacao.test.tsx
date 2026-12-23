@@ -22,28 +22,18 @@ import AdminReposicaoEmbalagem from '../AdminReposicaoEmbalagem';
 
 const abrir = (qt: number, gl: number, extra: Record<string, unknown>, necessidade = '1') => {
   const m = (sku: string, fator: number, preco: number) =>
-    ({ sku_codigo_omie: sku, fator_para_base: fator, preco, preco_status: 'ok', descricao: sku, capturado_em: null });
+    ({ sku_codigo_omie: sku, fator_para_base: fator, preco, preco_status: 'ok', descricao: sku, capturado_em: null, inativa_no_omie: inativas.includes(sku) });
   grupo.atual = {
     grupo_id: 'g', unidade_base: 'QT', titulo: 'WP', membros: [m('Quartinho', 1, qt), m('Galao', 4, gl)],
-    demanda_base: null, estoque_base: 0, custo_capital_anual: 0.2575, cm_disponivel: true, ...extra,
+    demanda_base: null, estoque_base: 0, custo_capital_anual: 0.2575, cm_disponivel: true, situacao_omie_lida: true, ...extra,
   };
   render(<QueryClientProvider client={new QueryClient()}><AdminReposicaoEmbalagem /></QueryClientProvider>);
   fireEvent.change(screen.getByLabelText(/Quanto preciso/), { target: { value: necessidade } });
 };
 
-const comInativas = (...skus: string[]) => {
-  retrato.atual = {
-    data: {
-      ativos: ['Quartinho', 'Galao'].map((sku, id) => ({
-        id, grupo_id: 'g', sku_codigo_omie: sku, descricao: sku, inativoNoOmie: skus.includes(sku), impedimento: null,
-        diagnostico: { travado: false }, posicaoLida: true, pedidosRecentes: null,
-      })),
-      desativados: [],
-    },
-    isError: false, isLoading: false,
-  };
-};
-beforeEach(() => { retrato.atual = { data: { ativos: [], desativados: [] }, isError: false, isLoading: false }; });
+let inativas: string[] = [];
+const comInativas = (...skus: string[]) => { inativas = skus; };
+beforeEach(() => { inativas = []; retrato.atual = { data: { ativos: [], desativados: [] }, isError: false, isLoading: false }; });
 
 describe('Embalagem econômica — inativa no Omie não é indicada', () => {
   it('WP02 com 5 e galão inativo: 5 quartinhos, e diz quem saiu da conta', () => {
@@ -65,16 +55,17 @@ describe('Embalagem econômica — inativa no Omie não é indicada', () => {
     expect(screen.getByText(/Todas as embalagens deste grupo estão inativas no Omie/)).toBeTruthy();
     expect(screen.queryByText(/^Compre /)).toBeNull();
   });
-  it('situação no Omie ainda carregando: não mostra indicação', () => {
-    retrato.atual = { data: undefined, isError: false, isLoading: true };
-    expect(() => abrir(90.8587, 330.417, {}, '5')).toThrow(/Quanto preciso/);
+  it('situação no Omie não lida: não indica compra e avisa no próprio grupo', () => {
+    abrir(90.8587, 330.417, { demanda_base: 0.0137, situacao_omie_lida: false }, '5');
+    expect(screen.getByText(/ler quais embalagens estão ativas no Omie, então não há indicação/)).toBeTruthy();
     expect(screen.queryByText(/^Compre /)).toBeNull();
   });
-  it('situação no Omie não lida: indica, mas avisa que pode incluir inativa', () => {
-    retrato.atual = { data: undefined, isError: true, isLoading: false };
+  it('estoque e pedidos não lidos: a inativa segue fora da conta', () => {
+    retrato.atual = { data: undefined, isError: true };
+    comInativas('Galao');
     abrir(90.8587, 330.417, { demanda_base: 0.0137 }, '5');
-    expect(screen.getByText('Compre 1× Galao + 1× Quartinho')).toBeTruthy();
-    expect(screen.getByText(/pode incluir embalagem inativa/)).toBeTruthy();
+    expect(screen.getByText('Compre 5× Quartinho')).toBeTruthy();
+    expect(screen.getByText(/ler o estoque e os pedidos das embalagens/)).toBeTruthy();
   });
 });
 

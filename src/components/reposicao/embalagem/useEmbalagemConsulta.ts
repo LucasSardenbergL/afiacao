@@ -19,6 +19,7 @@ interface MembroEmbalagem {
   preco_status: StatusPreco | null;
   descricao: string;                  // descrição do Omie (fallback = código)
   capturado_em: string | null;
+  inativa_no_omie: boolean;           // só vale com `situacao_omie_lida` no grupo
 }
 
 export interface GrupoEmbalagem {
@@ -31,6 +32,7 @@ export interface GrupoEmbalagem {
   estoque_base: number | null;        // estoque físico do grupo em unidade-base (null = não lido)
   custo_capital_anual: number;        // decimal (0 quando indisponível)
   cm_disponivel: boolean;
+  situacao_omie_lida: boolean;        // false = não se sabe quem está inativa: sem indicação de compra
 }
 
 export interface EmbalagemConsultaResult {
@@ -45,7 +47,7 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
   // Parâmetros, custos e estoque gravam a empresa em MAIÚSCULAS; com 'oben' a leitura volta vazia, sem erro.
   const empParametros = emp.toUpperCase();
 
-  const { data, isLoading, isError } = useQuery({
+  const { data, isPending, isError } = useQuery({
     queryKey: ['embalagem-consulta', emp],
     enabled: !!emp,
     queryFn: async (): Promise<{ grupos: GrupoEmbalagem[]; limiar: number }> => {
@@ -91,6 +93,17 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
             if (p.descricao && !descMap.has(k)) descMap.set(k, p.descricao);
           });
       }
+
+      // Ativa ou inativa no Omie, lida JUNTO dos grupos: sem isso a tela pode indicar o que não se compra. Erro não derruba
+      // a tela (preço e cadastro continuam úteis), só a indicação. Resposta vazia para todos também é "não li".
+      const situacaoResp = await supabase
+        .from('sku_status_omie')
+        .select('sku_codigo_omie, ativo_no_omie')
+        .eq('empresa', empParametros)
+        .in('sku_codigo_omie', skusGrupo);
+      const situacao_omie_lida = !situacaoResp.error && (situacaoResp.data ?? []).length > 0;
+      const inativasOmie = new Set((situacaoResp.data ?? [])
+        .filter((s) => s.ativo_no_omie === false).map((s) => String(s.sku_codigo_omie)));
 
       // 4) Giro e estoque por SKU + custo de capital da empresa. Falha de leitura ≠ dado ausente: erro derruba a tela
       // em vez de virar "sem giro", "prateleira vazia" ou "capital de graça".
@@ -168,6 +181,7 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
             preco_status: statusComStale(p),
             descricao: descMap.get(m.sku_codigo_omie) ?? m.sku_codigo_omie,
             capturado_em: p?.capturado_em ?? null,
+            inativa_no_omie: inativasOmie.has(m.sku_codigo_omie),
           };
         });
         const conv = membrosOrd.map((m) => ({
@@ -190,6 +204,7 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
           estoque_base: estoqueEmUnidadeBase(conv),
           custo_capital_anual: cm_disponivel ? Number(cmPerc) / 100 : 0,
           cm_disponivel,
+          situacao_omie_lida,
         });
       }
       grupos.sort((a, b) => a.titulo.localeCompare(b.titulo, 'pt-BR'));
@@ -197,5 +212,6 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
     },
   });
 
-  return { grupos: data?.grupos ?? [], limiar: data?.limiar ?? 5, isLoading, isError };
+  // `isPending`, não `isLoading`: sem rede a query PAUSA com isLoading=false, e a tela diria que não há grupo nenhum.
+  return { grupos: data?.grupos ?? [], limiar: data?.limiar ?? 5, isLoading: isPending, isError };
 }

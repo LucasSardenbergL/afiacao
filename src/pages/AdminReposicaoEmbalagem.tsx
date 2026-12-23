@@ -59,8 +59,8 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
   );
 
   const inativas = useMemo(
-    () => new Set(retratos.filter((r) => r.inativoNoOmie).map((r) => r.sku_codigo_omie)),
-    [retratos],
+    () => new Set(grupo.membros.filter((m) => m.inativa_no_omie).map((m) => m.sku_codigo_omie)),
+    [grupo.membros],
   );
 
   const decisao = useMemo(
@@ -140,7 +140,11 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
         </div>
 
         {/* Recomendação */}
-        {decisao.status === 'indisponivel' ? (
+        {!grupo.situacao_omie_lida ? (
+          <div className="text-status-warning text-sm">
+            Não foi possível ler quais embalagens estão ativas no Omie, então não há indicação de compra. Recarregue a página.
+          </div>
+        ) : decisao.status === 'indisponivel' ? (
           <div className="text-muted-foreground text-sm">
             {decisao.flags.includes('necessidade_invalida')
               ? 'Informe uma quantidade maior que zero.'
@@ -212,7 +216,7 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
 
 export default function AdminReposicaoEmbalagem() {
   const { grupos, limiar, isLoading, isError } = useEmbalagemConsulta(EMPRESA);
-  const { data: retratos, isError: retratosFalhou, isLoading: retratosCarregando } = useMembrosRetrato(EMPRESA);
+  const { data: retratos, isError: retratosFalhou } = useMembrosRetrato(EMPRESA);
   // Preço, cadastro e membro de embalagem alimentam o motor de compras: só o master grava (RLS, RPC e edge recusam o resto).
   const podeEscrever = usePodeEscreverCompras();
   const queryClient = useQueryClient();
@@ -336,7 +340,7 @@ export default function AdminReposicaoEmbalagem() {
         </div>
       </div>
 
-      {isLoading || retratosCarregando ? (
+      {isLoading ? (
         <PageSkeleton variant="list" />
       ) : isError ? (
         <div className="text-status-error text-sm">Erro ao carregar os grupos de embalagem. Tente recarregar a página.</div>
@@ -353,7 +357,7 @@ export default function AdminReposicaoEmbalagem() {
         <div className="space-y-3">
           {retratosFalhou && (
             <div className="text-status-warning text-sm">
-              Não foi possível ler a situação das embalagens no Omie. A indicação abaixo pode incluir embalagem inativa. Recarregue para conferir.
+              Não foi possível ler o estoque e os pedidos das embalagens. Recarregue para ver as travadas e poder desativá-las.
             </div>
           )}
           {grupos.map((g) => (

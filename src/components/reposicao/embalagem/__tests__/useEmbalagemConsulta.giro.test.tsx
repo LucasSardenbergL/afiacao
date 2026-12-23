@@ -1,11 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 
 // O banco simulado respeita o filtro de empresa: a leitura com a caixa errada volta VAZIA e sem erro, como em prod.
 type Linha = Record<string, unknown>;
 let tabelas: Record<string, Linha[]> = {};
+let comErro = '';
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
     from: (t: string) => {
@@ -16,7 +17,7 @@ vi.mock('@/integrations/supabase/client', () => ({
       q.in = (c: string, vs: unknown[]) => { filtros.push((l) => vs.map(String).includes(String(l[c]))); return q; };
       const linhas = () => (tabelas[t] ?? []).filter((l) => filtros.every((f) => f(l)));
       q.maybeSingle = () => Promise.resolve({ data: linhas()[0] ?? null, error: null });
-      q.then = (ok: (v: unknown) => void) => ok({ data: linhas(), error: null });
+      q.then = (ok: (v: unknown) => void) => ok(t === comErro ? { data: null, error: { message: 'falhou' } } : { data: linhas(), error: null });
       return q;
     },
   },
@@ -34,6 +35,7 @@ const ler = async () => {
 };
 
 beforeEach(() => {
+  comErro = '';
   const hoje = new Date().toISOString();
   tabelas = {
     sku_embalagem_equivalencia: [
@@ -47,6 +49,10 @@ beforeEach(() => {
     sku_estoque_atual: [
       { empresa: 'OBEN', sku_codigo_omie: 1, estoque_fisico: 0.81 },
       { empresa: 'OBEN', sku_codigo_omie: 2, estoque_fisico: 3.24 },
+    ],
+    sku_status_omie: [
+      { empresa: 'OBEN', sku_codigo_omie: '1', ativo_no_omie: true },
+      { empresa: 'OBEN', sku_codigo_omie: '2', ativo_no_omie: false },
     ],
     empresa_configuracao_custos: [{ empresa: 'OBEN', selic_anual: 14.75, spread_oportunidade: 3, armazenagem_fisica: 8 }],
   };
@@ -93,5 +99,37 @@ describe('useEmbalagemConsulta — giro e custo de capital', () => {
   it('estoque sem linha: não lido', async () => {
     tabelas.sku_estoque_atual.pop();
     expect((await ler()).estoque_base).toBeNull();
+  });
+});
+
+describe('useEmbalagemConsulta — situação no Omie', () => {
+  afterEach(() => { onlineManager.setOnline(true); });
+  const inativas = (g: Awaited<ReturnType<typeof ler>>) => g.membros.map((m) => m.inativa_no_omie);
+
+  it('marca só a inativa', async () => {
+    const g = await ler();
+    expect([g.situacao_omie_lida, inativas(g)]).toEqual([true, [false, true]]);
+  });
+  it('situação desconhecida de uma embalagem não é inativa', async () => {
+    tabelas.sku_status_omie[1].ativo_no_omie = null;
+    const g = await ler();
+    expect([g.situacao_omie_lida, inativas(g)]).toEqual([true, [false, false]]);
+  });
+  it('erro na leitura: o grupo continua, marcado como não lido', async () => {
+    comErro = 'sku_status_omie';
+    const g = await ler();
+    expect(g.membros).toHaveLength(2);
+    expect(g.situacao_omie_lida).toBe(false);
+  });
+  it('nenhuma linha de situação também é não lido', async () => {
+    tabelas.sku_status_omie = [];
+    expect((await ler()).situacao_omie_lida).toBe(false);
+  });
+  it('sem rede: segue carregando, em vez de dizer que não há grupo', async () => {
+    onlineManager.setOnline(false);
+    const { result } = renderHook(() => useEmbalagemConsulta('oben'), { wrapper });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(result.current.grupos).toEqual([]);
+    expect(result.current.isLoading).toBe(true);
   });
 });
