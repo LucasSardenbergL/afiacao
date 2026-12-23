@@ -11,7 +11,7 @@
 - Testes: a lista de produção é exatamente `["OB"]`; sem injeção, o OB faz os dois ajustes e um só Concluir, e o CC não
   escreve. Dois testes novos do desligamento: entre os ajustes e o Concluir (não conclui) e depois do Concluir (a
   confirmação por consulta continua). O teste de "desligada com intenção anterior" passou a injetar `[]`; os asserts são os mesmos.
-- Falsificação, com controle verde antes e depois: lista vazia (2 vermelhos), lista com CC (2), gate removido (15); trava por NF trocada por `null` (2), ignorada (2), `ou` trocado por `e` (vários).
+- Falsificação, com controle verde antes e depois: lista vazia (2 vermelhos), lista com CC (2), gate removido (15); trava por NF trocada por `null` (2), ignorada (2), `ou` trocado por `e` (vários), ignorada em retomada (1).
 
 ## Por que a trava por NF
 
@@ -62,7 +62,8 @@ ou de outra NF, nem aceite ou encerramento sem prova do Omie ou por quem não é
 iguais se o Omie recusar o Concluir. O sinal é o resultado de `concluir_recebimento` no ledger.
 Também corrigidos lá: ajuste único com a NF já na etapa 40, botão de conferir só na aba Buscar, desligamento lento.
 
-**P1, corrigido no código:** trava por NF. Entrou **depois** da revisão do Fable; está coberta por teste e sabotagem.
+**P1, corrigido no código:** trava por NF. Entrou depois e teve revisão própria do Fable: aprovada, sem P0 nem
+P1. O teste da trava em retomada, que ele apontou como falta, foi acrescentado.
 
 **P2 em aberto, sem efeito em dinheiro:**
 

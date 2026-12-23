@@ -984,6 +984,17 @@ Deno.test("PR D trava do piloto: o motivo gravado na outra NF é reconhecido e t
   igual(c.escritas(), [], "zero escritas");
 });
 
+Deno.test("PR D trava do piloto vale também em RETOMADA: NF fora da lista com os SETs feitos não recebe o Concluir", async () => {
+  const nfs = ["nfe-1"];
+  const c = cenario({ nfs });
+  await ateOsSets(c);
+  nfs[0] = "outra";
+  const r = await c.rodar();
+  contem(causa(r.body), "(piloto restrito a outra NF) com a NF em retomada", "marca do ramo");
+  igual(c.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "sem Concluir");
+  igual(c.nfe.status, "efetivacao_parcial", "o efeito dos SETs continua contando");
+});
+
 Deno.test("PR D desligar ENTRE os SETs e o Concluir → o Concluir não sai, a NF fica em retomada suspensa", async () => {
   const lista = ["OB"];
   const c = cenario({ escrita: lista });
