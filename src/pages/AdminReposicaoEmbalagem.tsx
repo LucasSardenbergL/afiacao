@@ -58,6 +58,11 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
     [grupo.membros],
   );
 
+  const inativas = useMemo(
+    () => new Set(retratos.filter((r) => r.inativoNoOmie).map((r) => r.sku_codigo_omie)),
+    [retratos],
+  );
+
   const decisao = useMemo(
     () =>
       escolherEmbalagemEconomica({
@@ -67,6 +72,7 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
           fator_para_base: m.fator_para_base,
           preco: m.preco,
           preco_status: m.preco_status,
+          inativa: inativas.has(m.sku_codigo_omie),
         })),
         params: {
           custo_capital_anual: grupo.custo_capital_anual,
@@ -75,7 +81,7 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
           estoque_base: grupo.estoque_base,
         },
       }),
-    [grupo, necessidade, limiar],
+    [grupo, necessidade, limiar, inativas],
   );
 
   const rotulo = (sku: string) => descPorSku[sku] ?? sku;
@@ -138,7 +144,11 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
           <div className="text-muted-foreground text-sm">
             {decisao.flags.includes('necessidade_invalida')
               ? 'Informe uma quantidade maior que zero.'
-              : 'Informe os preços das duas embalagens pra ver a recomendação.'}
+              : decisao.flags.includes('todas_inativas')
+                ? 'Todas as embalagens deste grupo estão inativas no Omie. Se reativar uma lá, ela volta para a conta na próxima atualização diária.'
+                : inativas.size > 0
+                  ? 'Informe o preço da embalagem ativa pra ver a recomendação.'
+                  : 'Informe os preços das duas embalagens pra ver a recomendação.'}
           </div>
         ) : (
           <div className="rounded-md bg-muted/40 border p-3 text-sm space-y-1">
@@ -175,7 +185,12 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
             {decisao.flags.includes('preco_desatualizado') && (
               <div className="text-status-warning text-xs">Preço pode estar desatualizado — confira no portal e atualize.</div>
             )}
-            {decisao.flags.includes('escoamento_nao_estimado') && (
+            {inativas.size > 0 && (
+              <div className="text-muted-foreground text-xs">
+                Fora da conta, por estar inativa no Omie: {[...inativas].map(rotulo).join(', ')}.
+              </div>
+            )}
+            {decisao.planos.length > 1 && decisao.flags.includes('escoamento_nao_estimado') && (
               <div className="text-muted-foreground text-xs">
 {motivoSemSobra(grupo)} — a sobra não entra na conta; a indicação é a compra de menor custo hoje.
               </div>
@@ -197,7 +212,7 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
 
 export default function AdminReposicaoEmbalagem() {
   const { grupos, limiar, isLoading, isError } = useEmbalagemConsulta(EMPRESA);
-  const { data: retratos, isError: retratosFalhou } = useMembrosRetrato(EMPRESA);
+  const { data: retratos, isError: retratosFalhou, isLoading: retratosCarregando } = useMembrosRetrato(EMPRESA);
   const { isStaff } = useAuth();
   // Capturar preço no portal do fornecedor é ação de compra: só o master (a edge recusa o resto).
   const podeCapturarPortal = usePodeEscreverCompras();
@@ -322,7 +337,7 @@ export default function AdminReposicaoEmbalagem() {
         </div>
       </div>
 
-      {isLoading ? (
+      {isLoading || retratosCarregando ? (
         <PageSkeleton variant="list" />
       ) : isError ? (
         <div className="text-status-error text-sm">Erro ao carregar os grupos de embalagem. Tente recarregar a página.</div>
@@ -337,7 +352,7 @@ export default function AdminReposicaoEmbalagem() {
         <div className="space-y-3">
           {retratosFalhou && (
             <div className="text-status-warning text-sm">
-              Não foi possível ler a situação das embalagens no Omie. Recarregue para ver as inativas e poder desativá-las.
+              Não foi possível ler a situação das embalagens no Omie. A indicação abaixo pode incluir embalagem inativa. Recarregue para conferir.
             </div>
           )}
           {grupos.map((g) => (

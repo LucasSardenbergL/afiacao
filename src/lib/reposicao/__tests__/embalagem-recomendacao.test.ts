@@ -144,3 +144,33 @@ describe('conversões', () => {
     expect(estoqueEmUnidadeBase([e(1, 0.81, -2), e(4, 3.24, 0)])).toBe(0);
   });
 });
+
+describe('embalagem inativa no Omie', () => {
+  const op = (sku: string, fator: number, preco: number | null, inativa = false) =>
+    ({ sku_codigo_omie: sku, fator_para_base: fator, preco, preco_status: 'ok' as const, inativa });
+  const decidir = (opcoes: ReturnType<typeof op>[], giro: number | null = null) => escolherEmbalagemEconomica({
+    necessidade_base: 5, opcoes,
+    params: { custo_capital_anual: 0.2575, limiar_minimo_economia_rs: 5, demanda_base_diaria: giro, estoque_base: 0 },
+  });
+  it('sai da indicação e dos planos; a ativa sozinha basta', () => {
+    const d = decidir([op('QT', 1, 90), op('GL', 4, 330, true)]);
+    expect(d.compra).toEqual([{ sku_codigo_omie: 'QT', qtd: 5 }]);
+    expect(d.planos).toHaveLength(1);
+    expect(d.custo_direto).toBeCloseTo(450);
+  });
+  it('não barateia o crédito da sobra: a reposição é ao preço da ativa', () => {
+    const sobra = decidir([op('GL', 4, 330), op('QT', 1, 10, true)], 10);
+    expect(sobra.compra).toEqual([{ sku_codigo_omie: 'GL', qtd: 2 }]);
+    expect(sobra.opcoes[0].credito_reposicao).toBeCloseTo(3 * 330 / 4);
+  });
+  it('ativa sem preço: indisponível, não cai na inativa', () => {
+    const d = decidir([op('QT', 1, null), op('GL', 4, 330, true)]);
+    expect([d.status, d.flags]).toEqual(['indisponivel', ['preco_indisponivel']]);
+  });
+  it('todas inativas: indisponível com o motivo próprio', () => {
+    expect(decidir([op('QT', 1, 90, true), op('GL', 4, 330, true)]).flags).toEqual(['todas_inativas']);
+  });
+  it('sem inativa, um preço só continua sem decisão', () => {
+    expect(decidir([op('QT', 1, 90), op('GL', 4, null)]).status).toBe('indisponivel');
+  });
+});

@@ -11,6 +11,7 @@ export interface OpcaoEmbalagem {
   preco: number | null;               // null = preço não informado
   preco_status: StatusPreco | null;
   lote_minimo?: number | null;        // v1: não usado na decisão (Fase 3)
+  inativa?: boolean;                  // true = inativa no Omie: não dá para comprar, sai da conta
 }
 
 export interface ParamsEmbalagem {
@@ -129,13 +130,16 @@ export function escolherEmbalagemEconomica(input: {
     };
   }
 
-  // Só preço informado + fator válido contam. < 2 → indisponível.
-  const validas = opcoes.filter((o) => o.preco != null && o.fator_para_base > 0 && o.preco_status !== 'falhou');
-  if (validas.length < 2) {
+  // Inativa no Omie não se compra: sai da indicação e também do preço de reposição da sobra (spec §14.4).
+  const ativas = opcoes.filter((o) => !o.inativa);
+  // Só preço informado + fator válido contam. Comparar exige 2 preços; se a inativa deixou uma só, ela basta.
+  const minimo = ativas.length < opcoes.length ? Math.min(2, Math.max(1, ativas.length)) : 2;
+  const validas = ativas.filter((o) => o.preco != null && o.fator_para_base > 0 && o.preco_status !== 'falhou');
+  if (validas.length < minimo) {
     return {
       status: 'indisponivel', recomendada: null, compra: [], custo_direto: 0, planos: [], opcoes: [],
       excedente_base: 0, capital_estimado: null, dias_escoamento_sobra: null,
-      economia_vs_alternativa: 0, flags: ['preco_indisponivel'],
+      economia_vs_alternativa: 0, flags: [ativas.length === 0 && opcoes.length > 0 ? 'todas_inativas' : 'preco_indisponivel'],
     };
   }
 
