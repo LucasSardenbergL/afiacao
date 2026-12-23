@@ -8,7 +8,7 @@
 --    Janela: 7 dias para pedido normal, como antes. Para pedido de oportunidade, enquanto a quantidade comprada
 --    ainda cobre a demanda (quantidade ÷ demanda diária), com piso de 7 dias: a compra antecipada vale por semanas, e
 --    corte e véspera podem estar a mais de 7 dias um do outro. Pedido dividido por pedido_compra_split: o filho nasce
---    'normal', então o tipo vem também do pai. Cancelado depois do disparo: só os 7 dias de antes.
+--    'normal', então o tipo vem também do pai. Cancelado (inclusive depois do disparo) não bloqueia.
 --    O SKU bloqueado fica de fora inteiro (a diferença não é comprada), como já era com pedido normal.
 -- 2) Campanha com permite_pedido_oportunidade = false + aumento do mesmo SKU: a view traz uma linha só, com as duas
 --    coisas, e o filtro de permissão derrubava também a compra pelo aumento. Agora a linha entra só com o aumento:
@@ -32,7 +32,7 @@ DECLARE
 BEGIN
   SELECT md5(p.prosrc) INTO v_vivo FROM pg_catalog.pg_proc p
    WHERE p.oid = to_regprocedure('public.gerar_pedidos_oportunidade_ciclo(text, date, text[])');
-  IF v_vivo IS NULL OR v_vivo NOT IN ('a8c86c0dd9734e85991b3077f712ea15', '246187bdf6742fe578e1c63176d97357') THEN
+  IF v_vivo IS NULL OR v_vivo NOT IN ('a8c86c0dd9734e85991b3077f712ea15', '16787913939710dadcdf8e3d62b6b852') THEN
     RAISE EXCEPTION 'PRE FALHOU: gerar_pedidos_oportunidade_ciclo viva (md5 %) não é a predecessora revisada nem esta — reconcilie antes de aplicar', coalesce(v_vivo, 'ausente');
   END IF;
   CREATE TEMP TABLE oport_compra_dupla_acl_antes ON COMMIT DROP AS
@@ -53,7 +53,8 @@ DECLARE
   v_economia numeric := 0;
   v_cenarios_encontrados text[];
 BEGIN
-  -- Remove pedidos oportunidade pendentes do mesmo ciclo (idempotente). Os de outro dia ficam e bloqueiam o SKU.
+  -- Remove pedidos oportunidade pendentes do mesmo ciclo (idempotente). Os de outro dia a edge
+  -- gerar-pedidos-diario expira de manhã; se ela falhar, bloqueiam o SKU.
   DELETE FROM pedido_compra_sugerido
   WHERE empresa = p_empresa
     AND data_ciclo = p_data_ciclo
@@ -147,13 +148,14 @@ BEGIN
                 AND pcsn.portal_protocolo IS NULL
                 AND pcsn.omie_pedido_compra_numero IS NULL
               )
-              -- [OPORTUNIDADE] a compra antecipada bloqueia enquanto cobre a demanda, não só por 7 dias. O filho de um
+              -- [OPORTUNIDADE] a compra antecipada bloqueia enquanto cobre a demanda, não só por 7 dias. "<" estrito: no
+              -- dia em que a cobertura acaba (véspera do aumento seguinte) o SKU volta a ser ofertado. O filho de um
               -- pedido dividido nasce 'normal': o tipo vem também do pai. Compara dias (não data - n): demanda mínima
-              -- daria uma data fora do calendário. GREATEST ignora NULL: demanda ausente = 7 dias.
-              AND (p_data_ciclo - pcsn.data_ciclo) <= GREATEST(7,
-                    CASE WHEN (pcsn.tipo_ciclo LIKE 'oportunidade_%' OR pcsp.tipo_ciclo LIKE 'oportunidade_%')
-                              AND pcsn.cancelamento_pos_disparo_em IS NULL
-                         THEN pcin.qtde_final / NULLIF(voeh.demanda_diaria, 0) END)
+              -- daria uma data fora do calendário. ATENÇÃO ao ligar o piloto WP: se pcin é do sku_par, a quantidade está
+              -- na unidade do par e a cobertura sai errada (10 galões ÷ demanda do quartinho); converter pelo fator.
+              AND ((p_data_ciclo - pcsn.data_ciclo) <= 7
+                   OR ((pcsn.tipo_ciclo LIKE 'oportunidade_%' OR pcsp.tipo_ciclo LIKE 'oportunidade_%')
+                       AND (p_data_ciclo - pcsn.data_ciclo) < pcin.qtde_final / NULLIF(voeh.demanda_diaria, 0)))
               -- [POLÍTICA WP] para WP com piloto ligado a reserva é do GRUPO (QT+GL): a sugestão normal de QUALQUER
               -- embalagem do grupo atende a mesma necessidade. Desligado, wp_piloto é vazio = o predicado de antes.
               AND (pcin.sku_codigo_omie = voeh.sku_codigo_omie::text
@@ -269,7 +271,7 @@ DECLARE
   v_oid oid := to_regprocedure('public.gerar_pedidos_oportunidade_ciclo(text, date, text[])');
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
-                  WHERE p.oid = v_oid AND md5(p.prosrc) = '246187bdf6742fe578e1c63176d97357'
+                  WHERE p.oid = v_oid AND md5(p.prosrc) = '16787913939710dadcdf8e3d62b6b852'
                     AND md5(pg_catalog.pg_get_function_arguments(p.oid)) = 'f2421d91e5db95f85974a9326e1867b0') THEN
     RAISE EXCEPTION 'POS1 FALHOU: a função instalada não é a desta migration (argumentos ou corpo)';
   END IF;

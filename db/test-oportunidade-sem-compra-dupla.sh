@@ -88,16 +88,17 @@ caminho_teste() { P -q -c "ALTER FUNCTION public.gerar_pedidos_oportunidade_cicl
 #   Permissão: 7430 campanha que NÃO permite + aumento · 7431 a mesma campanha, sem aumento · 7432 nas duas campanhas + aumento
 #   Matriz, vista em 24/03, todos com aumento e um pedido anterior:
 #     7411 nenhum pedido             7412 oport. 12/03, 98 un (49 dias)   7413 oport. 12/03, 20 un (10 dias: acabou)
-#     7414 oport. 12/03, 24 un (12 dias: no limite)   7415 oport. 19/03, 2 un (piso de 7 dias)
+#     7414 oport. 12/03, 24 un (12 dias: acaba hoje)   7415 oport. 19/03, 2 un (piso de 7 dias)
 #     7416 NORMAL 12/03, 98 un (regra de antes: 7 dias)   7417 NORMAL 17/03
-#     7418 filho 'normal' de um pedido de oport. dividido   7419 oport. cancelado DEPOIS do disparo   7420 oport. cancelado
+#     7418 filho 'normal' de um pedido de oport. dividido   7419 oport. cancelado DEPOIS do disparo (cancelado_humano + carimbo)   7420 oport. cancelado
 #     7421 oport. que o portal recusou de vez (nada chegou)   7422 oport. de 24/03 já aprovado
-#     7423 oport. 12/03 ainda pendente   7424 demanda quase zero (98 ÷ 0,00001 = 9,8 milhões de dias)
+#     7423 oport. 12/03 ainda pendente (a expiração da manhã falhou)   7424 demanda quase zero (98 ÷ 0,00001 = 9,8 milhões de dias)
+#     7425 oport. 12/03, 25 un (12,5 dias: ainda cobre)
 P -q <<'SQL'
 SET session_replication_role = replica;
 INSERT INTO public.empresa_configuracao_custos (empresa, selic_anual, spread_oportunidade, armazenagem_fisica, custo_pedido_manual, custo_pedido_api)
 VALUES ('OBEN', 10, 3, 2, 50, 5) ON CONFLICT DO NOTHING;
-CREATE TEMP TABLE sk AS SELECT s FROM unnest(ARRAY[7401, 7402, 7430, 7431, 7432]) s UNION ALL SELECT generate_series(7411, 7424);
+CREATE TEMP TABLE sk AS SELECT s FROM unnest(ARRAY[7401, 7402, 7430, 7431, 7432]) s UNION ALL SELECT generate_series(7411, 7425);
 INSERT INTO public.omie_products (omie_codigo_produto, codigo, account, descricao, familia, ativo, tipo_produto)
 SELECT s, 'SKU-' || s, 'oben', 'Produto ' || s, 'FAM-' || s, true, '00' FROM sk;
 INSERT INTO public.sku_parametros (empresa, sku_codigo_omie, sku_descricao, fornecedor_nome, ponto_pedido, estoque_maximo,
@@ -125,15 +126,16 @@ INSERT INTO public.pedido_compra_sugerido (id, empresa, fornecedor_nome, data_ci
   (9017, 'OBEN', 'FORN F', '2025-03-17', 'disparado', 'normal', NULL, NULL, NULL),
   (9100, 'OBEN', 'FORN F', '2025-03-12', 'split_em_filhos', 'oportunidade_promo', NULL, NULL, 'nao_aplicavel'),
   (9018, 'OBEN', 'FORN F', '2025-03-12', 'disparado', 'normal', 9100, NULL, NULL),
-  (9019, 'OBEN', 'FORN F', '2025-03-12', 'disparado', 'oportunidade_promo', NULL, '2025-03-14T12:00:00Z', NULL),
+  (9019, 'OBEN', 'FORN F', '2025-03-12', 'cancelado_humano', 'oportunidade_promo', NULL, '2025-03-14T12:00:00Z', NULL),
   (9020, 'OBEN', 'FORN F', '2025-03-12', 'cancelado', 'oportunidade_promo', NULL, NULL, NULL),
   (9021, 'OBEN', 'FORN F', '2025-03-19', 'aprovado_aguardando_disparo', 'oportunidade_promo', NULL, NULL, 'erro_nao_retentavel'),
   (9022, 'OBEN', 'FORN F', '2025-03-24', 'aprovado_aguardando_disparo', 'oportunidade_aumento', NULL, NULL, NULL),
   (9023, 'OBEN', 'FORN F', '2025-03-12', 'pendente_aprovacao', 'oportunidade_promo', NULL, NULL, NULL),
-  (9024, 'OBEN', 'FORN F', '2025-03-12', 'disparado', 'oportunidade_promo', NULL, NULL, NULL);
+  (9024, 'OBEN', 'FORN F', '2025-03-12', 'disparado', 'oportunidade_promo', NULL, NULL, NULL),
+  (9025, 'OBEN', 'FORN F', '2025-03-12', 'disparado', 'oportunidade_aumento', NULL, NULL, NULL);
 INSERT INTO public.pedido_compra_item (pedido_id, sku_codigo_omie, qtde_sugerida, qtde_final, preco_unitario, valor_linha)
 SELECT p, (p - 1600)::text, q, q, 50, 50 * q
-  FROM (VALUES (9012, 98), (9013, 20), (9014, 24), (9015, 2), (9016, 98), (9017, 98), (9018, 98), (9019, 98), (9020, 98), (9021, 98), (9022, 98), (9023, 98), (9024, 98)) t(p, q);
+  FROM (VALUES (9012, 98), (9013, 20), (9014, 24), (9015, 2), (9016, 98), (9017, 98), (9018, 98), (9019, 98), (9020, 98), (9021, 98), (9022, 98), (9023, 98), (9024, 98), (9025, 25)) t(p, q);
 SQL
 
 CORTE=2025-03-12; VESPERA=2025-03-24
@@ -149,7 +151,7 @@ REPLICA="SET LOCAL session_replication_role = replica"; ORIGEM="SET LOCAL sessio
 fluxo()  { Ler "${CORTE}T15:00:00Z" "$(gera $CORTE)" "$REPLICA" "$APROVA" "$ORIGEM" "SET LOCAL test.agora = '${VESPERA}T15:00:00Z'" "$(gera $VESPERA)" "$(lista $VESPERA '7401 AND 7402')"; }
 # gera, aprova e gera de novo NO MESMO DIA: só existe um pedido por SKU
 mesmo()  { Ler "${CORTE}T15:00:00Z" "$(gera $CORTE)" "$REPLICA" "$APROVA" "$ORIGEM" "$(gera $CORTE)" "$(lista $CORTE '7401 AND 7402')"; }
-matriz() { Ler "${VESPERA}T15:00:00Z" "$(gera $VESPERA)" "$(lista $VESPERA '7411 AND 7424')" | sed 's/@8x74//g'; }
+matriz() { Ler "${VESPERA}T15:00:00Z" "$(gera $VESPERA)" "$(lista $VESPERA '7411 AND 7425')" | sed 's/@8x74//g'; }
 permis() { Ler "${CORTE}T15:00:00Z" "$(gera $CORTE)" "$(lista $CORTE '7430 AND 7432')"; }
 
 tenta() {
@@ -172,7 +174,7 @@ echo "── a PRÉ e a PÓS"
 eq G0 "controle: a migration íntegra passa sobre a predecessora da prod" "$(tenta "$MIG")" PASSOU
 troca "('a8c86c0dd9734e85991b3077f712ea15'" "('00000000000000000000000000000000'" "$TMPD/g1.sql"
 eq G1 "função viva que não é a revisada: aborta na PRÉ" "$(tenta "$TMPD/g1.sql")" PRE
-troca "GREATEST(7," "GREATEST(8," "$TMPD/g2.sql"
+troca "pcsn.data_ciclo) <= 7" "pcsn.data_ciclo) <= 8" "$TMPD/g2.sql"
 eq G2 "corpo adulterado: a PÓS recusa" "$(tenta "$TMPD/g2.sql")" POS1
 troca " SET search_path TO 'public', 'pg_temp'
 AS " "AS " "$TMPD/g3.sql"
@@ -185,7 +187,7 @@ caminho_teste
 echo "── ANTES (a predecessora, igual à prod): o defeito aparece"
 eq A1 "aprovado o pedido do corte, a véspera compra os 2 SKUs de novo" "$(fluxo)" "7301[7401@8x74 7402@8x74]"
 eq A2 "gerar de novo no mesmo dia, com o 1º aprovado, dobra" "$(mesmo)" "7301[7402@8x98] 7301[7402@8x98] 8201[7401#1@18x98] 8201[7401#1@18x98]"
-eq A3 "só pedido NORMAL recente bloqueia" "$(matriz)" "7301[7411 7412 7413 7414 7415 7416 7418 7419 7420 7421 7422 7423 7424@8x1]"
+eq A3 "só pedido NORMAL recente bloqueia" "$(matriz)" "7301[7411 7412 7413 7414 7415 7416 7418 7419 7420 7421 7422 7423 7424@8x1 7425]"
 eq A4 "campanha sem permissão derruba a compra pelo aumento (7430)" "$(permis)" "8201[7432#4@18x98]"
 
 P -q -c "ALTER FUNCTION public.gerar_pedidos_oportunidade_ciclo(text, date, text[]) SET search_path = public, pg_temp;"
@@ -196,7 +198,7 @@ caminho_teste
 
 echo "── DEPOIS"
 C_FLUXO="nenhum"; C_MESMO="7301[7402@8x98] 8201[7401#1@18x98]"
-C_MATRIZ="7301[7411 7413 7416 7419 7420 7421]"; C_PERMIS="7301[7430@8x98] 8201[7432#4@18x98]"
+C_MATRIZ="7301[7411 7413 7414 7416 7419 7420 7421]"; C_PERMIS="7301[7430@8x98] 8201[7432#4@18x98]"
 eq D1 "a véspera não compra de novo o que o corte comprou" "$(fluxo)" "$C_FLUXO"
 eq D2 "gerar de novo no mesmo dia não dobra" "$(mesmo)" "$C_MESMO"
 eq D3 "matriz: bloqueia enquanto cobre; livre se acabou, cancelado, recusado ou normal de 12 dias atrás" "$(matriz)" "$C_MATRIZ"
@@ -210,14 +212,14 @@ sabota "            WHERE pcsn.empresa = p_empresa
 " "            WHERE pcsn.empresa = p_empresa AND pcsn.tipo_ciclo = 'normal'
 "
 eq S1 "só pedido normal, como antes: a véspera compra de novo" "$(fluxo)" "7301[7401@8x74 7402@8x74]"
-sabota "THEN pcin.qtde_final / NULLIF(voeh.demanda_diaria, 0) END" "THEN 7 END"
-eq S2 "janela fixa de 7 dias: não alcança o corte 12 dias antes" "$(matriz)" "7301[7411 7412 7413 7414 7416 7418 7419 7420 7421 7423 7424@8x1]"
+sabota "< pcin.qtde_final / NULLIF(voeh.demanda_diaria, 0)" "< 7"
+eq S2 "janela fixa de 7 dias: não alcança o corte 12 dias antes" "$(matriz)" "7301[7411 7412 7413 7414 7416 7418 7419 7420 7421 7423 7424@8x1 7425]"
 sabota " OR pcsp.tipo_ciclo LIKE 'oportunidade_%'" ""
 eq S3 "sem olhar o pai: o pedido dividido (7418) é comprado de novo" "$(matriz)" "${C_MATRIZ/7416 /7416 7418 }"
-sabota "AND pcsn.cancelamento_pos_disparo_em IS NULL" ""
-eq S4 "cancelado depois do disparo (7419) bloqueia por semanas" "$(matriz)" "${C_MATRIZ/7419 /}"
-sabota "GREATEST(7," "GREATEST(0,"
-eq S5 "sem o piso: compra pequena de 5 dias atrás (7415) e normal recente (7417) liberam" "$(matriz)" "7301[7411 7413 7415 7416 7417 7419 7420 7421]"
+sabota "< pcin.qtde_final" "<= pcin.qtde_final"
+eq S4 "sem o limite estrito: bloqueia no dia em que a cobertura acaba (7414)" "$(matriz)" "${C_MATRIZ/7414 /}"
+sabota "pcsn.data_ciclo) <= 7" "pcsn.data_ciclo) <= 0"
+eq S5 "sem o piso: compra pequena de 5 dias atrás (7415) e normal recente (7417) liberam" "$(matriz)" "7301[7411 7413 7414 7415 7416 7417 7419 7420 7421]"
 sabota "pcx.permite_pedido_oportunidade = true) AS so_aumento" "pcx.permite_pedido_oportunidade = true) AND false AS so_aumento"
 eq S6 "sem a separação: 7430 some" "$(permis)" "8201[7432#4@18x98]"
 sabota "CREATE OR REPLACE FUNCTION " "CREATE OR REPLACE FUNCTION "
