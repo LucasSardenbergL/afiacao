@@ -1,0 +1,140 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+/**
+ * Guard — a proposta montada na véspera não pode sair no dia da entrega dizendo "amanhã".
+ *
+ * O dia de trabalho era congelado no 1º render (`useMemo([])`) e o clique só conferia a idade da cotação
+ * (10 min): cotada às 23h58 e enviada às 00h02, a mensagem dizia "amanhã (22/12)" no próprio dia 22.
+ * O banco também recusa (migration 20261222180000); aqui a revisão velha nem chega a ser enviada.
+ */
+
+const VESPERA = new Date('2026-12-22T02:58:00Z'); // 21/12 23:58 em SP
+const VIROU = new Date('2026-12-22T03:02:00Z'); // 22/12 00:02 em SP
+
+const enviarProposta = vi.hoisted(() => vi.fn());
+const diasPedidos = vi.hoisted(() => [] as string[]);
+const warning = vi.hoisted(() => vi.fn());
+
+const CORPO = 'Olá, {{1}}! Entrega de {{2}}: {{3}}.';
+
+function resposta(table: string): unknown {
+  if (table === 'sales_orders') {
+    return {
+      data: [
+        { id: 'p1', account: 'oben', order_date_kpi: '2026-11-11', created_at: '2026-11-11T12:00:00Z', status: 'faturado' },
+        { id: 'p2', account: 'oben', order_date_kpi: '2026-12-11', created_at: '2026-12-11T12:00:00Z', status: 'faturado' },
+      ],
+      error: null,
+    };
+  }
+  if (table === 'order_items') {
+    return {
+      data: ['p1', 'p2'].map((pedido) => ({ omie_codigo_produto: 111, quantity: 2, unit_price: 10, sales_order_id: pedido })),
+      error: null,
+    };
+  }
+  if (table === 'omie_products') return { data: [{ omie_codigo_produto: 111, descricao: 'Lixa 120', ativo: true }], error: null };
+  if (table === 'profiles') return { data: [{ user_id: 'c1', name: 'Cliente Um' }], error: null };
+  return { data: [], error: null };
+}
+
+function unica(table: string): unknown {
+  if (table === 'whatsapp_templates') return { data: { corpo_referencia: CORPO, ativo: true }, error: null };
+  if (table === 'profiles') return { data: { user_id: 'c1', name: 'Cliente Um' }, error: null };
+  return { data: null, error: null };
+}
+
+function chain(table: string): unknown {
+  const c: Record<string, unknown> = {};
+  for (const m of ['select', 'eq', 'gte', 'lte', 'is', 'not', 'in', 'order', 'range', 'limit']) c[m] = () => c;
+  c.maybeSingle = () => ({ then: (resolve: (v: unknown) => void) => resolve(unica(table)) });
+  c.then = (resolve: (v: unknown) => void) => resolve(resposta(table));
+  return c;
+}
+
+function rpc(nome: string, a: { p_objeto_ids?: string[] }) {
+  if (nome === 'get_whatsapp_proposta_cotacao') {
+    return Promise.resolve({
+      data: [{ omie_codigo_produto: 111, product_id: 'prod-1', codigo: 'LX120', descricao: 'Lixa 120', unidade: 'UN', ativo: true,
+        estoque: 100, preco: 10, fonte_preco: 'praticado' }],
+      error: null,
+    });
+  }
+  return Promise.resolve({
+    data: (a.p_objeto_ids ?? []).map((id) => ({ objeto_id: id, customer_user_id: id, via_excecao: false, document: null,
+      cnpj: null, phone: null, email: null, enderecos: [] })),
+    error: null,
+  });
+}
+
+vi.mock('@/integrations/supabase/client', () => ({ supabase: { from: (t: string) => chain(t), rpc } }));
+vi.mock('@/services/whatsappProposta', () => ({ enviarProposta, TEMPLATE_PROPOSTA: 'colacor_proposta_recompra' }));
+vi.mock('@/queries/useRouteContactList', () => ({
+  useRouteContactList: (dia: string) => {
+    diasPedidos.push(dia);
+    return {
+      data: {
+        whatsappQueue: [{ customerUserId: 'c1', name: 'Cliente Um', phone: '+5537999990000', cityKey: { city: 'Divinópolis' }, valorDaLigacao: 1000 }],
+        callQueue: [], resolvidosQueue: [], excluidos: [], routeDate: null, cidades: [], dailyOnly: true,
+      },
+      isLoading: false,
+    };
+  },
+}));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));
+vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: false }) }));
+vi.mock('@/lib/analytics', () => ({ track: vi.fn(), captureException: vi.fn() }));
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning, message: vi.fn() } }));
+
+import RotaPropostas from '../RotaPropostas';
+
+const ENVIAR = { name: /Enviar via WhatsApp/ };
+
+async function cotarNaVespera() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={qc}><RotaPropostas /></QueryClientProvider>);
+  fireEvent.click(screen.getByText('Cliente Um'));
+  fireEvent.click(await screen.findByRole('button', { name: /Cotar & revisar envio/ }));
+  const botao = await screen.findByRole('button', ENVIAR);
+  expect(screen.getByText(/Entrega de amanhã \(22\/12\)/)).toBeTruthy();
+  return botao;
+}
+
+describe('RotaPropostas — a virada do dia invalida a proposta montada', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(VESPERA);
+    enviarProposta.mockReset().mockResolvedValue({ ok: true, conversationId: 'cv', jaEnviada: false, orcamentoId: 'o', orcamentoErro: null });
+    warning.mockReset();
+    diasPedidos.length = 0;
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('controle: enviada ainda na véspera ⇒ sai com "amanhã (22/12)"', async () => {
+    const botao = await cotarNaVespera();
+    await act(async () => { fireEvent.click(botao); });
+    expect(enviarProposta).toHaveBeenCalledTimes(1);
+    expect(enviarProposta.mock.calls[0][0].prazo).toEqual({ iso: '2026-12-22', label: 'amanhã (22/12)' });
+  });
+
+  it('clique depois da meia-noite, antes de a tela perceber ⇒ nada é enviado e a revisão some', async () => {
+    const botao = await cotarNaVespera();
+    vi.setSystemTime(VIROU); // 4 min: a trava dos 10 min NÃO pega
+    await act(async () => { fireEvent.click(botao); });
+    expect(enviarProposta).not.toHaveBeenCalled();
+    expect(warning.mock.calls[0][0]).toContain('O dia virou desde a cotação');
+    expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+  });
+
+  it('a aba volta a ficar visível no dia novo ⇒ pede a rota do dia novo e descarta a revisão', async () => {
+    await cotarNaVespera();
+    expect(new Set(diasPedidos)).toEqual(new Set(['2026-12-21']));
+    vi.setSystemTime(VIROU);
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(diasPedidos.at(-1)).toBe('2026-12-22');
+    expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+    expect(screen.getByText(/entrega amanhã \(23\/12\)/)).toBeTruthy();
+  });
+});

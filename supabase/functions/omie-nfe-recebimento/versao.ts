@@ -58,9 +58,14 @@ export const respostaSonda = criarRespostaSonda("omie-nfe-recebimento");
 // `resolver_confirmacao_nfe` a promove (a guarda RCB31 recusa o UPDATE direto). Modo cron (`origem:"cron"`, só com
 // `x-cron-secret`) em confirmacao.ts: consulta o Omie e chama o juiz; não escreve no Omie nem faz UPDATE na NF.
 // EXIGE db/2026-12-23-recebimento-1-5-c2b-ii-confirmacao.sql aplicada ANTES do deploy (sem ela toda execução recusa).
+// v2.8 (saída para NF travada): NF cancelada no Omie ganha `encerrar_cancelada`, e a recebida com leitura INCOMPLETA
+// ganha aceite com ciência; as duas só depois de o Omie repetir a mesma coisa por 60 min. O clique e o cron passam a
+// gravar `omie_cancelada_vista`, e o cron grava `consultar`. Não escreve no Omie.
+// EXIGE, nesta ordem e ANTES do deploy, db/2026-12-24-tint-corante-nf-cancelada-encerrada.sql e
+// db/2026-12-24-recebimento-saida-nf-travada.sql (sem elas o aceite falha: a RPC não tem `p_ciente_incompleta`).
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v2.7-confirmacao-duravel";
+export const VERSAO = "v2.8-saida-nf-travada";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

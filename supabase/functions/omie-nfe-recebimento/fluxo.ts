@@ -39,14 +39,15 @@
 // `estado_nao_gravado` — a próxima chamada consulta antes de escrever.
 import { statusHttpEfetivacao } from "./resposta.ts";
 import {
-  IMPRESSAO_VERSAO, impressaoDaLeitura, type ItemLido, JUSTIFICATIVA_MIN, leituraConclusiva, lerPedidoAceite, lidoDoAceite, mesmaLeitura, proposta, type PropostaAceite,
+  ESPERA_SAIDA_MS, impressaoDaEvidencia, impressaoDaLeitura, impressaoIncompleta, type ItemLido, JUSTIFICATIVA_MIN, leituraConclusiva,
+  leituraIncompleta, lerJustificativa, lerPedidoAceite, lidoDoAceite, mesmaLeitura, proposta, type PropostaAceite, propostaIncompleta,
 } from "./aceite.ts";
 import { type LeituraJuiz, leituraParaJuiz, type ResultadoJuiz } from "./juiz.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import {
   ARMAZENS_COM_ESCRITA, asRecord, asStr, avaliarLoteDoProduto, classificarRespostaEscrita, classificarRespostaOmie, confrontarAntesDoSet, confrontarComPretendidos,
   concluirFoiPedido, confrontarConversao, type Credenciais, decidirAcaoRecebimento, type DecisaoConversao, decidirItensParaEscrita, decidirStatusEfetivacao,
-  ehRedundante, erroBenigno, escritaHabilitada, evidenciaDaConversao, extrairEstadoConsulta, type ItemApp, type ItemPretendido, type Acao, lerAcao,
+  ehRedundante, erroBenigno, escritaHabilitada, evidenciaDaConversao, extrairEstadoConsulta, type ItemApp, type ItemOmie, type ItemPretendido, type Acao, lerAcao,
   mesmaIdentidadeDaIntencao, mesmosPretendidos, type PassoFlags, pretendidosDaIntencao, resumirErros, validarGatesEscrita, validarIdentidade,
 } from "./regras.ts";
 
@@ -222,8 +223,15 @@ export interface RepoEfetivacao {
    * Aceite de divergência (RPC `aceitar_divergencia_recebimento_nfe`): registro, `efetivado` e ledger numa transação.
    * `null` = posse perdida; `recusado` = o banco PROVOU que não gravou; lança = pode ter gravado (resposta perdida).
    */
-  aceitarDivergencia(posse: Posse, tentativa: number, pedido: { justificativa: string; impressao: string; impressaoVersao: number; lido: ItemLido[] }):
+  aceitarDivergencia(posse: Posse, tentativa: number, pedido: { justificativa: string; impressao: string; impressaoVersao: number; lido: ItemLido[] | ItemOmie[]; cienteIncompleta: boolean }):
     Promise<{ tipo: "aceito"; concluirSemDesfecho: boolean } | { tipo: "recusado"; codigo: string; erro: string } | null>;
+  /**
+   * Encerra a NF que o Omie mostra cancelada (RPC `encerrar_nfe_cancelada_omie`): `descartado`, marca, confirmação e
+   * ledger numa transação. O mesmo contrato do aceite: `null` = posse perdida; lança = pode ter gravado.
+   */
+  encerrarCancelada(posse: Posse, tentativa: number, justificativa: string): Promise<{ tipo: "encerrada" } | { tipo: "recusado"; codigo: string; erro: string } | null>;
+  /** Desde quando o Omie mostra isto sem interrupção (RPC `nfe_leitura_omie_desde`), em ISO. `null` = nunca. Lança se o banco recusou. */
+  leituraDesde(situacao: "cancelada" | "incompleta"): Promise<string | null>;
   /**
    * O banco julga a NF armada (RPC `resolver_confirmacao_nfe`): status, motivo, ledger e confirmação numa transação.
    * `null` = posse perdida (nada mudou); lança = recusado ou resposta perdida (pode ter gravado).
@@ -295,13 +303,19 @@ function msgErro(e: unknown): string {
 export async function efetivarNfe(corpo: Record<string, unknown>, nfeId: string, deps: DepsEfetivacao): Promise<RespostaFluxo> {
   const inicio = deps.inicio ?? deps.agora().getTime();
   const acao = lerAcao(corpo);
-  if (!acao) return { http: 400, body: { error: 'acao inválida (use "efetivar", "reconciliar" ou "aceitar_divergencia")' } };
+  if (!acao) return { http: 400, body: { error: 'acao inválida (use "efetivar", "reconciliar", "aceitar_divergencia" ou "encerrar_cancelada")' } };
   // Aceite de divergência: papel e corpo ANTES do lock e do Omie.
   let pedidoAceite: PedidoAceite = null;
   if (acao === "aceitar_divergencia") {
     if (deps.autorMaster !== true) return { http: 403, body: { success: false, modo: "aceite_proibido", erro: "só o responsável (master) aceita divergência de recebimento" } };
     pedidoAceite = lerPedidoAceite(corpo);
     if (!pedidoAceite) return { http: 400, body: { success: false, modo: "aceite_invalido", erro: `o aceite exige justificativa (de ${JUSTIFICATIVA_MIN} a 1.000 caracteres) e a conferência mostrada na tela` } };
+  }
+  let pedidoEncerramento: string | null = null;
+  if (acao === "encerrar_cancelada") {
+    if (deps.autorMaster !== true) return { http: 403, body: { success: false, modo: "encerramento_proibido", erro: "só o responsável (master) encerra NF cancelada no Omie" } };
+    pedidoEncerramento = lerJustificativa(corpo);
+    if (!pedidoEncerramento) return { http: 400, body: { success: false, modo: "encerramento_invalido", erro: `o encerramento exige justificativa (de ${JUSTIFICATIVA_MIN} a 1.000 caracteres)` } };
   }
   const { repo } = deps;
 
@@ -316,6 +330,12 @@ export async function efetivarNfe(corpo: Record<string, unknown>, nfeId: string,
     console.error("[omie-nfe-recebimento] erro ao reservar a efetivação:", msgErro(e));
     return { http: 500, body: { error: "Erro ao reservar a efetivação" } };
   }
+  if (epoca === null) {
+    // `descartado` também não reserva: sem isto, repetir o clique de um encerramento cuja resposta se perdeu diria
+    // "em andamento" para sempre. O GET pode vir de réplica atrasada; aí a resposta é a de sempre.
+    const nfe = await repo.lerNfe().catch(() => null);
+    if (nfe?.status === "descartado") return { http: 409, body: { success: false, modo: "ja_descartada", erro: "esta NF já está descartada no app — nada a fazer" } };
+  }
   if (epoca === null) return { http: 409, body: { error: "Efetivação já em andamento para esta NF-e", modo: "lock" } };
   const posse: Posse = { lockTs, epoca };
 
@@ -328,7 +348,7 @@ export async function efetivarNfe(corpo: Record<string, unknown>, nfeId: string,
   };
   const depsDaEpoca: DepsEfetivacao = { ...deps, repo: repoDaEpoca };
   try {
-    const r = await efetivarComLock(acao, nfeId, posse, inicio, depsDaEpoca, ctx, pedidoAceite);
+    const r = await efetivarComLock(acao, nfeId, posse, inicio, depsDaEpoca, ctx, pedidoAceite, pedidoEncerramento);
     // Fecha a pendência desta execução (founder, 2026-12-19): só se nenhuma consulta viu S sem deixar registro
     // durável. Não gravou → a pendência fica aberta e a próxima execução trava a NF (fail-closed). A RPC de não
     // envio do Concluir já a fecha na própria transação (R1): aí `ctx.pendente` volta a false.
@@ -360,7 +380,7 @@ interface CtxPendencia { execucao: string; pendente: boolean; tentativa: number;
 
 type PedidoAceite = ReturnType<typeof lerPedidoAceite>;
 
-async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: number, deps: DepsEfetivacao, ctx: CtxPendencia, pedidoAceite: PedidoAceite): Promise<RespostaFluxo> {
+async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: number, deps: DepsEfetivacao, ctx: CtxPendencia, pedidoAceite: PedidoAceite, pedidoEncerramento: string | null): Promise<RespostaFluxo> {
   const { repo } = deps;
   const { lockTs } = posse;
   const ledger = { incompleto: false };
@@ -602,7 +622,8 @@ async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: 
     ultimaConsultaReceb = deps.agora().getTime();
     const cls = classificarRespostaOmie({ httpOk: !r.error, status: r.error ? r.status : 200, body: r.data });
     const est = extrairEstadoConsulta(r.data);
-    const notou = await notarSeRecebida(est, origem);
+    const notou = await notarSeRecebida(est, origem, cls.sucesso);
+    if (cls.sucesso) await notarSeCancelada(est, origem);
     await liberarTregua("ConsultarRecebimento", param, chamada, !cls.sucesso && ehRedundante(cls.erro));
     return { tipo: "ok", cls, data: r.data, est, notou };
   };
@@ -693,12 +714,11 @@ async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: 
    * leitura S com código de status malformado era recusada sem deixar evidência): a leitura malformada não
    * AUTORIZA nada, mas um S com identidade válida é evidência defensiva.
    */
-  const notarSeRecebida = async (est: ReturnType<typeof extrairEstadoConsulta>, origem: string): Promise<boolean> => {
+  const notarSeRecebida = async (est: ReturnType<typeof extrairEstadoConsulta>, origem: string, respostaOk: boolean): Promise<boolean> => {
     if (est.cRecebido !== "S" || !validarIdentidade(est, { nIdReceb, chaveAcesso: nfe.chave_acesso }).ok) return true;
     try {
-      // A impressão da leitura prende um aceite de divergência a ESTA consulta (RCB28). Inconclusiva = sem ela.
-      const itens = leituraConclusiva(est);
-      const impressao = itens ? { impressao: await impressaoDaLeitura(itens), impressao_versao: IMPRESSAO_VERSAO } : {};
+      // A impressão da leitura prende um aceite de divergência a ESTA consulta (RCB28).
+      const impressao = await impressaoDaEvidencia(est, respostaOk);
       await repo.registrar({ tentativa, operacao: "omie_recebida_vista", sucesso: true, fase: "resultado", detalhe: { origem, etapa: est.cEtapa, execucao: ctx.execucao, ...impressao } });
       // A orientação persistida de receber no Omie ficou obsoleta (Codex 1.5-B P1.4 7ª rodada): também quando a
       // chamada sai cedo (REDUNDANT/recusa) depois de ver S. Falha não bloqueia.
@@ -717,6 +737,26 @@ async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: 
         ctx.evidenciaPerdida = true; // a pendência desta execução fica aberta: a próxima trava
       }
       return false;
+    }
+  };
+  /**
+   * O Omie mostrou ESTA NF cancelada: evidência do encerramento (saída A). Não gravou → só o encerramento fica para a
+   * próxima leitura; cancelada já não autoriza escrita nenhuma.
+   */
+  const notarSeCancelada = async (est: ReturnType<typeof extrairEstadoConsulta>, origem: string): Promise<void> => {
+    if (est.cCancelada !== "S" || !validarIdentidade(est, { nIdReceb, chaveAcesso: nfe.chave_acesso }).ok) return;
+    await registrar({ operacao: "omie_cancelada_vista", sucesso: true, fase: "resultado",
+      detalhe: { origem, chave: nfe.chave_acesso, nIdReceb, recebido: est.cRecebido, etapa: est.cEtapa } });
+  };
+  /** Quando o banco passa a aceitar a saída, para a tela dizer. Não sei → `null`; quem decide é a RPC (RCB34). */
+  const liberadoEm = async (situacao: "cancelada" | "incompleta"): Promise<string | null> => {
+    try {
+      const desde = await repo.leituraDesde(situacao);
+      const ms = desde === null ? Number.NaN : Date.parse(desde);
+      return Number.isFinite(ms) ? new Date(ms + ESPERA_SAIDA_MS).toISOString() : null;
+    } catch (e) {
+      console.error(`[omie-nfe-recebimento] desde quando a NF está ${situacao}: não consultado:`, msgErro(e));
+      return null;
     }
   };
   try {
@@ -849,7 +889,34 @@ async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: 
 
   // ── 3. Bifurcação pelo estado no Omie ──
   const situacao = decidirAcaoRecebimento(estado);
-  if (situacao === "cancelada") return await recusar("cancelada", "NF cancelada no Omie — nada foi enviado", "cancelada");
+  if (situacao === "cancelada") {
+    // Efetivada que é cancelada depois já contou estoque: não é esta saída.
+    if (aceite || !["conferido", "falha_efetivacao", "efetivacao_parcial"].includes(nfe.status ?? "")) {
+      return await recusar("cancelada", "NF cancelada no Omie — nada foi enviado", "cancelada");
+    }
+    // O rastro de recebimento vai na oferta: o estoque do Omie pode ter subido antes do cancelamento.
+    const oferta = async () => ({ encerramento: {
+      liberado_em: await liberadoEm("cancelada"), recebida_no_omie: estado.cRecebido === "S" || jaVistaRecebida, concluir_enviado: concluirPedidoHist,
+    } });
+    if (!pedidoEncerramento) {
+      const r = await recusar("cancelada", "NF cancelada no Omie — nada foi enviado", "cancelada");
+      return { ...r, body: { ...r.body, ...(await oferta()) } };
+    }
+    const recusarEncerramento = async (modo: string, erro: string): Promise<RespostaFluxo> => {
+      await registrar({ operacao: "encerrar_cancelada", sucesso: false, erro, fase: "resultado", detalhe: { modo } });
+      return responder({ success: false, modo, erro, ...(await oferta()) });
+    };
+    let r: Awaited<ReturnType<RepoEfetivacao["encerrarCancelada"]>>;
+    try {
+      r = await repo.encerrarCancelada(posse, tentativa, pedidoEncerramento);
+    } catch (e) {
+      console.error("[omie-nfe-recebimento] encerramento sem resposta do banco:", msgErro(e));
+      return await recusarEncerramento("encerramento_nao_confirmado", "não sei se o encerramento foi gravado: espere 1 minuto e atualize a lista. Se a NF ainda aparecer, encerre de novo");
+    }
+    if (!r) return await recusarEncerramento("encerramento_recusado", "outra execução assumiu esta NF — tente de novo");
+    if (r.tipo === "recusado") return await recusarEncerramento("encerramento_recusado", r.erro);
+    return responder({ success: true, modo: "cancelada_encerrada" });
+  }
 
   if (situacao === "recebida") {
     if (historicoInconclusivo) {
@@ -861,7 +928,12 @@ async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: 
     if (aceite) {
       // NF aceita com divergência: compara com o que foi ACEITO, nunca com o pedido, e não grava `reconciliado`
       // (RCB33). Igual = sucesso, o que torna idempotente o aceite cuja resposta se perdeu.
-      if (mesmaLeitura(lidoDoAceite(aceite.detalhe), leituraConclusiva(estado))) {
+      // Aceite de leitura incompleta compara pela impressão: nele o lido tem ausentes, que `mesmaLeitura` nunca iguala.
+      const incompleta = leituraIncompleta(estado);
+      const igual = asRecord(aceite.detalhe).leitura_incompleta === true
+        ? incompleta !== null && (await impressaoIncompleta(incompleta)) === asRecord(aceite.detalhe).impressao
+        : mesmaLeitura(lidoDoAceite(aceite.detalhe), leituraConclusiva(estado));
+      if (igual) {
         return responder({ success: true, modo: "divergencia_aceita" });
       }
       const erro = "o Omie mudou, ou não mostrou todos os campos, depois que a divergência desta NF foi aceita — confira no Omie; nada foi alterado no app";
@@ -880,32 +952,37 @@ async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: 
       await registrar({ operacao: "reconciliado", sucesso: true, fase: "resultado", detalhe: { ja_efetivada: true } });
       return responder({ success: true, modo: "reconciliado" });
     }
-    // Aceite só com pedido legível, identidade íntegra e leitura conclusiva — o banco confere tudo de novo.
+    // Aceite só com pedido legível e identidade íntegra. Leitura incompleta tem oferta própria: a tela mostra o que
+    // faltou, e o banco exige a ciência e a repetição (RCB29, RCB34). O banco confere tudo de novo.
     const lido = pretendidosConfiaveis ? leituraConclusiva(estado) : null;
-    const montarOferta = async (): Promise<PropostaAceite | null> => {
-      if (!pretendidosConfiaveis || !lido) return null;
+    const lidoIncompleto = pretendidosConfiaveis ? leituraIncompleta(estado) : null;
+    const montarOferta = async (avisos: string[]): Promise<PropostaAceite | null> => {
+      if (!pretendidosConfiaveis || !(lido || lidoIncompleto)) return null;
       const semDesfecho = concluirPedidoHist && !historico.some((r) => r.operacao === "concluir_recebimento" && r.fase === "resultado" &&
         (r.sucesso === true || asRecord(r.detalhe).benigno === true));
-      return proposta(await impressaoDaLeitura(lido), pretendidosConfiaveis, lido, semDesfecho);
+      if (lido) return proposta(await impressaoDaLeitura(lido), pretendidosConfiaveis, lido, semDesfecho);
+      const itens = lidoIncompleto ?? [];
+      return propostaIncompleta(await impressaoIncompleta(itens), pretendidosConfiaveis, itens, semDesfecho, avisos, await liberadoEm("incompleta"));
     };
     const processarAceite = async (pedido: NonNullable<PedidoAceite>, oferta: PropostaAceite | null, divergencias: string[]): Promise<RespostaFluxo> => {
       const recusarAceite = async (modo: string, erro: string, extra: Record<string, unknown> = {}): Promise<RespostaFluxo> => {
         await registrar({ operacao: "aceitar_divergencia", sucesso: false, erro, fase: "resultado", detalhe: { modo } });
         return responder({ success: false, modo, erro, ...extra });
       };
-      if (!oferta || !lido) return await recusarAceite("aceite_recusado", `a leitura do Omie não permite o aceite: ${divergencias.join(" | ")}`);
+      const lidoAceito = lido ?? lidoIncompleto;
+      if (!oferta || !lidoAceito) return await recusarAceite("aceite_recusado", `a leitura do Omie não permite o aceite: ${divergencias.join(" | ")}`);
       if (oferta.impressao !== pedido.impressao) {
         return await recusarAceite("divergencia_mudou", "o Omie mostra números diferentes dos que você conferiu — confira de novo antes de aceitar", { aceite: oferta });
       }
       let r: Awaited<ReturnType<RepoEfetivacao["aceitarDivergencia"]>>;
       try {
-        r = await repo.aceitarDivergencia(posse, tentativa, { justificativa: pedido.justificativa, impressao: oferta.impressao, impressaoVersao: IMPRESSAO_VERSAO, lido });
+        r = await repo.aceitarDivergencia(posse, tentativa, { justificativa: pedido.justificativa, impressao: oferta.impressao, impressaoVersao: oferta.impressao_versao, lido: lidoAceito, cienteIncompleta: pedido.cienteIncompleta });
       } catch (e) {
         console.error("[omie-nfe-recebimento] aceite sem resposta do banco:", msgErro(e));
-        return await recusarAceite("aceite_nao_confirmado", 'não sei se o aceite foi gravado: espere 1 minuto e atualize a lista. Se a NF não aparecer como "Efetivado com divergência", aceite de novo');
+        return await recusarAceite("aceite_nao_confirmado", `não sei se o aceite foi gravado: espere 1 minuto e atualize a lista. Se a NF não aparecer como "${oferta.incompleta ? "Efetivado sem conferência completa" : "Efetivado com divergência"}", aceite de novo`);
       }
       if (!r) return await recusarAceite("aceite_recusado", "outra execução assumiu esta NF — tente de novo");
-      if (r.tipo === "recusado") return await recusarAceite("aceite_recusado", r.erro);
+      if (r.tipo === "recusado") return await recusarAceite("aceite_recusado", r.erro, oferta.incompleta ? { aceite: oferta } : {});
       return responder({ success: true, modo: "divergencia_aceita", concluir_sem_desfecho: r.concluirSemDesfecho });
     };
     /**
@@ -924,7 +1001,8 @@ async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: 
       if (!j) return responder({ success: false, modo: "recusado", erro: "outra execução assumiu esta NF — tente de novo" });
       if (j.desfecho === "confirmada") return responder({ success: true, modo: "reconciliado" });
       const divergencias = [...j.diferencas, ...j.inconclusivos];
-      const oferta = j.desfecho === "divergente" ? await montarOferta() : null;
+      // `inconclusiva` só tem saída pela leitura incompleta; com leitura completa, o que falta é no pedido.
+      const oferta = j.desfecho === "divergente" || lidoIncompleto ? await montarOferta(divergencias) : null;
       if (pedidoAceite) return await processarAceite(pedidoAceite, oferta, divergencias);
       return responder({ success: false, modo: "efetivacao_parcial", divergencias, confirmacao: j.desfecho, ...(oferta ? { aceite: oferta } : {}) });
     };
@@ -934,7 +1012,7 @@ async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: 
         ? confrontarComPretendidos(estado, { nIdReceb, chaveAcesso, pretendidos: pretendidosConfiaveis, recebido: "S" })
         : { confirmado: false, divergencias: [MSG_SEM_INTENCAO_CONFIAVEL] };
       if (!conf.confirmado) {
-        const oferta = await montarOferta();
+        const oferta = await montarOferta(conf.divergencias);
         if (pedidoAceite) return await processarAceite(pedidoAceite, oferta, conf.divergencias);
         if (armada) return await julgarNoBanco(armada);
         await registrar({ operacao: "reconciliado", sucesso: false, erro: conf.divergencias.join(" | "), fase: "resultado", detalhe: { com_intencao: true } });

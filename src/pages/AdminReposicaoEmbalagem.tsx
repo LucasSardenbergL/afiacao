@@ -35,6 +35,13 @@ function formatBRL(v: number | null | undefined) {
 
 const formatQtd = (v: number) => v.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
 
+function motivoSemSobra(g: GrupoEmbalagem) {
+  if (!g.cm_disponivel) return 'Custo de capital da empresa não cadastrado';
+  if (g.sem_giro_motivo === 'litragem') return 'Litragem das embalagens ausente ou incoerente no cadastro, então o giro não pode ser convertido';
+  if (g.sem_giro_motivo === 'calculo_parado') return 'Nenhum giro foi recalculado nos últimos dias; o cálculo diário pode ter parado';
+  return 'Sem giro recente de venda';
+}
+
 function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
   grupo: GrupoEmbalagem;
   limiar: number;
@@ -146,7 +153,7 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
                 <>
                   {' '}· sobra {formatQtd(decisao.excedente_base)} {grupo.unidade_base}
                   {decisao.dias_escoamento_sobra != null
-                    ? ` — acaba em ~${Math.ceil(decisao.dias_escoamento_sobra)}d ${decisao.flags.includes('estoque_nao_lido') ? '(sem contar o estoque atual, que não foi lido)' : 'contando o estoque atual'}`
+                    ? ` — acaba em ~${Math.ceil(decisao.dias_escoamento_sobra)}d ${decisao.flags.includes('estoque_nao_lido') ? '(sem contar o estoque atual, que não foi lido)' : 'contando o estoque atual e esta compra'}`
                     : ''}
                 </>
               )}
@@ -169,9 +176,7 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
             )}
             {decisao.flags.includes('escoamento_nao_estimado') && (
               <div className="text-muted-foreground text-xs">
-{grupo.cm_disponivel
-                  ? 'Sem giro recente de venda — a sobra não entra na conta; a indicação é a compra de menor custo hoje.'
-                  : 'Custo de capital da empresa não cadastrado — a sobra não entra na conta; a indicação é a compra de menor custo hoje.'}
+{motivoSemSobra(grupo)} — a sobra não entra na conta; a indicação é a compra de menor custo hoje.
               </div>
             )}
           </div>

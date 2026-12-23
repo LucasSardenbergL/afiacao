@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { diferencasDoItem, lerPropostaAceite } from './aceite-divergencia';
-import { interpretarRespostaEfetivacao } from './efetivacao-resposta';
+import { diferencasDoItem, formatarQuantidade, lerPropostaAceite, lerPropostaEncerramento } from './aceite-divergencia';
+import { interpretarRespostaEfetivacao, interpretarRespostaEncerramento } from './efetivacao-resposta';
 
 const pedido = { nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: 'UN', conversao_status: 'conhecida', unidade_nfe: 'L', quantidade_nfe: 54, codigo_local_estoque: 12 };
 const lido = { nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 2, cUnidadeEstoque: 'UN', cUnidadeNfe: 'L', nQtdeNFe: 54, codigoLocalEstoque: 12, cIgnorarItem: 'N', cNaoGerarMovEstoque: 'N' };
@@ -52,5 +52,42 @@ describe('interpretarRespostaEfetivacao — aceite', () => {
     const corpo = { success: true, modo: 'divergencia_aceita' };
     expect((await interpretarRespostaEfetivacao({ data: corpo, error: null })).tipo).toBe('sucesso');
     expect((await interpretarRespostaEfetivacao(http(corpo))).tipo).toBe('falha');
+  });
+});
+
+describe('leitura incompleta', () => {
+  const inc = (l: Record<string, unknown> | null, extra: Record<string, unknown> = {}) =>
+    ({ ...proposta({ lido: l && { ...lido, nQtdeRecebida: 3, ...l } }), incompleta: { avisos: ['seq 1: x'], liberado_em: null, ...extra } });
+  it('ausente vira "não informou", nunca diferença nem zero', () => {
+    const p = lerPropostaAceite(inc({ nQtdeRecebida: null, codigoLocalEstoque: null, cNaoGerarMovEstoque: null }))!;
+    expect(diferencasDoItem(p.itens[0])).toEqual(['o Omie não informou a quantidade recebida, o local de estoque, se movimentou estoque']);
+    expect(formatarQuantidade(p.itens[0].recebido!.quantidade, 'UN')).toBe('não informado');
+    expect(p.incompleta).toEqual({ avisos: ['seq 1: x'], liberadoEm: null });
+  });
+  it('a diferença provada continua aparecendo junto do que faltou', () => {
+    expect(diferencasDoItem(lerPropostaAceite(inc({ nQtdeRecebida: 2, cUnidadeEstoque: null }))!.itens[0])).toEqual(['quantidade recebida', 'o Omie não informou a unidade de estoque']);
+  });
+  it.each([
+    ['horário ilegível', inc({}, { liberado_em: 'ontem' })], ['horário faltando', inc({}, { liberado_em: undefined })], ['avisos fora do formato', inc({}, { avisos: 'x' })],
+    ['quantidade em texto', inc({ nQtdeRecebida: '3' })], ['campo faltando sem dizer null', inc({ codigoLocalEstoque: undefined })],
+  ])('%s → sem proposta', (_n, v) => { expect(lerPropostaAceite(v)).toBeNull(); });
+});
+
+describe('encerramento de NF cancelada', () => {
+  const enc = { liberado_em: '2026-12-24T12:00:00Z', recebida_no_omie: true, concluir_enviado: false };
+  const http = (corpo: unknown) => ({ data: null, error: { message: 'non-2xx', context: new Response(JSON.stringify(corpo), { status: 502 }) } });
+  it('a oferta chega na recusa; malformada não aparece', async () => {
+    expect(await interpretarRespostaEfetivacao(http({ success: false, modo: 'cancelada', erro: 'NF cancelada', encerramento: enc })))
+      .toMatchObject({ tipo: 'falha', modo: 'cancelada', encerramento: { recebidaNoOmie: true, concluirEnviado: false } });
+    for (const m of [{ liberado_em: 'x' }, { recebida_no_omie: undefined }, { concluir_enviado: 'S' }]) expect(lerPropostaEncerramento({ ...enc, ...m })).toBeNull();
+  });
+  it('só success:true em 2xx com o modo exato é encerramento', async () => {
+    const ok = { success: true, modo: 'cancelada_encerrada' };
+    expect((await interpretarRespostaEncerramento({ data: ok, error: null })).tipo).toBe('encerrada');
+    expect((await interpretarRespostaEncerramento(http(ok))).tipo).toBe('falha');
+    expect((await interpretarRespostaEncerramento({ data: { success: true, modo: 'reconciliado' }, error: null })).tipo).toBe('falha');
+    expect((await interpretarRespostaEncerramento(http({ success: false, modo: 'ja_descartada', erro: 'x' }))).tipo).toBe('ja_descartada');
+    // E, na efetivação, o encerramento nunca é lido como "efetivada".
+    expect((await interpretarRespostaEfetivacao({ data: ok, error: null })).tipo).toBe('falha');
   });
 });
