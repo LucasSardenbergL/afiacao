@@ -7,7 +7,7 @@ import type { Tables } from '@/integrations/supabase/types';
 // Spec: docs/superpowers/specs/2026-06-04-embalagem-economica-design.md
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import { giroEmUnidadeBase, type StatusPreco } from '@/lib/reposicao/embalagem-helpers';
+import { estoqueEmUnidadeBase, giroEhAtual, giroEmUnidadeBase, litragemDaBase, type StatusPreco } from '@/lib/reposicao/embalagem-helpers';
 
 interface EquivRow { grupo_id: string; sku_codigo_omie: string; unidade_base: string; fator_para_base: number; unidades_omie_por_embalagem: number | null; }
 type PrecoRow = Pick<Tables<'sku_preco_fornecedor_capturado'>, 'sku_codigo_omie' | 'preco' | 'capturado_em' | 'status'>;
@@ -26,7 +26,9 @@ export interface GrupoEmbalagem {
   unidade_base: string;
   titulo: string;
   membros: MembroEmbalagem[];         // ordenado por fator ascendente
-  demanda_base: number | null;        // soma da demanda dos membros convertida p/ unidade-base
+  demanda_base: number | null;        // giro ATUAL do grupo em unidade-base/dia (null = sem giro recente)
+  sem_giro_motivo: 'litragem' | 'calculo_parado' | 'sem_venda' | null; // null = há giro
+  estoque_base: number | null;        // estoque físico do grupo em unidade-base (null = não lido)
   custo_capital_anual: number;        // decimal (0 quando indisponível)
   cm_disponivel: boolean;
 }
@@ -40,7 +42,7 @@ export interface EmbalagemConsultaResult {
 
 export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
   const emp = (empresa ?? '').toLowerCase();
-  // Parâmetros e a view de sugeridos gravam a empresa em MAIÚSCULAS; com 'oben' a leitura volta vazia, sem erro.
+  // Parâmetros, custos e estoque gravam a empresa em MAIÚSCULAS; com 'oben' a leitura volta vazia, sem erro.
   const empParametros = emp.toUpperCase();
 
   const { data, isLoading, isError } = useQuery({
@@ -90,32 +92,43 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
           });
       }
 
-      // 4) Demanda + custo de capital (robustez; itens fora do motor → null/0)
-      const demandaMap = new Map<string, number | null>();
-      const cmMap = new Map<string, number | null>();
+      // 4) Giro e estoque por SKU + custo de capital da empresa. Falha de leitura ≠ dado ausente: erro derruba a tela
+      // em vez de virar "sem giro", "prateleira vazia" ou "capital de graça".
+      const paramMap = new Map<string, { demanda: number | null; calculado_em: string | null }>();
+      const estoqueMap = new Map<string, number | null>();
       if (skuNums.length > 0) {
         const paramResp = await supabase
           .from('sku_parametros')
-          .select('sku_codigo_omie, demanda_media_diaria')
+          .select('sku_codigo_omie, demanda_media_diaria, ultima_atualizacao_calculo')
           .eq('empresa', empParametros)
           .in('sku_codigo_omie', skuNums);
-        // Falha ≠ "SKU sem demanda": o mapa vazio faz a cobertura em dias sumir da opção de
-        // embalagem, e a comparação entre embalagens sai como se o giro fosse desconhecido.
         if (paramResp.error) throw paramResp.error;
-        ((paramResp.data ?? []))
-          .forEach((p) => demandaMap.set(String(p.sku_codigo_omie), p.demanda_media_diaria));
+        (paramResp.data ?? []).forEach((p) => paramMap.set(String(p.sku_codigo_omie), {
+          demanda: p.demanda_media_diaria, calculado_em: p.ultima_atualizacao_calculo,
+        }));
 
-        const cmResp = await supabase
-          .from('v_sku_parametros_sugeridos')
-          .select('sku_codigo_omie, custo_capital_efetivo_perc')
+        const estoqueResp = await supabase
+          .from('sku_estoque_atual')
+          .select('sku_codigo_omie, estoque_fisico')
           .eq('empresa', empParametros)
-          .in('sku_codigo_omie', skuNums);
-        // Falha ≠ "custo de capital zero": o custo de capital é o que penaliza a embalagem
-        // grande (mais estoque parado). Sem ele a economia do lote maior sai INFLADA.
-        if (cmResp.error) throw cmResp.error;
-        ((cmResp.data ?? []))
-          .forEach((p) => cmMap.set(String(p.sku_codigo_omie), p.custo_capital_efetivo_perc));
+          .in('sku_codigo_omie', skusGrupo); // aqui o código é TEXTO; em sku_parametros é número
+        if (estoqueResp.error) throw estoqueResp.error;
+        (estoqueResp.data ?? []).forEach((e) => estoqueMap.set(String(e.sku_codigo_omie), e.estoque_fisico));
       }
+
+      // O custo de capital é UM por empresa (mesma soma do `cm_anual` de v_sku_parametros_sugeridos). Ler pela view, por
+      // SKU, fazia ele sumir para quem não vendeu em 90 dias.
+      const custoResp = await supabase
+        .from('empresa_configuracao_custos')
+        .select('selic_anual, spread_oportunidade, armazenagem_fisica')
+        .eq('empresa', empParametros)
+        .maybeSingle();
+      if (custoResp.error) throw custoResp.error;
+      const c = custoResp.data;
+      const cmPerc = c && c.selic_anual != null && c.spread_oportunidade != null && c.armazenagem_fisica != null
+        ? Number(c.selic_anual) + Number(c.spread_oportunidade) + Number(c.armazenagem_fisica)
+        : null;
+      const cm_disponivel = cmPerc != null && cmPerc > 0;
 
       // 5) Config (limiar de economia + janela de stale)
       const cfgResp = await supabase.from('company_config').select('value').eq('key', 'embalagem_limiar_economia_rs').maybeSingle();
@@ -139,6 +152,9 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
         porGrupo.set(e.grupo_id, a);
       }
 
+      // Nenhum SKU recalculado, de grupo nenhum: suspeita do cálculo diário, não de falta de venda.
+      const algumGiroAtual = [...paramMap.values()].some((p) => giroEhAtual(p.calculado_em, agoraMs));
+
       const grupos: GrupoEmbalagem[] = [];
       for (const [grupo_id, membrosRaw] of porGrupo) {
         if (membrosRaw.length < 2) continue; // grupo de 1 → sem decisão de embalagem
@@ -154,21 +170,25 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
             capturado_em: p?.capturado_em ?? null,
           };
         });
-        // Demanda do conteúdo = soma das demandas dos membros (unidade do Omie) convertida p/ unidade-base.
-        const demanda_base = giroEmUnidadeBase(membrosOrd.map((m) => ({
+        const conv = membrosOrd.map((m) => ({
           fator_para_base: Number(m.fator_para_base),
           unidades_omie: m.unidades_omie_por_embalagem,
-          demanda_omie: demandaMap.get(m.sku_codigo_omie) ?? null,
-        })));
-        const cmRaw = membros.map((m) => cmMap.get(m.sku_codigo_omie)).find((v) => v != null && Number(v) > 0);
-        const cm_disponivel = cmRaw != null;
+          demanda_omie: paramMap.get(m.sku_codigo_omie)?.demanda ?? null,
+          calculado_em: paramMap.get(m.sku_codigo_omie)?.calculado_em ?? null,
+          estoque_omie: estoqueMap.get(m.sku_codigo_omie) ?? null,
+        }));
+        const demanda_base = giroEmUnidadeBase(conv, agoraMs);
         grupos.push({
           grupo_id,
           unidade_base: membrosOrd[0].unidade_base,
           titulo: descMap.get(membrosOrd[0].sku_codigo_omie) ?? `Grupo ${grupo_id.slice(0, 8)}`,
           membros,
           demanda_base,
-          custo_capital_anual: cm_disponivel ? Number(cmRaw) / 100 : 0,
+          sem_giro_motivo: demanda_base ? null
+            : litragemDaBase(conv) == null ? 'litragem'
+            : algumGiroAtual ? 'sem_venda' : 'calculo_parado',
+          estoque_base: estoqueEmUnidadeBase(conv),
+          custo_capital_anual: cm_disponivel ? Number(cmPerc) / 100 : 0,
           cm_disponivel,
         });
       }

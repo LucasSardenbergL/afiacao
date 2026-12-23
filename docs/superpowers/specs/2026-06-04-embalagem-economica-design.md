@@ -266,3 +266,17 @@ O Codex (#4) apontou que o gate "sem demanda → crédito 0 → recomenda conser
 - Vale para os itens cuja demanda registrada é zero; itens **com** giro (WP01/87/04, 0,22/dia) seguem pelo custo total ajustado da v1.1.
 
 **Trade-off aceito:** sem demanda não há freio de capital, então isto pode sugerir levar o galão de um item que de fato não gira. Mitigado por: (a) é recomendação **visual**, não compra automática; (b) o aviso é explícito; (c) o founder tolera arredondar pra cima quando o custo/litro compensa (§2). Risco residual coberto pelo aviso.
+
+---
+
+## 14.3 — Sem giro, vence o menor custo no caixa; mistura entra na conta (decisão do founder, 2026-12-22)
+
+**Revoga a §14.2** (sem demanda → menor custo por base). Caso que expôs: 1 quartinho de WP88 recomendava o galão, R$ 2.178,44 contra R$ 566,07, para um item sem venda em 90 dias.
+
+- **Sem giro atual:** a sobra não vale nada até haver evidência de que gira. Vence o menor custo direto; o galão ainda ganha quando custa menos que os quartinhos somados.
+- **Giro atual:** só o que o cálculo diário regravou nos últimos 3 dias. `atualizar_parametros_numericos_skus` não regrava quem saiu da janela de 90 dias (8 de 17 giros dos WP estavam parados, um desde maio).
+- **Mistura:** `floor(n / fator)` galões + quartinhos no resto concorre com as compras de uma embalagem só (WP02, 5 unidades: R$ 421,28 contra R$ 454,29).
+- **Custo de capital:** da empresa, não por SKU. A view o perdia junto com o giro.
+- **Fila da sobra:** a compra vai para a prateleira, então saem antes dela o estoque físico **e a própria necessidade**. Sem a necessidade na fila, o WP69 levava um galão a mais (3 unidades: R$ 338,12 contra R$ 284,03).
+- **Piso:** nunca indicar compra mais cara no caixa que entregue menos ou o mesmo, por mais lento que seja o giro.
+- **Mantido:** o carrego usa o tempo cheio da sobra, o dobro do médio (§14.1), que segura o galão em casos próximos. Limitação: consumo da tintometria fora do giro.

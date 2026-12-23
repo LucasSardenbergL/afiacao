@@ -22,7 +22,6 @@ vi.mock('@/integrations/supabase/client', () => ({
   },
 }));
 
-import { giroEmUnidadeBase } from '@/lib/reposicao/embalagem-helpers';
 import { useEmbalagemConsulta } from '../useEmbalagemConsulta';
 
 const wrapper = ({ children }: { children: ReactNode }) => (
@@ -35,16 +34,21 @@ const ler = async () => {
 };
 
 beforeEach(() => {
+  const hoje = new Date().toISOString();
   tabelas = {
     sku_embalagem_equivalencia: [
       { empresa: 'oben', ativo: true, grupo_id: 'g', sku_codigo_omie: '1', unidade_base: 'QT', fator_para_base: 1, unidades_omie_por_embalagem: 0.81 },
       { empresa: 'oben', ativo: true, grupo_id: 'g', sku_codigo_omie: '2', unidade_base: 'QT', fator_para_base: 4, unidades_omie_por_embalagem: 3.24 },
     ],
     sku_parametros: [
-      { empresa: 'OBEN', sku_codigo_omie: 1, demanda_media_diaria: 0.81 },
-      { empresa: 'OBEN', sku_codigo_omie: 2, demanda_media_diaria: 3.24 },
+      { empresa: 'OBEN', sku_codigo_omie: 1, demanda_media_diaria: 0.81, ultima_atualizacao_calculo: hoje },
+      { empresa: 'OBEN', sku_codigo_omie: 2, demanda_media_diaria: 3.24, ultima_atualizacao_calculo: hoje },
     ],
-    v_sku_parametros_sugeridos: [{ empresa: 'OBEN', sku_codigo_omie: 1, custo_capital_efetivo_perc: 25.75 }],
+    sku_estoque_atual: [
+      { empresa: 'OBEN', sku_codigo_omie: 1, estoque_fisico: 0.81 },
+      { empresa: 'OBEN', sku_codigo_omie: 2, estoque_fisico: 3.24 },
+    ],
+    empresa_configuracao_custos: [{ empresa: 'OBEN', selic_anual: 14.75, spread_oportunidade: 3, armazenagem_fisica: 8 }],
   };
 });
 
@@ -52,28 +56,42 @@ describe('useEmbalagemConsulta — giro e custo de capital', () => {
   it('lê os parâmetros gravados em MAIÚSCULAS e converte litros em embalagens', async () => {
     const g = await ler();
     expect(g.demanda_base).toBeCloseTo(5, 6); // 1 QT/dia + 1 GL/dia = 5 QT/dia
+    expect(g.estoque_base).toBeCloseTo(5, 6);
     expect(g.cm_disponivel).toBe(true);
     expect(g.custo_capital_anual).toBeCloseTo(0.2575, 6);
   });
 
   it('ninguém com giro: null, não zero', async () => {
     tabelas.sku_parametros = [];
-    expect((await ler()).demanda_base).toBeNull();
+    const g = await ler();
+    expect(g.demanda_base).toBeNull();
+    expect(g.sem_giro_motivo).toBe('calculo_parado'); // nenhum SKU recalculado, de grupo nenhum
+    expect(g.cm_disponivel).toBe(true); // o custo de capital é da empresa, não some com o giro
   });
-});
 
-describe('giroEmUnidadeBase', () => {
-  const m = (fator: number, u: number | null, d: number | null) => ({ fator_para_base: fator, unidades_omie: u, demanda_omie: d });
-  it('WP01 de prod: (0,2483 + 0,1302) L / 0,81 L', () => {
-    expect(giroEmUnidadeBase([m(1, 0.81, 0.2483), m(4, 3.24, 0.1302)])).toBeCloseTo(0.46728, 4);
+  it('giro que parou de ser recalculado não conta', async () => {
+    tabelas.sku_parametros[0].ultima_atualizacao_calculo = '2026-05-15T09:00:00Z';
+    expect((await ler()).demanda_base).toBeCloseTo(4, 6);
   });
-  it('soma só quem tem giro, e giro zero lido continua zero', () => {
-    expect(giroEmUnidadeBase([m(1, 0.81, 0.81), m(4, 3.24, null)])).toBeCloseTo(1, 6);
-    expect(giroEmUnidadeBase([m(1, 0.81, 0), m(4, 3.24, null)])).toBe(0);
+
+  it('sem giro: distingue falta de venda de litragem ausente', async () => {
+    tabelas.sku_parametros.forEach((p) => { p.demanda_media_diaria = null; });
+    expect((await ler()).sem_giro_motivo).toBe('sem_venda'); // o cálculo rodou hoje
+    tabelas.sku_embalagem_equivalencia[1].unidades_omie_por_embalagem = null;
+    expect((await ler()).sem_giro_motivo).toBe('litragem');
   });
-  it('litragem ausente ou incoerente: unidade desconhecida → null', () => {
-    expect(giroEmUnidadeBase([m(1, 0.81, 1), m(4, null, 1)])).toBeNull();
-    expect(giroEmUnidadeBase([m(1, 0.9, 1), m(4, 3.24, 1)])).toBeNull();
-    expect(giroEmUnidadeBase([m(1, 0, 1), m(4, 0, 1)])).toBeNull();
+
+  it('com giro não há motivo a explicar', async () => {
+    expect((await ler()).sem_giro_motivo).toBeNull();
+  });
+
+  it('custo de capital incompleto: indisponível, não zero', async () => {
+    tabelas.empresa_configuracao_custos[0].spread_oportunidade = null;
+    expect((await ler()).cm_disponivel).toBe(false);
+  });
+
+  it('estoque sem linha: não lido', async () => {
+    tabelas.sku_estoque_atual.pop();
+    expect((await ler()).estoque_base).toBeNull();
   });
 });

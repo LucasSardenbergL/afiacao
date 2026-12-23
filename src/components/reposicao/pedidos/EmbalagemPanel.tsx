@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Package } from 'lucide-react';
 import { formatBRL } from './shared';
 import type { PedidoItem } from './types';
+import { descreverCompra } from '@/lib/reposicao/embalagem-helpers';
 import { useEmbalagemPedido } from './useEmbalagemPedido';
 import { PrecoEmbalagemDialog } from '@/components/reposicao/embalagem/PrecoEmbalagemDialog';
 
@@ -46,7 +47,7 @@ export function EmbalagemPanel({ empresa, itens }: { empresa: string; itens: Ped
                       ))}
                     </div>
                     <div className="text-muted-foreground">
-                      Recomendado: <span className="font-medium text-foreground">{d.recomendada}</span>
+                      Recomendado: <span className="font-medium text-foreground">{descreverCompra(d.compra, String)}</span>
                       {d.economia_vs_alternativa > 0 && (
                         <> · economia {formatBRL(d.economia_vs_alternativa)}
                           {d.flags.includes('sobra_antecipa_compra') ? ' (ao preço de hoje, contando a sobra como estoque)' : ''}</>
@@ -65,7 +66,7 @@ export function EmbalagemPanel({ empresa, itens }: { empresa: string; itens: Ped
                       <div className="text-status-warning text-xs">Preço pode estar desatualizado — confira/atualize.</div>
                     )}
                     {d.flags.includes('escoamento_nao_estimado') && (
-                      <div className="text-muted-foreground text-xs">Sem giro registrado — recomendado pelo menor custo por unidade-base; confira se o item gira.</div>
+                      <div className="text-muted-foreground text-xs">Sem giro registrado — a sobra não entra na conta; recomendada a compra de menor custo hoje.</div>
                     )}
                   </>
                 )}

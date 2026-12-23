@@ -39,6 +39,8 @@ const baseProps = {
   setFormInicio: vi.fn(),
   formFim: "2026-04-30",
   setFormFim: vi.fn(),
+  formCorte: "",
+  setFormCorte: vi.fn(),
   formObs: "",
   setFormObs: vi.fn(),
   tipoOrigem: "fornecedor_impoe",
