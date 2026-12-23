@@ -592,6 +592,11 @@ export const AUTHZ_FUNCOES_FECHADAS: Record<string, FuncaoFechada> = {
     permitido: PORTA_FECHADA,
     motivo: 'retry de envios órfãos ao portal — cron sayerlack-retry-orfaos',
   },
+  'public.reposicao_auto_aprovacao_ensaio_tick': {
+    fechadaPor: '20261223210000_reposicao_auto_aprovacao_ensaio_teto.sql',
+    permitido: PORTA_FECHADA,
+    motivo: 'ensaio da autoaprovação com teto: só registra — cron reposicao-auto-aprovacao-ensaio',
+  },
   'public.reposicao_pedido_auto_aprovavel': {
     fechadaPor: '20260629140000_reposicao_preco_ausente_null.sql',
     permitido: PORTA_FECHADA,

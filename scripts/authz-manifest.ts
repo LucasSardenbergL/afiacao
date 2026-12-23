@@ -647,7 +647,8 @@ export const ACKNOWLEDGED_SENSITIVE = new Set<string>([
   'public.detectar_skus_sem_grupo', // self-heal de SKU sem grupo — cron `detectar-outliers-diario`
   'public.reposicao_alerta_pedido_minimo_tick', // tick do alerta de pedido mínimo — cron `reposicao-alerta-pedido-minimo`
   'public.sayerlack_retry_orfaos', // retry de envios órfãos ao portal — cron `sayerlack-retry-orfaos`
-  'public.reposicao_pedido_auto_aprovavel', // veredito de auto-aprovação; chamada SÓ pelo tick acima (medido em pg_proc.prosrc), nunca direto
+  'public.reposicao_pedido_auto_aprovavel', // veredito de auto-aprovação; chamada SÓ pelo tick acima (medido em pg_proc.prosrc) e pelo ensaio abaixo, nunca direto
+  'public.reposicao_auto_aprovacao_ensaio_tick', // ensaio da autoaprovação com teto: só registra — cron `reposicao-auto-aprovacao-ensaio`
   'public.reposicao_aplicar_depara_sayerlack_auto', // de-para automático do boletim Sayerlack — edge `reposicao-depara-sayerlack-auto` (cron → edge, service_role)
   'public.envio_portal_lock_candidatos', // lock dos candidatos a envio — edge `enviar-pedido-portal-sayerlack`
   'public.sayerlack_importar_pedido_portal', // importa pedido digitado direto no portal (pedido+itens+custo tudo-ou-nada) — edge `sayerlack-importar-pedido-portal`, service_role
