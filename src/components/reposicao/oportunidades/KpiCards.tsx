@@ -182,7 +182,7 @@ export function KpiCards({
                 Gerar ciclo oportunidade
               </Badge>
               <p className="text-xs text-muted-foreground mt-2">
-                {cicloHoje} {cicloHoje === 1 ? "evento" : "eventos"} encerra(m) hoje
+                {cicloHoje} {cicloHoje === 1 ? "evento pede" : "eventos pedem"} o ciclo hoje
               </p>
             </>
           ) : (
