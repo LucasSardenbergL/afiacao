@@ -10,6 +10,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -198,6 +199,8 @@ export default function AdminReposicaoEmbalagem() {
   const { grupos, limiar, isLoading, isError } = useEmbalagemConsulta(EMPRESA);
   const { data: retratos, isError: retratosFalhou } = useMembrosRetrato(EMPRESA);
   const { isStaff } = useAuth();
+  // Capturar preço no portal do fornecedor é ação de compra: só o master (a edge recusa o resto).
+  const podeCapturarPortal = usePodeEscreverCompras();
   const queryClient = useQueryClient();
 
   const sincronizar = useMutation({
@@ -283,6 +286,7 @@ export default function AdminReposicaoEmbalagem() {
         </div>
         {isStaff && (
           <div className="flex gap-2 shrink-0">
+            {podeCapturarPortal && (
             <Button
               variant="outline"
               size="sm"
@@ -293,6 +297,7 @@ export default function AdminReposicaoEmbalagem() {
               <Download className={`w-4 h-4 mr-1.5 ${capturarPortal.isPending ? 'animate-pulse' : ''}`} />
               {capturarPortal.isPending ? 'Capturando…' : 'Atualizar do portal'}
             </Button>
+            )}
             <Button
               variant="outline"
               size="sm"

@@ -23,7 +23,8 @@ import { type Campanha } from "@/components/reposicao/promocaoDetail/types";
 
 type DetalhesTabProps = {
   campanha: Campanha | null | undefined;
-  signedUrl: string | null;
+  /** Assina o link do arquivo original no clique (60s) e abre em aba nova. */
+  onOpenOriginalFile: () => void;
   formNome: string;
   setFormNome: (value: string) => void;
   formInicio: string;
@@ -43,7 +44,7 @@ type DetalhesTabProps = {
 
 export function DetalhesTab({
   campanha,
-  signedUrl,
+  onOpenOriginalFile,
   formNome,
   setFormNome,
   formInicio,
@@ -101,12 +102,11 @@ export function DetalhesTab({
                 </div>
               </div>
             )}
-            {signedUrl && (
-              <Button variant="outline" size="sm" asChild>
-                <a href={signedUrl} target="_blank" rel="noopener noreferrer">
-                  <FileText className="h-4 w-4" /> Ver arquivo original
-                  <ExternalLink className="h-3 w-3" />
-                </a>
+            {campanha.origem_arquivo_url && (
+              <Button variant="outline" size="sm" onClick={onOpenOriginalFile}>
+                <FileText className="h-4 w-4" /> Ver arquivo original
+                <ExternalLink className="h-3 w-3" />
+                <span className="sr-only">(abre em nova aba)</span>
               </Button>
             )}
           </CardContent>

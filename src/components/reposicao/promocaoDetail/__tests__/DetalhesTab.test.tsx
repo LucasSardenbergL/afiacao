@@ -32,7 +32,7 @@ const makeCampanha = (over: Partial<Campanha> = {}): Campanha => ({
 
 const baseProps = {
   campanha: makeCampanha(),
-  signedUrl: null,
+  onOpenOriginalFile: vi.fn(),
   formNome: "Promo Abril",
   setFormNome: vi.fn(),
   formInicio: "2026-04-01",
@@ -126,5 +126,23 @@ describe("DetalhesTab", () => {
       </Tabs>,
     );
     expect(screen.getByText("Extração via IA")).toBeTruthy();
+  });
+
+  it("arquivo original: botão assina no clique — não há link pré-assinado no DOM", () => {
+    const onOpenOriginalFile = vi.fn();
+    const { container } = renderTab({
+      campanha: makeCampanha({ origem_arquivo_url: "promocoes/arquivo.pdf" }),
+      onOpenOriginalFile,
+    });
+    expect(container.querySelector("a[href]")).toBeNull();
+    const botao = screen.getByRole("button", { name: /Ver arquivo original/ });
+    expect(onOpenOriginalFile).not.toHaveBeenCalled();
+    fireEvent.click(botao);
+    expect(onOpenOriginalFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("sem arquivo original não há botão de abrir", () => {
+    renderTab({ campanha: makeCampanha() });
+    expect(screen.queryByRole("button", { name: /Ver arquivo original/ })).toBeNull();
   });
 });

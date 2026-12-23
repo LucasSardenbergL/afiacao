@@ -23,18 +23,16 @@ describe('token topo-conteudo = topbar + faixa "Ver como"', () => {
 describe('sticky/fixed abaixo da barra do app (não na barra de status)', () => {
   it.each([
     ['src/pages/RecebimentoConferencia.tsx', 'sticky top-topo-conteudo z-30'],
-    ['src/pages/TechnicalDocs.tsx', 'sticky top-topo-conteudo z-20'],
     ['src/components/scan/ScanBar.tsx', "'sticky top-topo-conteudo z-20"],
     ['src/components/call/TranscriptionPanel.tsx', 'fixed right-0 top-topo-conteudo bottom-0 pb-[env(safe-area-inset-bottom)]'],
     ['src/pages/FarmerCalls.tsx', 'top-[calc(theme(spacing.topo-conteudo)+2rem)]'],
     ['src/pages/AdminReposicaoAumentoDetail.tsx', 'lg:sticky lg:top-[calc(theme(spacing.topo-conteudo)+1rem)]'],
     ['src/components/reposicao/promocaoDetail/EstadoAcoesSidebar.tsx', 'lg:sticky lg:top-[calc(theme(spacing.topo-conteudo)+1rem)]'],
-    ['src/components/docs/primitives.tsx', 'scroll-mt-[calc(theme(spacing.topo-conteudo)+5rem)]'],
   ])('%s', (arquivo, classe) => {
     expect(ler(arquivo)).toContain(classe);
   });
   it('nenhuma página sob o shell gruda em top-0', () => {
-    for (const f of ['src/pages/RecebimentoConferencia.tsx', 'src/pages/TechnicalDocs.tsx']) {
+    for (const f of ['src/pages/RecebimentoConferencia.tsx']) {
       expect(ler(f)).not.toMatch(/sticky top-0\b/);
     }
   });

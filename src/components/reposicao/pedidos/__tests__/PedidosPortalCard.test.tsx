@@ -20,7 +20,9 @@ vi.mock('@/integrations/supabase/client', () => ({
 }));
 vi.mock('@/components/execucoes/UltimaExecucao', () => ({ UltimaExecucao: () => null }));
 vi.mock('@/lib/analytics', () => ({ track: vi.fn() }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isMaster: false }) }));
+// Importar do portal é escrita em compras (só master). Default master; os casos de funcionário trocam.
+const auth: { isMaster: boolean } = { isMaster: true };
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
 
 import { PedidosPortalCard } from '../PedidosPortalCard';
 import { painelV2 } from './painel-portal-fixture';
@@ -31,7 +33,7 @@ function renderizar(ui: JSX.Element) {
   return render(<QueryClientProvider client={qc}><MemoryRouter>{ui}</MemoryRouter></QueryClientProvider>);
 }
 
-beforeEach(() => { rpc.mockClear(); invoke.mockReset(); invoke.mockImplementation(() => Promise.resolve(respostaInvoke)); });
+beforeEach(() => { auth.isMaster = true; rpc.mockClear(); invoke.mockReset(); invoke.mockImplementation(() => Promise.resolve(respostaInvoke)); });
 
 describe('PedidosPortalCard', () => {
   it('mostra a pendência do cron com o motivo e o botão de importar de novo, que abre o diálogo já com o número', async () => {
@@ -275,5 +277,37 @@ describe('ImportarPedidoPortalDialog', () => {
     renderizar(<ImportarPedidoPortalDialog open onOpenChange={() => {}} protocoloInicial="2141068" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Importar' }));
     expect((await screen.findByTestId('importar-portal-aviso-situacao')).textContent).toContain('não foi gravada');
+  });
+});
+
+describe('importar do portal é do master — funcionário vê o painel, sem os botões', () => {
+  const comPendencia = () => {
+    respostaRpc = { data: painelV2({ pendencias: [{ protocolo: '2140762', mensagem: 'NCM 32091020 sem alíquota', tentativas: 2 }], total_pendencias: 1, pendentes_unicos: 1 }), error: null };
+  };
+
+  it('controle (master): "Importar do portal" e "Importar de novo" aparecem', async () => {
+    comPendencia();
+    renderizar(<PedidosPortalCard />);
+    expect(await screen.findByText('Pedido 2140762')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Importar do portal/ })).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Importar de novo' })).not.toBeNull();
+  });
+
+  it('funcionário: vê a pendência e o motivo, sem "Importar do portal" nem "Importar de novo"', async () => {
+    auth.isMaster = false;
+    comPendencia();
+    renderizar(<PedidosPortalCard />);
+    expect(await screen.findByText('Pedido 2140762')).toBeTruthy();
+    expect(screen.getByText('NCM 32091020 sem alíquota')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Importar do portal/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Importar de novo' })).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('funcionário: o diálogo de importar não monta nem quando pedido aberto por fora', () => {
+    auth.isMaster = false;
+    renderizar(<ImportarPedidoPortalDialog open onOpenChange={() => {}} protocoloInicial="2141068" />);
+    expect(screen.queryByLabelText('Nº do pedido no portal')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Importar' })).toBeNull();
   });
 });

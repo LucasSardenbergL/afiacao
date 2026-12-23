@@ -2,11 +2,15 @@
 // concorrência + retry + contadores). Extraído de src/pages/AdminReposicaoPromocoes.tsx.
 import { useState, useRef, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { MOTIVO_SO_MASTER, usePodeEscreverCompras } from "@/components/reposicao/escrita-compras";
+import { toast } from "sonner";
 import { MAX_CONCURRENT, EMPRESA, FORNECEDOR_DEFAULT, type UploadItem } from "./types";
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 
 /** `onProcessed` é chamado após cada rodada de processamento (para invalidar a lista). */
 export function useUploadPromocoes(onProcessed: () => void) {
+  // Extrair promoção por imagem grava campanha de compra: só o master (a edge recusa o resto).
+  const podeEnviar = usePodeEscreverCompras();
   const [items, setItems] = useState<UploadItem[]>([]);
   const [processando, setProcessando] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -111,6 +115,10 @@ export function useUploadPromocoes(onProcessed: () => void) {
   );
 
   const iniciarProcessamento = async () => {
+    if (!podeEnviar) {
+      toast.error(`${MOTIVO_SO_MASTER}.`);
+      return;
+    }
     const fila = items.filter((i) => i.status === "aguardando" || i.status === "erro");
     if (fila.length === 0) return;
     setProcessando(true);
@@ -141,6 +149,10 @@ export function useUploadPromocoes(onProcessed: () => void) {
   const tentarNovamente = async (id: string) => {
     const it = items.find((x) => x.id === id);
     if (!it) return;
+    if (!podeEnviar) {
+      toast.error(`${MOTIVO_SO_MASTER}.`);
+      return;
+    }
     setProcessando(true);
     await processarArquivo(it);
     setProcessando(false);
@@ -155,9 +167,10 @@ export function useUploadPromocoes(onProcessed: () => void) {
   const finalizados = concluidos + comErro;
   const progresso = totalItens > 0 ? Math.round((finalizados / totalItens) * 100) : 0;
   const todosFinalizados = totalItens > 0 && finalizados === totalItens && !processando;
-  const podeIniciar = !processando && (aguardando > 0 || (comErro > 0 && emProcesso === 0));
+  const podeIniciar = podeEnviar && !processando && (aguardando > 0 || (comErro > 0 && emProcesso === 0));
 
   return {
+    podeEnviar,
     items, processando, fileInputRef,
     handleFileChange, removerItem, resetUpload, iniciarProcessamento, tentarNovamente,
     totalItens, concluidos, comErro, aguardando, emProcesso, finalizados, progresso, todosFinalizados, podeIniciar,

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import { toast } from 'sonner';
 import { logger } from '@/lib/logger';
 import { PedidoSugerido, PedidoItem, CondicaoPagamento } from './types';
@@ -34,6 +35,8 @@ interface UseDetalhesModalArgs {
 
 export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: UseDetalhesModalArgs) {
   const { user } = useAuth();
+  // Só o master grava em compras (o servidor recusa o resto): sem escrita, o detalhe é só leitura.
+  const podeEscrever = usePodeEscreverCompras();
   const queryClient = useQueryClient();
   const [edits, setEdits] = useState<Record<number, number>>({});
   const [precoEdits, setPrecoEdits] = useState<Record<number, number>>({});
@@ -472,13 +475,14 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
   };
 
   const podeEditar =
-    pedido?.status === 'pendente_aprovacao' || pedido?.status === 'bloqueado_guardrail';
+    podeEscrever && (pedido?.status === 'pendente_aprovacao' || pedido?.status === 'bloqueado_guardrail');
   // falha_envio também: o disparo recusa o PO de pedido do portal sem condição real (D-1) e a saída é escolher aqui
   // (vira manual_humano) e disparar de novo — sem isso o pedido ficava preso (Codex P1, 2026-11-07).
-  const podeEditarCondicao = podeEditar || pedido?.status === 'aprovado_aguardando_disparo' || pedido?.status === 'falha_envio';
+  const podeEditarCondicao =
+    podeEscrever && (podeEditar || pedido?.status === 'aprovado_aguardando_disparo' || pedido?.status === 'falha_envio');
   // Custo de primeira compra (preço 0): definível na tela tb em falha_envio
   // (recupera o pedido sem flip de status no SQL). Ver preco-edit.ts.
-  const podeEditarPreco = podeEditarPrecoPedido(pedido?.status);
+  const podeEditarPreco = podeEscrever && podeEditarPrecoPedido(pedido?.status);
 
   return {
     condicoes,
@@ -509,6 +513,7 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
     aprovarMutation,
     removerItemMutation,
     descontinuarMutation,
+    somenteLeitura: !podeEscrever,
     podeEditar,
     podeEditarCondicao,
     podeEditarPreco,

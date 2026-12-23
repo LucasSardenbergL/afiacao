@@ -96,7 +96,6 @@ const SettingsConfig = lazyRota(() => import("./pages/SettingsConfig"));
 const UXRules = lazyRota(() => import("./pages/UXRules"));
 const AdminAnalyticsSync = lazyRota(() => import("./pages/AdminAnalyticsSync"));
 const ClientesNaoVinculados = lazyRota(() => import("./pages/ClientesNaoVinculados"));
-const TechnicalDocs = lazyRota(() => import("./pages/TechnicalDocs"));
 const IntelligenceDashboard = lazyRota(() => import("./pages/IntelligenceDashboard"));
 const GovernanceUsers = lazyRota(() => import("./pages/GovernanceUsers"));
 const GovernancePermissions = lazyRota(() => import("./pages/GovernancePermissions"));
@@ -334,7 +333,6 @@ const arvoreDeRotas = (
         <Route path="ux-rules" element={<UXRules />} />
         <Route path="coaching" element={<CoachingSPIN />} />
         <Route path="settings" element={<SettingsConfig />} />
-        <Route path="docs" element={<TechnicalDocs />} />
         <Route path="intelligence" element={<IntelligenceDashboard />} />
         <Route path="governance/users" element={<GovernanceUsers />} />
         <Route path="governance/permissions" element={<GovernancePermissions />} />

@@ -7,6 +7,8 @@ import { toast } from 'sonner';
 import { Loader2 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
+import { AvisoSoMaster } from '@/components/reposicao/AvisoSoMaster';
+import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import { track } from '@/lib/analytics';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -32,7 +34,9 @@ export function AceitarPortal({ pedido }: { pedido: PedidoSugerido | null }) {
   const [resultado, setResultado] = useState<ResultadoAceitar | null>(null);
   const [redisparo, setRedisparo] = useState<ResultadoTela | null>(null);
   const divergenciaId = pedido?.portal_divergencia_aberta_id ?? null;
-  const oferecer = isStaff && podeOferecerAceitar(pedido);
+  // Aceitar o portal e reler-e-disparar são escrita em compras: só o master (o servidor recusa o resto).
+  const podeEscrever = usePodeEscreverCompras();
+  const oferecer = isStaff && podeEscrever && podeOferecerAceitar(pedido);
 
   const { data: div, error: erroDiv, isLoading: carregandoDiv, status, fetchStatus } = useQuery({
     queryKey: ['sayerlack-divergencia', divergenciaId],
@@ -48,6 +52,9 @@ export function AceitarPortal({ pedido }: { pedido: PedidoSugerido | null }) {
     },
   });
 
+  if (isStaff && !podeEscrever && podeOferecerAceitar(pedido)) {
+    return <AvisoSoMaster complemento="O portal alterou este pedido — aceitar a alteração fica com o master." />;
+  }
   if (!oferecer || !pedido || typeof divergenciaId !== 'number') return null;
   // Leitura que não aconteceu: nunca "já aceito" nem "não há diferenças" — a tela diz que não sabe.
   const estado = estadoDeLeitura({ status, fetchStatus });

@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const { grupo } = vi.hoisted(() => ({ grupo: { atual: {} as Record<string, unknown> } }));
 vi.mock('@/integrations/supabase/client', () => ({ supabase: {} }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isStaff: false }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isStaff: false, isMaster: false }) }));
 vi.mock('@/components/reposicao/embalagem/useMembrosRetrato', () => ({
   useMembrosRetrato: () => ({ data: { ativos: [], desativados: [] }, isError: false }),
 }));

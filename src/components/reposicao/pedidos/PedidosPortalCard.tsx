@@ -8,6 +8,7 @@ import { UltimaExecucao } from '@/components/execucoes/UltimaExecucao';
 import { useRegisterCommands, type Command } from '@/components/shell/CommandsRegistry';
 import { formatBRL } from '@/components/reposicao/pedidos/shared';
 import { track } from '@/lib/analytics';
+import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import { ImportarPedidoPortalDialog } from './ImportarPedidoPortalDialog';
 import { CopiarSenhaPortalButton } from './CopiarSenhaPortalButton';
 import { CanceladosComPcTabela } from './CanceladosComPcTabela';
@@ -39,6 +40,8 @@ function Corte({ mostrados, total }: { mostrados: number; total: number }) {
  */
 export function PedidosPortalCard({ aberto = true, onAbertoChange }: { aberto?: boolean; onAbertoChange?: (v: boolean) => void } = {}) {
   const { data, isLoading, error, refetch, isFetching } = usePainelPortal();
+  // Importar do portal cria pedido de compra — só o master. Funcionário vê o painel, sem os botões de importar.
+  const podeEscrever = usePodeEscreverCompras();
   const [importarProtocolo, setImportarProtocolo] = useState<string | null>(null);
   const [verImportados, setVerImportados] = useState(false);
 
@@ -51,14 +54,14 @@ export function PedidosPortalCard({ aberto = true, onAbertoChange }: { aberto?: 
   }, [refetch]);
 
   // 6.10: Cmd-K "Importar pedido do portal" enquanto Gerir pedidos está aberta.
-  const comandos = useMemo<Command[]>(() => [{
+  const comandos = useMemo<Command[]>(() => !podeEscrever ? [] : [{
     id: 'reposicao.importar-pedido-portal',
     label: 'Importar pedido do portal Sayerlack',
     keywords: ['importar', 'portal', 'sayerlack', 'pedido de compra', 'omie', 'protocolo'],
     group: 'Ações',
     icon: FileInput,
     perform: (close) => { close(); setImportarProtocolo(''); },
-  }], []);
+  }], [podeEscrever]);
   useRegisterCommands(comandos);
 
   // Dado velho com a última leitura falhando: mostra o retrato, mas nunca como "nada pendente" atual (6.3).
@@ -226,9 +229,11 @@ export function PedidosPortalCard({ aberto = true, onAbertoChange }: { aberto?: 
                       {p.tentativas} tentativa{p.tentativas > 1 ? 's' : ''} · última {quando(p.ultimaEm)}
                     </p>
                   </div>
-                  <Button size="sm" variant="outline" className="shrink-0" onClick={() => setImportarProtocolo(p.protocolo)}>
-                    Importar de novo
-                  </Button>
+                  {podeEscrever && (
+                    <Button size="sm" variant="outline" className="shrink-0" onClick={() => setImportarProtocolo(p.protocolo)}>
+                      Importar de novo
+                    </Button>
+                  )}
                 </li>
               ))}
             </ul>
@@ -261,11 +266,11 @@ export function PedidosPortalCard({ aberto = true, onAbertoChange }: { aberto?: 
                     <Button asChild size="sm" variant="outline" className="shrink-0">
                       <Link to={linkDoPedido(p.pedidoId)}>Alterado no portal — abrir</Link>
                     </Button>
-                  ) : (
+                  ) : podeEscrever ? (
                     <Button size="sm" variant="outline" className="shrink-0" onClick={() => setImportarProtocolo(p.protocolo)}>
                       Criar pedido de compra
                     </Button>
-                  )}
+                  ) : null}
                 </li>
               ))}
             </ul>
