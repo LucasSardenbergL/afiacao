@@ -55,3 +55,23 @@ Lição do harness: o snapshot vem **sem os GRANTs de tabela**. Sem reproduzi-lo
 
 - **`portal_screenshots` gravável por employee** (Storage): ele pode apagar ou sobrescrever a captura que prova o envio. É policy de `storage.objects`, fora desta migration.
 - **Insumos do motor de compras seguem de staff** (`sku_estoque_atual`, `sku_parametros`, `fornecedor_promocao`). Hoje nada vira pedido sem o master. **Pré-requisito para ligar `reposicao_auto_aprovacao_ativa`:** fechar essas escritas antes.
+
+## Produção (2026-12-23)
+
+Merge do #4772 em `e7bef9f88`. O Publish já servia esse SHA às 11:14 BRT (veredito `JA_NO_AR` do vigia).
+
+| Camada | Evidência |
+|---|---|
+| Migration `20261222233000` | Ensaio, depois tentativa #2055. Por fora, via `psql-ro`: md5 de `corrigir_cancelamento_pos_disparo`, `pedido_compra_split`, `sayerlack_aceitar_portal`, `get_carteira_saude` e das 2 views da Caça iguais aos esperados; escrita de `pedido_compra_sugerido` só por `private.cap_compras_escrever`; `anon` sem EXECUTE |
+| Migration `20261222233100` | Ensaio, depois tentativa #2064. Por fora, via `psql-ro`: md5 de `get_data_health` igual ao esperado, `anon` sem EXECUTE, `authenticated` com EXECUTE |
+| Leva 1 (14 edges) | Digest único de 276 arquivos conferido pelo agente antes de publicar. Sonda #2059: 12/12 **DEPLOY CONFIRMADO**. `generate-tactical-plan` e `omie-desconto-backfill` só aceitam o relé (OPTIONS), lido pelo cron `deploy-sonda-cron`: as 2 em `CONFERE` às 14:37Z |
+| Leva 2 | `enviar-pedido-portal-sayerlack` e `sayerlack-rotacionar-senha`: **DEPLOY CONFIRMADO** |
+| Levas 3 a 5 | `disparar-pedidos-aprovados`, `sayerlack-importar-pedido-portal` e `sayerlack-varrer-pedidos-portal`: **DEPLOY CONFIRMADO**, uma por leva. O 1º envio da leva 4 parou no digest: o #4776 tinha mergeado e mudado `_shared/sonda-fingerprints.ts` (linha de outra edge). Reenviada com o digest da main nova |
+| Fila | `pendencias:deploy` às 15:14Z: as 19 em `CONFERE`. Nenhum commit do bot do Lovable na main entre `e7bef9f88` e `bd21eefb5` |
+
+Não verificado: navegação no app com um usuário real de cada papel.
+
+Dois pontos do gate `pendencias:pacote` nesta leva:
+
+- **A cadeia da Sayerlack sai uma por vez** (`email-crs-ajuste-lote` → enviar → disparar → importar → varrer), com 10 min de assentamento entre elas. A prova da primeira tinha 787 h, contra um teto de 6 h, e pediu re-sonda.
+- **`sayerlack-rotacionar-senha` nunca sai na colagem**: chama as RPCs por um helper (`rpc(db, fn)`) e o extrator declara a lista incompleta. As 9 RPCs foram conferidas à mão em produção, com EXECUTE para `service_role`. Uma edge assim na leva segura a colagem das outras: gere o pacote sem ela.
