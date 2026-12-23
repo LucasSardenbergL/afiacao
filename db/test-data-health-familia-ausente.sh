@@ -13,7 +13,9 @@
 #  • E2E: numa rodada COMPLETA do watchdog vivo, o alerta abre em fin_alertas SEM a lista e o e-mail
 #    sai COM ela, depois da mensagem original; os pushes vizinhos que a reescrita de junho já reverteu
 #    uma vez (estoque_reposicao, omie_tipo_produto_oben) seguem EMPURRADOS — medido pelo alerta aberto,
-#    não pelo texto do corpo; o heartbeat traz o source no resumo; com n=0 o watchdog dispensa o alerta.
+#    não pelo texto do corpo; o heartbeat traz o source no resumo; com n=0 o watchdog dispensa o alerta;
+#  • TELA (get_data_health, lida como employee): a message deste check traz os produtos numa linha só, as
+#    dos outros checks saem intactas, acima de 10 anuncia "… e mais N", e com n=0 é a do compute.
 #
 # Até 2026-09-30 eram duas provas, esta e a test-familia-ausente-lista-email.sh, e as duas re-aplicavam
 # a 20260604150000 (junho) sobre o snapshot: morreram no setup quando o re-dump #1509 absorveu o drop de
@@ -78,6 +80,17 @@ INSERT INTO public.omie_products (omie_codigo_produto, codigo, descricao, accoun
   (2002,'PRD2002','Cliente Y',   'colacor',    '',          true),   -- CONTA (vazia)
   (3001,'PRD3001','Servico Z',   'colacor_sc', NULL,        true);   -- NÃO: colacor_sc é serviço, fora do wizard
 SQL
+# get_data_health() só atende staff logado: auth.uid() passa a ler o GUC test.uid (ou o
+# JWT, que a POS da 20261005150000 usa quando a cadeia é reaplicada), e o usuário é employee.
+STAFF='22222222-2222-2222-2222-222222222222'
+P -v ON_ERROR_STOP=1 -q <<SQL
+CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE
+  AS \$f\$ SELECT COALESCE(nullif(current_setting('test.uid', true), ''),
+                         nullif(current_setting('request.jwt.claim.sub', true), ''),
+                         nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')::uuid \$f\$;
+INSERT INTO auth.users (id) VALUES ('$STAFF');
+INSERT INTO public.user_roles (user_id, role) VALUES ('$STAFF', 'employee');
+SQL
 
 # A rodada que ACABOU de rodar foi completa e sem falha (o marcador de sucesso só avança assim, e é
 # gravado DEPOIS do last_run_at da mesma rodada). `ultimo_erro` vai no valor para o log dizer o porquê.
@@ -107,6 +120,18 @@ roda() {  # <id> <descrição> <sql>
   local saida
   if saida="$(P -v ON_ERROR_STOP=1 -q -c "$3" 2>&1 >/dev/null)"; then chk "$1" "$2" "ok" "ok"
   else chk "$1" "$2" "ERRO: $(printf '%s' "$saida" | tr '\n' ' ' | cut -c1-300)" "ok"; fi
+}
+# A tela: get_data_health() como o app a chama (papel authenticated + usuário staff).
+tela() {
+  local ctx=(-c "SET ROLE authenticated" -c "SET test.uid = '$STAFF'"
+             -c "SELECT $1 FROM public.get_data_health() WHERE source='vendas_familia_ausente';") out
+  if out="$(P -tA -q -v ON_ERROR_STOP=1 "${ctx[@]}" 2>/dev/null)"; then printf '%s' "$out"
+  else printf 'ERRO: %s' "$(P -tA -q "${ctx[@]}" 2>&1 >/dev/null | tr '\n' ' ' | cut -c1-300)"; fi
+}
+# Os checks cuja message na tela difere da do compute (como postgres: o compute é fechado ao authenticated).
+tela_difere() {
+  P -tA -q -v ON_ERROR_STOP=1 -c "SET test.uid = '$STAFF'" -c "SELECT COALESCE(string_agg(g.source, ',' ORDER BY g.source), 'nenhum')
+    FROM public.get_data_health() g JOIN public._data_health_compute() c USING (source) WHERE g.message IS DISTINCT FROM c.message;" 2>/dev/null || printf 'ERRO: tela_difere'
 }
 qf() { q "SELECT $1 FROM public._data_health_compute() WHERE source='vendas_familia_ausente';"; }
 lista() { q "SELECT ($1)::text FROM (SELECT public._vendas_familia_ausente_lista_email($2) AS l) s;"; }
@@ -146,6 +171,11 @@ cenario() {
   chk L14 "dentro da conta, por descrição: Faca reta antes de Rodizio gel" \
     "$(lista "strpos(l, 'Faca reta') > 0 AND strpos(l, 'Faca reta') < strpos(l, 'Rodizio gel')" 50)" "true"
 
+  echo "→ tela (get_data_health como employee)"
+  chk T1 "a message diz QUAIS são, numa linha só" "$(tela message)" \
+    "$(q "SELECT $MSG_COMPUTE;"): • [colacor] Cliente X (cód. PRD2001) • [colacor] Cliente Y (cód. PRD2002) • [oben] Faca reta (cód. PRD1001) • [oben] Primer cinza (cód. PRD1003) • [oben] Rodizio gel (cód. PRD1002)"
+  chk T2 "só este check muda de message; os outros saem como o compute os escreveu" "$(tela_difere)" "vendas_familia_ausente"
+
   echo "→ E2E pelo watchdog vivo (n=5)"
   roda E1 "watchdog executou" "SELECT public.data_health_watchdog();"
   chk W1 "rodada COMPLETA e sem falha (pré-condição do E2E)" "$(q "$SQL_RODADA")" "completa"
@@ -169,11 +199,17 @@ cenario() {
   chk H1 "heartbeat: o resumo traz vendas_familia_ausente com o status" \
     "$(q "SELECT count(*) FROM public.fornecedor_alerta WHERE titulo LIKE '[Watchdog%' AND mensagem LIKE '%vendas_familia_ausente: stale%';")" "1"
 
+  echo "→ mutação: 12 sem família (acima do teto de 10 da tela)"
+  roda M0 "semeia mais 7" "INSERT INTO public.omie_products (omie_codigo_produto, codigo, descricao, account, familia, ativo) SELECT 4000+i, 'PRD400'||i, 'Zz '||i, 'oben', NULL, true FROM generate_series(1,7) i;"
+  chk T3 "a tela mostra 10 e termina em '… e mais 2 produto(s)'" \
+    "$(tela "(length(message) - length(replace(message, '•', '')))::text || '|' || (message LIKE '%) … e mais 2 produto(s)')::text")" "10|true"
+
   echo "→ mutação: classifica o catálogo (n=0)"
   roda M1 "preenche a família" "UPDATE public.omie_products SET familia='CLASSIFICADO' WHERE account IN ('oben','colacor');"
   chk Z1 "compute volta a ok"       "$(qf "status")"   "ok"
   chk Z2 "severity volta a info"    "$(qf "severity")" "info"
   chk Z3 "helper devolve NULL (nada a anexar)" "$(lista "l IS NULL" 50)" "true"
+  chk T4 "a tela, com n=0, mostra a message do compute sem lista" "$(tela_difere)" "nenhum"
   roda E3 "watchdog (n=0) executou" "SELECT public.data_health_watchdog();"
   chk Z4 "rodada COMPLETA e sem falha (pré-condição da dispensa)" "$(q "$SQL_RODADA")" "completa"
   chk Z5 "o watchdog dispensou o alerta (0 ativos)" "$(q "SELECT count(*) $ALERTA AND dismissed_at IS NULL;")" "0"
@@ -193,6 +229,8 @@ SABOTAGENS="compute_sem_btrim:F4,F5:F1,F2,L9 compute_sem_nullif:F4,F6:F1,F2,L9
             email_sem_lista:W4:W1,W3,W5 email_sem_mensagem:W5:W3,W4 alerta_com_lista:W6:W2,W4
             push_sem_familia:W2,W3:W1 cascata_sem_estoque:W7:W1,W2 cascata_sem_tipo_produto:W8:W1,W2
             nao_dispensa:Z5:Z4,W2 resumo_sem_familia:H1:E2,W2
+            tela_sem_lista:T1,T2,T3:F4,L9 tela_com_cabecalho:T1:T2,T3 tela_em_todo_check:T2:T1,T3
+            tela_com_fim_do_email:T3:T1,T2 tela_ok_com_lista:T4:T1,T2
             migracao_nova_sem_push:W2,W3:W1"
 
 # O trecho do watchdog que monta o e-mail tem aspas simples e barras (E'\n\n'): entre aspas duplas,
@@ -206,7 +244,7 @@ TROCA_EMAIL="THEN COALESCE(E'\\n\\n' || public._vendas_familia_ausente_lista_ema
 # dhv_sabotar). Status ≠0 = não aplicou.
 sabotagem() {
   local cp='public._data_health_compute()' wd='public.data_health_watchdog()' hb='public.fin_sync_heartbeat()'
-  local hl='public._vendas_familia_ausente_lista_email(integer)'
+  local hl='public._vendas_familia_ausente_lista_email(integer)' gd='public.get_data_health()'
   local pred="NULLIF(btrim(familia), '') IS NULL AND COALESCE(ativo, false)"
   local push="'omie_tipo_produto_oben','vendas_familia_ausente',"
   case "$1" in
@@ -232,6 +270,11 @@ sabotagem() {
     cascata_sem_tipo_produto) dhv_sabotar "$wd" "$push" "'vendas_familia_ausente'," ;;
     nao_dispensa)             dhv_sabotar "$wd" "WHERE company = 'oben' AND tipo = 'data_health_' || r.source AND dismissed_at IS NULL;" "WHERE false;" ;;
     resumo_sem_familia)       dhv_sabotar "$hb" "'vendas_familia_ausente'," "" ;;
+    tela_sem_lista)           dhv_sabotar "$gd" "public._vendas_familia_ausente_lista_email(10)" "NULL::text" ;;
+    tela_com_cabecalho)       dhv_sabotar "$gd" "'^[^\\n]*\\n', ''" "'^\\n', ''" ;;
+    tela_em_todo_check)       dhv_sabotar "$gd" "c.source = 'vendas_familia_ausente' AND c.status <> 'ok'" "c.status <> 'ok'" ;;
+    tela_com_fim_do_email)    dhv_sabotar "$gd" "produto\\(s\\)).*\$'" "produto\\(s\\))\$'" ;;
+    tela_ok_com_lista)        dhv_sabotar "$gd" "E'\\n', ' '), '')" "E'\\n', ' '), ': nenhum')" && dhv_sabotar "$gd" " AND c.status <> 'ok'" "" ;;
     migracao_nova_sem_push)   dhv_migracao_nova "$wd" "$push" "'omie_tipo_produto_oben'," ;;
     *) echo "sabotagem desconhecida: $1" >&2; return 1 ;;
   esac
