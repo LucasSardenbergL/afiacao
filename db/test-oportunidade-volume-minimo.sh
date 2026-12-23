@@ -197,7 +197,7 @@ sabota() {   # <de> <para> <asserção> <descrição> <resultado errado esperado
 }
 sabota ">= p.volume_minimo" "> p.volume_minimo" S1 "mínimo exato (7207) deixa de valer" "${CERTO/7207=$PA#9\/18x98/7207=$AA/8x98}"
 sabota "p.volume_minimo IS NULL OR " "" S2 "promoção sem volume mínimo (7205) some" "${CERTO/7205=$PA#7\/18x98/7205=$AA/8x98}"
-sabota "a.aumento_evitado_perc IS NULL OR " "" S3 "faixa sem aumento (7206) some da lista" "${CERTO/7206=promo_volume#8\/10x600 /}"
+sabota "a.aumento_evitado_perc IS NULL OR " "" S3 "faixa sem aumento (7206, 7212) some da lista" "$(sed -E 's/72(06|12)=promo_volume#[0-9]+\/10x600 //g' <<<"$CERTO")"
 sabota "          WHERE v_sku_aumento_vigente.data_vigencia_efetiva > (now() AT TIME ZONE 'America/Sao_Paulo'::text)::date
 " "" S4 "aumento já em vigor volta a contar como evitável e esconde a oferta por volume (7212)" \
   "${CERTO/7212=promo_volume#13\/10x600 7213=$AA\/8x98/7212=$AA/20x98 7213=$AA/20x98 7214=$AA/20x98}"
