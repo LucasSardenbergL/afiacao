@@ -25,6 +25,8 @@ export interface Reexecucao {
   alvo:
     | { tipo: 'rpc'; nome: 'request_customer_metrics_refresh' }
     | { tipo: 'edge'; nome: string; body?: Record<string, string | number> };
+  /** A edge recusa humano não-master: a tela não oferece o botão a quem não pode. */
+  soMaster?: true;
 }
 
 export const REEXECUCOES: Readonly<Record<string, Reexecucao>> = {
@@ -45,6 +47,7 @@ export const REEXECUCOES: Readonly<Record<string, Reexecucao>> = {
     acao: 'saude_dados.reexecutar_carteira_rebuild',
     escritor: 'front',
     alvo: { tipo: 'edge', nome: 'carteira-rebuild' },
+    soMaster: true,
   },
   estoque_inventario: {
     rotulo: 'Sincronizar inventário (OBEN)',

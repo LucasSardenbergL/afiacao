@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { UltimaExecucao } from '@/components/execucoes/UltimaExecucao';
 import { useMutationComRegistro } from '@/components/execucoes/useMutationComRegistro';
 import { ULTIMA_EXECUCAO_QUERY_KEY } from '@/components/execucoes/tipos';
+import { useAuth } from '@/contexts/AuthContext';
 import { supabase } from '@/integrations/supabase/client';
 import { track } from '@/lib/analytics';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
@@ -90,6 +91,8 @@ function ReexecutarRegistradoPelaEdge({ r, rastro }: { r: Reexecucao; rastro: Ra
 
 /** Botão + caption <UltimaExecucao> de uma re-execução; o escritor do slug decide quem registra. */
 export function BotaoReexecucao({ r, rastro }: { r: Reexecucao; rastro: Rastro }) {
+  const { isMaster } = useAuth();
+  if (r.soMaster && !isMaster) return <UltimaExecucao acao={r.acao} />;
   return r.escritor === 'front'
     ? <ReexecutarRegistrandoNoFront r={r} rastro={rastro} />
     : <ReexecutarRegistradoPelaEdge r={r} rastro={rastro} />;

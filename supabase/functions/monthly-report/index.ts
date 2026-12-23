@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { atenderSondaOptions } from "../_shared/sonda-cron.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 import {
@@ -260,6 +261,17 @@ Deno.serve(async (req) => {
     );
   }
 
+  // Funcionário vê a prévia; ENVIAR é só do master (decisão do founder, 2026-12-23). O envio se arma
+  // por OMISSÃO, então o gate usa a mesma conta do fluxo abaixo, não a presença da chave.
+  const body = corpoBruto;
+  const sendEmail = body.send_email !== false;
+  const previewOnly = body.preview_only === true;
+  const envioArmado = sendEmail && !previewOnly;
+  if (envioArmado) {
+    const recusa = await recusarHumanoNaoMaster(req, auth, 'enviar os relatórios aos clientes');
+    if (recusa) return recusa;
+  }
+
   try {
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
@@ -268,10 +280,7 @@ Deno.serve(async (req) => {
 
     const supabase = createClient(supabaseUrl, supabaseKey);
 
-    const body = corpoBruto;
     const targetUserId = body.user_id;
-    const sendEmail = body.send_email !== false;
-    const previewOnly = body.preview_only === true;
 
     // 3 consultas, independentemente do tamanho da base de clientes (medido: 5.276 perfis →
     // 3 idas ao banco; a versão anterior fazia ~5.285 e não terminava). O invariante de custo
@@ -291,7 +300,6 @@ Deno.serve(async (req) => {
     let falhasEnvio = 0;
     let naoEnviadosSemChave = 0;
 
-    const envioArmado = sendEmail && !previewOnly;
     if (envioArmado && !resendApiKey) {
       console.error(
         'monthly-report: envio pedido mas RESEND_API_KEY ausente — NENHUM e-mail sai desta execução',
