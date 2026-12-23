@@ -171,7 +171,7 @@ export function useMembrosRetrato(empresa: string, enabled = true) {
               ? { fisico: e.estoque_fisico, pendente: e.estoque_pendente_entrada, sincronizadoEm: e.ultima_sincronizacao }
               : null,
             posicao: p ? { saldo: p.saldo, sincronizadoEm: p.synced_at } : null,
-          }, refSync),
+          }, refSync, agora),
         };
       });
 

@@ -231,6 +231,8 @@ revisar (cota volta em 26/12 às 18:50); ele revisa junto o corpo da 20261222120
 - **Relógio adiantado:** data no futuro em minoria das linhas recentes é linha isolada, e a referência para em agora; em
   maioria é o relógio do sync, e vale o `max` cru. Duas versões caíram na revisão do Fable, as duas comprando com retrato
   velho: **descartar** as linhas do futuro, e **parar sempre em agora** (com tudo adiantado, 2 dias de atraso parecem frescos).
+- **A própria linha com data no futuro** (3ª rodada do Fable) vale como sem data: suprime e loga, e o mesmo para a posição de um
+  inativo. Há 1 h de folga: `now()` é o início da transação, e o sync pode gravar enquanto o motor espera a trava.
 - **Prova:** `suprimidos_n` é comparado a uma contagem feita à mão, e a 2ª camada tem prova isolada.
 - **Mantido:** inativo velho zerado com pedido recente do app ainda trava o grupo, suprimido e logado; membro ativo com
   posição congelada mais alta ainda soma calado (limite aceito acima).

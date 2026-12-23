@@ -53,6 +53,9 @@ DECLARE
   -- morde. RELATIVO de propósito: o sync inteiro parado move a referência junto e é o selo de frescor/Sentinela que
   -- avisa — aqui ele suprimiria todas as compras de uma vez.
   v_retrato_ref timestamptz;
+  -- [DATA IMPOSSÍVEL] acima daqui a data não diz quando o número foi lido: vale como sem data (época desconhecida). A 1 h é
+  -- folga: now() é o início da transação, e o sync pode gravar enquanto o motor espera a trava; edge e banco também divergem.
+  v_retrato_teto timestamptz;
 BEGIN
   -- [INTRADAY 1/4] serializa execuções concorrentes (cron 2/2h × botão "Recalcular" × retry).
   PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(p_empresa)));
@@ -66,6 +69,7 @@ BEGIN
               THEN now() ELSE max(ultima_sincronizacao) END INTO v_retrato_ref
     FROM public.sku_estoque_atual
    WHERE empresa = p_empresa AND fonte_sync LIKE 'ListarPosEstoque%';
+  v_retrato_teto := GREATEST(v_retrato_ref, now()) + INTERVAL '1 hour';
 
   IF (SELECT count(*) FILTER (WHERE tipo_produto IS NOT NULL) FROM public.omie_products WHERE account = lower(p_empresa)) = 0 THEN
     RAISE EXCEPTION 'tipo_produto_unhealthy: sinal de classificação ausente em omie_products(account=%) — recusando gerar compras p/ não tratar Produto Acabado como comprável', lower(p_empresa);
@@ -347,12 +351,12 @@ BEGIN
                       AND (COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
                            AND GREATEST(COALESCE(inv.saldo, 0), COALESCE(sea.estoque_fisico, 0))
                                + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) * e.conv <> 0
-                           OR COALESCE(COALESCE(inv.synced_at, '-infinity'::timestamptz) < v_retrato_ref - INTERVAL '24 hours'
+                           OR COALESCE(COALESCE(CASE WHEN inv.synced_at <= v_retrato_teto THEN inv.synced_at END, '-infinity'::timestamptz) < v_retrato_ref - INTERVAL '24 hours'
                                        AND inv.saldo > GREATEST(COALESCE(sea.estoque_fisico, 0), 0), false)))      AS grupo_retrato_fora_do_sync
     FROM equiv e
     -- [SEM DATA] linha sem data é de época desconhecida: vale como a mais velha. Linha AUSENTE segue NULL (não vota).
     LEFT JOIN (SELECT empresa, sku_codigo_omie, estoque_fisico, estoque_pendente_entrada, fonte_sync,
-                      COALESCE(ultima_sincronizacao, '-infinity'::timestamptz) AS ultima_sincronizacao
+                      COALESCE(CASE WHEN ultima_sincronizacao <= v_retrato_teto THEN ultima_sincronizacao END, '-infinity'::timestamptz) AS ultima_sincronizacao
                  FROM sku_estoque_atual) sea ON sea.empresa = p_empresa AND sea.sku_codigo_omie = e.sku
     LEFT JOIN inv_saldo inv        ON inv.sku = e.sku
     LEFT JOIN em_transito et       ON et.sku_codigo_omie = e.sku
@@ -443,7 +447,7 @@ BEGIN
     FROM sku_parametros sp
     LEFT JOIN sku_grupo_producao sg ON sg.empresa = sp.empresa AND sg.sku_codigo_omie = sp.sku_codigo_omie::text
     LEFT JOIN (SELECT empresa, sku_codigo_omie, estoque_fisico, estoque_pendente_entrada, fonte_sync,
-                      COALESCE(ultima_sincronizacao, '-infinity'::timestamptz) AS ultima_sincronizacao
+                      COALESCE(CASE WHEN ultima_sincronizacao <= v_retrato_teto THEN ultima_sincronizacao END, '-infinity'::timestamptz) AS ultima_sincronizacao
                  FROM sku_estoque_atual) sea ON sea.empresa = sp.empresa AND sea.sku_codigo_omie = sp.sku_codigo_omie::text
     LEFT JOIN fornecedor_habilitado_reposicao fh ON fh.empresa = sp.empresa AND fh.fornecedor_nome = sp.fornecedor_nome
     LEFT JOIN omie_products op ON op.omie_codigo_produto::text = sp.sku_codigo_omie::text AND op.account = lower(p_empresa)
@@ -1024,13 +1028,15 @@ DECLARE
   v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
                   WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
 BEGIN
-  IF (length(v_cod) - length(replace(v_cod, $c$COALESCE(ultima_sincronizacao, '-infinity'::timestamptz) AS ultima_sincronizacao$c$, '')))
-       / length($c$COALESCE(ultima_sincronizacao, '-infinity'::timestamptz) AS ultima_sincronizacao$c$) IS DISTINCT FROM 2
-     OR position($c$COALESCE(inv.synced_at, '-infinity'::timestamptz) < v_retrato_ref$c$ IN v_cod) = 0 THEN
+  IF (length(v_cod) - length(replace(v_cod, $c$COALESCE(CASE WHEN ultima_sincronizacao <= v_retrato_teto THEN ultima_sincronizacao END, '-infinity'::timestamptz) AS ultima_sincronizacao$c$, '')))
+       / length($c$COALESCE(CASE WHEN ultima_sincronizacao <= v_retrato_teto THEN ultima_sincronizacao END, '-infinity'::timestamptz) AS ultima_sincronizacao$c$) IS DISTINCT FROM 2
+     OR position($c$COALESCE(CASE WHEN inv.synced_at <= v_retrato_teto THEN inv.synced_at END, '-infinity'::timestamptz) < v_retrato_ref$c$ IN v_cod) = 0 THEN
     RAISE EXCEPTION 'POS-MC1 FALHOU: estoque ou posição sem data volta a passar por confirmado';
   END IF;
   IF position($c$AND 2 * count(*) FILTER (WHERE ultima_sincronizacao > now())$c$ IN v_cod) = 0
-     OR position($c$THEN now() ELSE max(ultima_sincronizacao) END$c$ IN v_cod) = 0 THEN
+     OR position($c$<= count(*) FILTER (WHERE ultima_sincronizacao > now() - INTERVAL '24 hours')$c$ IN v_cod) = 0
+     OR position($c$THEN now() ELSE max(ultima_sincronizacao) END$c$ IN v_cod) = 0
+     OR position($c$v_retrato_teto := GREATEST(v_retrato_ref, now()) + INTERVAL '1 hour'$c$ IN v_cod) = 0 THEN
     RAISE EXCEPTION 'POS-MC2 FALHOU: relógio adiantado volta a suprimir todas as compras ou a comprar com retrato velho';
   END IF;
   IF position($c$sea.fonte_sync = 'cold_start_seed' AND isl.sku IS NULL, false))$c$ IN v_cod) = 0
