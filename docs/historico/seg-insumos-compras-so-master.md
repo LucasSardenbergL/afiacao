@@ -20,6 +20,8 @@ As 18 tabelas saíram do grafo de leitura de `gerar_pedidos_sugeridos_ciclo` e `
 
 `db/test-seg-insumos-compras.sh`: 177 casos, 58 negações abertas antes e nenhuma depois, 57/57 sabotagens com vermelho só no alvo, em `C` e `pt_BR.UTF-8`.
 
+Junto: `consolidar_demanda_sku` gravava `data_substituicao` com `CURRENT_DATE` (UTC), que depois das 21h é a data de amanhã. Passou à data de São Paulo; nada lê essa coluna para calcular.
+
 Lição do harness: o stub de `auth.role()` devolve `NULL`, e `NOT (NULL OR false)` não barra ninguém. A prova relê a claim, como em produção.
 
 ## Fora, de propósito

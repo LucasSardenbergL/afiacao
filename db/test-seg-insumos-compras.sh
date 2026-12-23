@@ -169,6 +169,30 @@ echo "── DEPOIS"; aplica; v="$(verm)"
 echo "  OK  $total/$total"
 aplica; [ -z "$(verm)" ] || { echo "  XX  reaplicação avermelhou"; exit 1; }; echo "  OK  reaplicação idempotente"
 
+# Troca de SKU executada até o fim pelo master, nos dois ramos (INSERT e ON CONFLICT). O gate de cima para na validação.
+# Dois fusos de sessão: em qualquer hora do dia, ao menos um tem CURRENT_DATE diferente da data de São Paulo.
+troca() {
+  P -qAt <<'SQL'
+BEGIN;
+SET LOCAL session_replication_role = replica;
+CREATE UNIQUE INDEX prova_subst ON public.sku_substituicao(empresa, sku_codigo_antigo, status);
+INSERT INTO public.sku_parametros(empresa, sku_codigo_omie, ativo, tipo_reposicao) VALUES ('OBEN',101,true,'automatica'),('OBEN',102,true,'automatica');
+SELECT set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-0000000000a1","role":"authenticated"}',true) \g /dev/null
+CREATE TEMP TABLE r(d date) ON COMMIT DROP;
+SET LOCAL TimeZone='Pacific/Kiritimati'; SELECT public.consolidar_demanda_sku('OBEN','101','102') \g /dev/null
+INSERT INTO r SELECT data_substituicao FROM public.sku_substituicao WHERE sku_codigo_antigo='101';
+SET LOCAL TimeZone='Pacific/Midway'; SELECT public.consolidar_demanda_sku('OBEN','101','102') \g /dev/null
+INSERT INTO r SELECT data_substituicao FROM public.sku_substituicao WHERE sku_codigo_antigo='101';
+SELECT count(*) || '/' || count(*) FILTER (WHERE d = (now() AT TIME ZONE 'America/Sao_Paulo')::date) || '/' ||
+  (SELECT tipo_reposicao FROM public.sku_parametros WHERE sku_codigo_omie=101) FROM r;
+ROLLBACK;
+SQL
+}
+t="$(troca)"; [ "$t" = "2/2/descontinuado" ] || { echo "  XX  troca de SKU: [$t]"; exit 1; }
+P -q -c "$(P -qAt -c "SELECT replace(pg_get_functiondef('public.consolidar_demanda_sku(text,text,text)'::regprocedure), '(now() AT TIME ZONE ''America/Sao_Paulo'')::date', 'CURRENT_DATE')")" >/dev/null
+t="$(troca)"; [ "$t" != "2/2/descontinuado" ] || { echo "  XX  CURRENT_DATE de volta e a troca seguiu verde"; exit 1; }
+P -q -f "$ANTES" >/dev/null; aplica; echo "  OK  troca de SKU executa e grava a data de São Paulo (e avermelha com CURRENT_DATE: $t)"
+
 echo "── FALSIFICAÇÃO: uma camada por vez; o vermelho tem de ser só o alvo"
 STAFF="(public.has_role(auth.uid(),'master'::public.app_role) OR public.has_role(auth.uid(),'employee'::public.app_role))"
 SAB_OK=0; SAB_N=0

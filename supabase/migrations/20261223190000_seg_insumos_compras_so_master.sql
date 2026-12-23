@@ -45,7 +45,7 @@ BEGIN
     SELECT x.alvo, (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(x.alvo)) AS vivo, x.predecessor, x.este
       FROM (VALUES
         ('public.consolidar_demanda_sku(text,text,text)',
-         '71eec951604952e5cf919d137dd0751d', '1ad165f9b4a34c020bf6366e6b0550a2'),
+         '71eec951604952e5cf919d137dd0751d', '9b02a8b3e66e4ae05adc206865361b31'),
         ('public.converter_sugestao_em_campanha_flat(bigint,numeric,numeric,text,date,text,text,text,text)',
          '73b8588851724e8c2aee0be7f4d3f457', 'da7abb999a3a6fafb65682c192ffc133'),
         ('public.promover_candidato_primeira_compra(text,bigint)',
@@ -245,13 +245,13 @@ BEGIN
   INSERT INTO public.sku_substituicao
     (empresa, sku_codigo_antigo, sku_codigo_novo, acao_parametros, status, aplicado_em, data_substituicao)
   VALUES
-    (p_empresa, v_antigo::text, v_novo::text, 'consolidar_demanda', 'aplicada', now(), CURRENT_DATE)
+    (p_empresa, v_antigo::text, v_novo::text, 'consolidar_demanda', 'aplicada', now(), (now() AT TIME ZONE 'America/Sao_Paulo')::date)
   ON CONFLICT (empresa, sku_codigo_antigo, status)
   -- [Codex P1] REIVINDICA um mapa legado ('transferir') p/ o de-para (senão a linha segue invisível
   -- mas o antigo é descontinuado): força acao_parametros + destino + datas.
   DO UPDATE SET sku_codigo_novo   = EXCLUDED.sku_codigo_novo,
                 acao_parametros   = 'consolidar_demanda',
-                data_substituicao = CURRENT_DATE,
+                data_substituicao = (now() AT TIME ZONE 'America/Sao_Paulo')::date,
                 aplicado_em       = now();
 
   -- Descontinua o antigo — os DOIS campos (espelho do reativarPayload; motor barra por tipo).
@@ -548,7 +548,7 @@ BEGIN
   FOR r IN
     SELECT x.alvo, x.este, p.prosrc, p.prosecdef, p.oid
       FROM (VALUES
-        ('public.consolidar_demanda_sku(text,text,text)', '1ad165f9b4a34c020bf6366e6b0550a2'),
+        ('public.consolidar_demanda_sku(text,text,text)', '9b02a8b3e66e4ae05adc206865361b31'),
         ('public.converter_sugestao_em_campanha_flat(bigint,numeric,numeric,text,date,text,text,text,text)', 'da7abb999a3a6fafb65682c192ffc133'),
         ('public.promover_candidato_primeira_compra(text,bigint)', 'b568855a574a2cc428eb960d27b2f9d2'),
         ('public.reposicao_sincronizar_embalagem_wp(text)', 'e574b46160338c8d430eabc02be0bb45')

@@ -33,6 +33,7 @@ vi.mock('@/lib/analytics-ledger', () => ({ registrarNoLedger: (...a: unknown[]) 
 
 // Só para o teste da página (aba só na OBEN): o resto da tela fica inerte.
 let empresaCtx = 'OBEN';
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isMaster: true }) }));
 vi.mock('@/contexts/ReposicaoEmpresaContext', () => ({
   useReposicaoEmpresa: () => ({ empresa: empresaCtx, setEmpresa: () => {} }),
 }));
