@@ -112,11 +112,17 @@ function cenario(over: {
     treguaLiberar: false,
     /** RPC do aceite: `perdida` = grava e a resposta se perde; `recusa` = RCB33; `null` = posse perdida. */
     aceitar: "normal" as "normal" | "perdida" | "recusa" | "null",
+    /** RPC do encerramento: `perdida` = grava e a resposta se perde; `recusa` = RCB34; `null` = posse perdida. */
+    encerrar: "normal" as "normal" | "perdida" | "recusa" | "null",
+    /** Desde quando o Omie mostra a situação (RPC `nfe_leitura_omie_desde`); "erro" = o banco recusou. */
+    desde: "2026-12-15T10:00:00+00:00" as string | null | "erro",
     /** RPC do juiz (1.5-C2b-ii): `perdida` = grava e a resposta se perde; `erro` = recusa; `null` = posse perdida. */
     juiz: "normal" as "normal" | "perdida" | "erro" | "null" | "inconclusiva" | "discorda",
   };
   const juizes: { intencaoId: string; leitura: LeituraJuiz }[] = [];
-  const aceites: { justificativa: string; impressao: string; impressaoVersao: number; lido: unknown }[] = [];
+  const aceites: { justificativa: string; impressao: string; impressaoVersao: number; lido: unknown; cienteIncompleta: boolean }[] = [];
+  const encerramentos: string[] = [];
+  const desdes: string[] = [];
   let relogio = Date.parse("2026-12-15T12:00:00Z");
   let ordem = 0;
   let execucoes = 0;
@@ -196,7 +202,7 @@ function cenario(over: {
     repo: {
       reservarLock: (lockTs) => {
         // Espelho de `reservar_efetivacao_nfe`: lock E época numa instrução; a época sobe +1.
-        if (nfe.efetivacao_lock_at) return Promise.resolve(null);
+        if (nfe.efetivacao_lock_at || nfe.status === "descartado") return Promise.resolve(null);
         nfe.efetivacao_lock_at = lockTs;
         nfe.efetivacao_epoca += 1;
         return Promise.resolve(nfe.efetivacao_epoca);
@@ -273,11 +279,32 @@ function cenario(over: {
         if (falhas.aceitar === "recusa") return Promise.resolve({ tipo: "recusado", codigo: "RCB33", erro: "o Omie bate com o pedido" });
         const vista = ledger.some((x) => x.operacao === "omie_recebida_vista" && asRecordT(x.detalhe).execucao === exec0() && asRecordT(x.detalhe).impressao === pedido.impressao);
         if (!vista) return Promise.resolve({ tipo: "recusado", codigo: "RCB28", erro: "o Omie não foi lido nesta chamada com estes números" });
+        const evid = ledger.find((x) => x.operacao === "omie_recebida_vista" && asRecordT(x.detalhe).execucao === exec0() && asRecordT(x.detalhe).impressao === pedido.impressao);
+        const incompleta = asRecordT(evid?.detalhe).leitura_incompleta === true;
+        if (incompleta && !pedido.cienteIncompleta) return Promise.resolve({ tipo: "recusado", codigo: "RCB29", erro: "leitura incompleta sem ciência" });
         aceites.push(pedido);
         nfe.status = "efetivado"; nfe.efetivacao_erro = null;
-        ledger.push({ tentativa, operacao: "divergencia_aceita", sucesso: true, fase: "resultado", id: crypto.randomUUID(), epoca: posse.epoca, detalhe: { execucao: exec0(), epoca: posse.epoca, impressao: pedido.impressao, lido: JSON.parse(JSON.stringify(pedido.lido)) }, ordem: ordem++ });
+        ledger.push({ tentativa, operacao: "divergencia_aceita", sucesso: true, fase: "resultado", id: crypto.randomUUID(), epoca: posse.epoca, detalhe: { execucao: exec0(), epoca: posse.epoca, impressao: pedido.impressao, leitura_incompleta: incompleta, lido: JSON.parse(JSON.stringify(pedido.lido)) }, ordem: ordem++ });
         if (falhas.aceitar === "perdida") return Promise.reject(new Error("fetch failed (resposta perdida depois do COMMIT)"));
         return Promise.resolve({ tipo: "aceito", concluirSemDesfecho: true });
+      },
+      encerrarCancelada: (posse, tentativa, justificativa) => {
+        // Espelho de `encerrar_nfe_cancelada_omie`: posse, evidência desta execução, `descartado` e ledger juntos.
+        posses.push({ metodo: "encerrarCancelada", posse });
+        if (falhas.encerrar === "null" || !possui(posse)) return Promise.resolve(null);
+        if (falhas.encerrar === "recusa") return Promise.resolve({ tipo: "recusado", codigo: "RCB34", erro: "o Omie mostra a NF cancelada há menos de 60 minutos" });
+        const vista = ledger.some((x) => x.operacao === "omie_cancelada_vista" && x.sucesso === true && asRecordT(x.detalhe).execucao === exec0() &&
+          asRecordT(x.detalhe).chave === nfe.chave_acesso && asRecordT(x.detalhe).nIdReceb === nfe.omie_id_receb);
+        if (!vista) return Promise.resolve({ tipo: "recusado", codigo: "RCB28", erro: "o Omie não foi lido nesta chamada" });
+        encerramentos.push(justificativa);
+        Object.assign(nfe, { status: "descartado", efetivacao_erro: null, confirmacao_intencao_id: null });
+        ledger.push({ tentativa, operacao: "encerrada_cancelada", sucesso: true, fase: "resultado", id: crypto.randomUUID(), epoca: posse.epoca, detalhe: { execucao: exec0(), epoca: posse.epoca }, ordem: ordem++ });
+        if (falhas.encerrar === "perdida") return Promise.reject(new Error("fetch failed (resposta perdida depois do COMMIT)"));
+        return Promise.resolve({ tipo: "encerrada" });
+      },
+      leituraDesde: (situacao) => {
+        desdes.push(situacao);
+        return falhas.desde === "erro" ? Promise.reject(new Error("permission denied")) : Promise.resolve(falhas.desde);
       },
       treguaReservar: (_conta, metodo, param, chamada) => {
         tregua.push({ acao: "reservar", metodo, param, chamada });
@@ -387,7 +414,7 @@ function cenario(over: {
   /** Execução no MESMO instante da anterior (mesmo `lockTs`): simula duas chamadas no mesmo milissegundo. */
   const rodarMesmoInstante = (corpo: Record<string, unknown> = { acao: "efetivar" }) => { execucoes++; return efetivarNfe(corpo, nfe.id, deps); };
   const escritas = () => chamadas.filter((c) => ESCRITAS.includes(c.metodo)).map((c) => c.metodo);
-  return { aceites, juizes, omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, consultaComCorpo, produtoFault, ganchos, falhas, rodar, rodarMesmoInstante, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio, decisoes, posses, tregua, tentativasIntencao };
+  return { aceites, encerramentos, desdes, juizes, omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, consultaComCorpo, produtoFault, ganchos, falhas, rodar, rodarMesmoInstante, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio, decisoes, posses, tregua, tentativasIntencao };
 }
 /**
  * 1ª execução até os SETs (contrato "cadastro nesta chamada", 1.5-B 5ª rodada): a consulta decisora dos SETs
@@ -2940,10 +2967,9 @@ Deno.test("aceite: o Omie mudou entre a tela e o clique → mostra os números n
   igual(asRecordT(asRecordT((oferta(r.body).itens as unknown[])[0]).lido).nQtdeRecebida, 1, "número novo");
   if (oferta(r.body).impressao === o1.impressao) throw new Error("a impressão tinha de mudar");
 });
-Deno.test("aceite: leitura inconclusiva não é oferecida nem aceita", async () => {
+Deno.test("aceite: leitura sem cancelamento explícito ou sem pedido legível não é oferecida nem aceita", async () => {
   const casos: [string, Parameters<typeof divergente>[0]][] = [
-    ["quantidade ausente", { item: { qRec: null } }], ["unidade ausente", { item: { uEst: null } }], ["local ausente", { item: { local: null } }],
-    ["movimento ausente", { item: { mov: null } }], ["cancelamento ausente", { omie: { cCancelada: null } }],
+    ["cancelamento ausente", { omie: { cCancelada: null } }],
     ["pedido de outra conta", { detalhe: { conta: "CC" } }], ["pedido ilegível", { detalhe: { itens: [] } }],
   ];
   for (const [nome, over] of casos) {
@@ -3015,13 +3041,161 @@ Deno.test("aceite: NF aceita que o Omie mudou depois → aceite_desatualizado, m
     igual(opsDo(c, "reconciliado").filter((l) => l.sucesso === true).length, 0, "nunca reconciliado");
   }
 });
-Deno.test("aceite: evidência leva a impressão só quando a leitura é conclusiva", async () => {
+Deno.test("aceite: evidência leva a impressão da leitura; a incompleta vem marcada, e cancelamento desconhecido não tem", async () => {
   const com = divergente(); const sem = divergente({ item: { qRec: null } });
   const o = oferta((await com.rodar({})).body); await sem.rodar({});
   igual(asRecordT(opsDo(com, "omie_recebida_vista")[0].detalhe).impressao, o.impressao, "a mesma da oferta");
-  igual("impressao" in asRecordT(opsDo(sem, "omie_recebida_vista")[0].detalhe), false, "inconclusiva: sem impressão");
+  igual("leitura_incompleta" in asRecordT(opsDo(com, "omie_recebida_vista")[0].detalhe), false, "completa: sem a marca");
+  const inc = asRecordT(opsDo(sem, "omie_recebida_vista")[0].detalhe);
+  igual([inc.leitura_incompleta, inc.impressao_versao, inc.impressao !== o.impressao], [true, 2, true], "incompleta: marcada, com impressão própria");
   const canc = divergente({ omie: { cCancelada: null } }); await canc.rodar({});
   igual("impressao" in asRecordT(opsDo(canc, "omie_recebida_vista")[0].detalhe), false, "cancelamento desconhecido: sem impressão");
+});
+
+// ── Saída para NF travada (db/2026-12-24-recebimento-saida-nf-travada.sql) ──
+const incompletaDe = (b: Record<string, unknown>) => asRecordT(oferta(b).incompleta);
+const encerrar = (justificativa: unknown = "Cancelada pelo fornecedor, confirmado por telefone") => ({ acao: "encerrar_cancelada", justificativa });
+
+Deno.test("incompleta: a oferta mostra o ausente como null, os avisos e quando libera; sem ciência o banco recusa, com ciência aceita", async () => {
+  const campos: [string, Partial<ItemOmieSim>, string][] = [
+    ["quantidade", { qRec: null }, "nQtdeRecebida"], ["unidade", { uEst: null }, "cUnidadeEstoque"],
+    ["local", { local: null }, "codigoLocalEstoque"], ["movimento", { mov: null }, "cNaoGerarMovEstoque"],
+  ];
+  for (const [nome, item, campo] of campos) {
+    const c = divergente({ item });
+    const r1 = await c.rodar({});
+    igual(incompletaDe(r1.body).liberado_em, "2026-12-15T11:00:00.000Z", `${nome}: 60 min depois da 1ª leitura`);
+    igual((incompletaDe(r1.body).avisos as unknown[]).length > 0, true, `${nome}: diz o que faltou`);
+    igual(c.desdes, ["incompleta"], `${nome}: pergunta ao banco`);
+    igual(asRecordT(asRecordT((oferta(r1.body).itens as unknown[])[0]).lido)[campo], null, `${nome}: ausente é null, nunca o do pedido`);
+    const r2 = await c.rodar(aceitar(oferta(r1.body).impressao));
+    igual([r2.body.success, r2.body.modo, c.nfe.status], [false, "aceite_recusado", "efetivacao_parcial"], `${nome}: sem ciência`);
+    const r3 = await c.rodar({ ...aceitar(oferta(r1.body).impressao), ciente_incompleta: true });
+    igual([r3.body.success, r3.body.modo, c.nfe.status], [true, "divergencia_aceita", "efetivado"], `${nome}: com ciência`);
+    igual([c.aceites[0].impressaoVersao, asRecordT((c.aceites[0].lido as unknown[])[0])[campo]], [2, null], `${nome}: o banco recebe o lido cru`);
+    igual(c.escritas(), [], `${nome}: nada escrito no Omie`);
+  }
+});
+Deno.test("incompleta: ciência só vale como true literal", async () => {
+  for (const v of ["true", 1, null]) {
+    const c = divergente({ item: { local: null } });
+    const o = oferta((await c.rodar({})).body);
+    igual((await c.rodar({ ...aceitar(o.impressao), ciente_incompleta: v })).body.success, false, JSON.stringify(v));
+  }
+});
+Deno.test("incompleta: sem saber desde quando, a oferta diz null e não inventa horário", async () => {
+  for (const desde of ["erro", null, "ontem"]) {
+    const c = divergente({ item: { local: null } });
+    c.falhas.desde = desde;
+    igual(incompletaDe((await c.rodar({})).body).liberado_em, null, String(desde));
+  }
+});
+Deno.test("incompleta: lista quebrada → nenhum item do Omie casa com o pedido, e ainda há saída", async () => {
+  for (const itens of [[], [{ seq: 1 }, { seq: 1 }]] as Partial<ItemOmieSim>[][]) {
+    const c = divergente();
+    c.omie.itens = itens.map((x) => ({ ...c.omie.itens[0], ...x }));
+    const o = oferta((await c.rodar({})).body);
+    igual((o.itens as { lido: unknown }[]).map((i) => i.lido), [null], `${itens.length} item(ns)`);
+  }
+});
+Deno.test("incompleta: a ordem dos itens não muda a impressão; o campo que aparece muda", async () => {
+  const c = cenario({ semTrava: true, master: true, nfe: { status: "efetivacao_parcial" }, itens: [{}, {}], omie: { cRecebido: "S", cEtapa: "80" }, omieItens: [{ local: null }, {}],
+    ledger: [{ id: "00000000-0000-4000-8000-000000000001", operacao: "concluir_recebimento", fase: "intencao", sucesso: null,
+      detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE, itens: [ITENS_OK[0], { ...ITENS_OK[0], nSequencia: 2, nIdProduto: 502 }] } }] });
+  const a = oferta((await c.rodar({})).body).impressao;
+  c.omie.itens.reverse();
+  igual(oferta((await c.rodar({})).body).impressao, a, "ordem");
+  c.omie.itens[0].uEst = null;
+  igual(oferta((await c.rodar({})).body).impressao === a, false, "outro ausente");
+});
+Deno.test("incompleta: resposta recusada pelo Omie não vira leitura incompleta", async () => {
+  const c = divergente({ item: { local: null } });
+  c.consultaComCorpo.push({ faultstring: "ERROR: Consumo redundante detectado. (REDUNDANT)" });
+  await c.rodar({});
+  igual("impressao" in asRecordT(opsDo(c, "omie_recebida_vista")[0]?.detalhe), false, "sem impressão");
+});
+Deno.test("incompleta: aceita e o Omie segue igual → segue aceita; completou depois → aceite_desatualizado", async () => {
+  const c = divergente({ item: { local: null } });
+  const o = oferta((await c.rodar({})).body);
+  await c.rodar({ ...aceitar(o.impressao), ciente_incompleta: true });
+  igual((await c.rodar({})).body.modo, "divergencia_aceita", "igual ao aceito");
+  c.omie.itens[0].local = 12;
+  igual([(await c.rodar({})).body.modo, c.nfe.status], ["aceite_desatualizado", "efetivado"], "completou");
+});
+Deno.test("incompleta: resposta perdida → manda procurar o selo certo; repetir confirma sem segundo aceite", async () => {
+  const c = divergente({ item: { local: null } });
+  const o = oferta((await c.rodar({})).body);
+  c.falhas.aceitar = "perdida";
+  const r = await c.rodar({ ...aceitar(o.impressao), ciente_incompleta: true });
+  igual(r.body.modo, "aceite_nao_confirmado", "não afirma nada");
+  contem(r.body.erro, "Efetivado sem conferência completa", "o selo que a tela mostra");
+  igual([(await c.rodar({})).body.modo, c.aceites.length], ["divergencia_aceita", 1], "idempotente");
+});
+Deno.test("incompleta: o banco recusa por tempo → a oferta volta com o horário", async () => {
+  const c = divergente({ item: { local: null } });
+  const o = oferta((await c.rodar({})).body);
+  c.falhas.aceitar = "recusa";
+  const r = await c.rodar({ ...aceitar(o.impressao), ciente_incompleta: true });
+  igual([r.body.modo, incompletaDe(r.body).liberado_em], ["aceite_recusado", "2026-12-15T11:00:00.000Z"], "recusa com horário");
+});
+
+Deno.test("cancelada: a consulta grava a evidência com identidade e oferece o encerramento", async () => {
+  const c = divergente({ omie: { cCancelada: "S" } });
+  const r = await c.rodar({});
+  igual([r.body.success, r.body.modo], [false, "cancelada"], "continua recusa");
+  igual(r.body.encerramento, { liberado_em: "2026-12-15T11:00:00.000Z", recebida_no_omie: true, concluir_enviado: true }, "oferta com o rastro");
+  const ev = opsDo(c, "omie_cancelada_vista");
+  igual(ev.map((l) => [l.sucesso, asRecordT(l.detalhe).chave, asRecordT(l.detalhe).nIdReceb, asRecordT(l.detalhe).recebido]), [[true, CHAVE, 777, "S"]], "uma evidência");
+  // Contrato com nfe_leitura_omie_desde: recebida ANTES da cancelada, na mesma execução, e `recebido: "S"` na segunda.
+  const leituras = c.ledger.filter((l) => ["omie_recebida_vista", "omie_cancelada_vista", "consultar"].includes(l.operacao));
+  igual(leituras.map((l) => l.operacao), ["omie_recebida_vista", "omie_cancelada_vista", "consultar"], "ordem do rastro");
+  igual([c.encerramentos.length, c.nfe.status], [0, "efetivacao_parcial"], "só oferece");
+});
+Deno.test("cancelada: master encerra → descartado, sem escrita no Omie; repetir diz que já está descartada", async () => {
+  for (const status of ["conferido", "falha_efetivacao", "efetivacao_parcial"]) {
+    const c = divergente({ status, omie: { cCancelada: "S" } });
+    const r = await c.rodar(encerrar());
+    igual([r.http, r.body.success, r.body.modo, c.nfe.status], [200, true, "cancelada_encerrada", "descartado"], status);
+    igual([c.encerramentos, c.escritas(), c.nfe.efetivacao_lock_at], [["Cancelada pelo fornecedor, confirmado por telefone"], [], null], `${status}: uma RPC, lock livre`);
+    const r2 = await c.rodar(encerrar());
+    igual([r2.http, r2.body.success, r2.body.modo, c.encerramentos.length], [409, false, "ja_descartada", 1], `${status}: repetido`);
+  }
+});
+Deno.test("cancelada: quem não é master, ou justificativa curta, é recusado antes do lock e do Omie", async () => {
+  const casos: [boolean, unknown, number, string][] = [
+    [false, "Cancelada pelo fornecedor", 403, "encerramento_proibido"], [true, "ok", 400, "encerramento_invalido"], [true, " ".repeat(40), 400, "encerramento_invalido"], [true, undefined, 400, "encerramento_invalido"],
+  ];
+  for (const [master, just, http, modo] of casos) {
+    const c = divergente({ master, omie: { cCancelada: "S" } });
+    const r = await c.rodar({ acao: "encerrar_cancelada", justificativa: just });
+    igual([r.http, r.body.modo, c.chamadas.length, c.ledger.length, c.nfe.efetivacao_epoca, c.encerramentos.length], [http, modo, 0, 0, 0, 0], modo);
+  }
+});
+Deno.test("cancelada: o Omie não mostra mais cancelada, ou é outra NF → não encerra", async () => {
+  for (const omie of [{ cCancelada: "N" }, { cCancelada: null }, { cCancelada: "N", cRecebido: "N", cEtapa: "40" }, { cCancelada: "S", nIdReceb: 1 }, { cCancelada: "S", chave: CHAVE.replace(/1$/, "2") }] as Partial<OmieSim>[]) {
+    const c = divergente({ omie });
+    const r = await c.rodar(encerrar());
+    igual([r.body.success, c.encerramentos.length, opsDo(c, "omie_cancelada_vista").length, c.nfe.status === "descartado", c.escritas()], [false, 0, 0, false, []], JSON.stringify(omie));
+  }
+});
+Deno.test("cancelada: NF já efetivada que o Omie cancelou não tem esta saída", async () => {
+  const c = divergente({ status: "efetivado", omie: { cCancelada: "S" } });
+  const r = await c.rodar(encerrar());
+  igual([r.body.success, "encerramento" in r.body, c.encerramentos.length, c.nfe.status], [false, false, 0, "efetivado"], "recusa de sempre");
+});
+Deno.test("cancelada: banco recusou, posse perdida ou resposta perdida → não afirma encerramento", async () => {
+  for (const [falha, modo, status] of [["recusa", "encerramento_recusado", "efetivacao_parcial"], ["null", "encerramento_recusado", "efetivacao_parcial"], ["perdida", "encerramento_nao_confirmado", "descartado"]] as const) {
+    const c = divergente({ omie: { cCancelada: "S" } });
+    c.falhas.encerrar = falha;
+    const r = await c.rodar(encerrar());
+    igual([r.body.success, r.body.modo, c.nfe.status], [false, modo, status], falha);
+  }
+});
+Deno.test("cancelada: evidência que não grava não impede a recusa, e o encerramento fica para a próxima", async () => {
+  const c = divergente({ omie: { cCancelada: "S" } });
+  c.falhas.registrar = (l) => l.operacao === "omie_cancelada_vista";
+  const r = await c.rodar(encerrar());
+  igual([r.body.success, r.body.modo, c.nfe.status], [false, "encerramento_recusado", "efetivacao_parcial"], "sem evidência, sem encerramento");
 });
 
 // ── 1.5-C2b-ii: NF armada (Concluir autorizado) — quem promove é o banco ──
@@ -3055,12 +3229,13 @@ Deno.test("C2b-ii: NF armada e diferente → divergente pelo banco, com a oferta
   igual(c.nfe.status, "efetivacao_parcial", "segue parcial");
   igual(c.ledger.filter((l) => l.operacao === "reconciliado").length, 1, "só o banco grava reconciliado");
 });
-Deno.test("C2b-ii: leitura inconclusiva → parcial, sem oferta de aceite", async () => {
+Deno.test("C2b-ii: leitura inconclusiva → parcial, com a oferta da leitura incompleta", async () => {
   const c = await armada({ master: true });
   c.omie.itens[0].local = null;
   c.falhas.juiz = "inconclusiva";
   const r = await c.rodar({ acao: "reconciliar" });
-  igual([r.body.modo, r.body.confirmacao, r.body.aceite], ["efetivacao_parcial", "inconclusiva", undefined], "resposta");
+  igual([r.body.modo, r.body.confirmacao], ["efetivacao_parcial", "inconclusiva"], "resposta");
+  igual(asRecordT(asRecordT(r.body.aceite).incompleta).avisos, ["seq 1: local de estoque ausente"], "a oferta diz o que faltou");
   contem((r.body.divergencias as string[]).join("|"), "local de estoque ausente", "diz o campo que faltou");
 });
 Deno.test("C2b-ii: aceite de divergência numa NF armada decide antes: o juiz não é chamado, nem depois do aceite", async () => {
