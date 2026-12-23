@@ -14,9 +14,11 @@ registrarCasosDeGate("whatsapp-disparo-rota", h, VERSAO);
 const AGORA = Date.parse("2026-12-21T12:00:00Z"); // segunda, 09:00 em SP; rota na terça 22/12
 const A = "00000000-0000-0000-0000-00000000000a"; // visit_score maior ⇒ 1º do lote
 const B = "00000000-0000-0000-0000-00000000000b";
+const C = "00000000-0000-0000-0000-00000000000c";
+const D = "00000000-0000-0000-0000-00000000000d";
 const VENDEDORA = "00000000-0000-0000-0000-0000000000f0";
 const CONVERSA = "00000000-0000-0000-0000-0000000000c0";
-const FONE: Record<string, string> = { [A]: "37999990001", [B]: "37999990002" };
+const FONE: Record<string, string> = { [A]: "37999990001", [B]: "37999990002", [C]: "37999990003", [D]: "37999990004" };
 const chave = (cliente: string) => `proposta:${cliente}:2026-12-22`;
 
 type Resposta = { status?: number; corpo: unknown };
@@ -29,8 +31,11 @@ const bancoNovo = (): Banco => ({ ledger: [], orcamentos: [] });
 const eq = (b: URLSearchParams, coluna: string) => b.get(coluna)?.replace(/^eq\./, "");
 const RECIBO: Resposta = { corpo: { ok: true, wa_message_id: "wamid.TESTE", conversationId: CONVERSA, persisted: true } };
 
-/** Uma execução do motor. `envio` é a send-template simulada (pode lançar: rede). */
-async function executar(banco: Banco, envio: (e: Envio) => Resposta) {
+/** Uma execução do motor. `envio` é a send-template simulada (pode lançar: rede). `clientes` vem na ordem da fila.
+ * `leituraFalha`: clientes cujo histórico de pedidos não lê. */
+async function executar(
+  banco: Banco, envio: (e: Envio) => Resposta, { clientes = [A, B], leituraFalha = [] }: { clientes?: string[]; leituraFalha?: string[] } = {},
+) {
   const DateReal = globalThis.Date;
   const erroReal = console.error;
   const envios: Envio[] = [];
@@ -47,10 +52,9 @@ async function executar(banco: Banco, envio: (e: Envio) => Resposta) {
     "GET /rest/v1/whatsapp_disparo_rota_config": () => ({ corpo: [{ envio_ativo: true, modo_geral: true, piloto_clientes: [],
       max_envios_dia: 10, supressao_compra_dias: 7, cadencia_proposta_dias: 14 }] }),
     "GET /rest/v1/whatsapp_templates": () => ({ corpo: [{ corpo_referencia: "Olá, {{1}}! Entrega de {{2}}: {{3}}.", ativo: true }] }),
-    "GET /rest/v1/customer_visit_scores": () => ({ corpo: [
-      { customer_user_id: A, farmer_id: VENDEDORA, city: "DIVINOPOLIS (MG)", visit_score: 90 },
-      { customer_user_id: B, farmer_id: VENDEDORA, city: "DIVINOPOLIS (MG)", visit_score: 80 }] }),
-    "GET /rest/v1/customer_metrics_mv": () => ({ corpo: [A, B].map((id) => ({ customer_user_id: id, ticket_medio_90d: 1000,
+    "GET /rest/v1/customer_visit_scores": () => ({ corpo: clientes.map((id, i) => ({ customer_user_id: id, farmer_id: VENDEDORA,
+      city: "DIVINOPOLIS (MG)", visit_score: 90 - 10 * i })) }),
+    "GET /rest/v1/customer_metrics_mv": () => ({ corpo: clientes.map((id) => ({ customer_user_id: id, ticket_medio_90d: 1000,
       intervalo_medio_dias: 30, dias_desde_ultima_compra: 40, is_cold_start: false })) }),
     "GET /rest/v1/route_contact_log": () => ({ corpo: [] }),
     // A regra da cadência do SQL (whatsapp_disparo_rota_elegibilidade, CTE `tentativa`): só estas decisões do ledger
@@ -58,7 +62,7 @@ async function executar(banco: Banco, envio: (e: Envio) => Resposta) {
     "POST /rest/v1/rpc/whatsapp_disparo_rota_elegibilidade": (_b, c) => ({ corpo: (c.p_customer_ids as string[]).map((id) => ({
       cliente_id: id, comprou_recente: false, opt_out: false, janela_aberta: false,
       proposta_recente: banco.ledger.some((l) => l.customer_user_id === id && ["reservado", "enviado", "incerto"].includes(l.decisao)) })) }),
-    "GET /rest/v1/sales_orders": (b) => ({ corpo: ["2026-10-20", "2026-11-19"].map((dia) => ({ id: `${eq(b, "customer_user_id")}-${dia}`,
+    "GET /rest/v1/sales_orders": (b) => leituraFalha.includes(eq(b, "customer_user_id")!) ? { status: 400, corpo: { code: "XX000", message: "falha simulada" } } : ({ corpo: ["2026-10-20", "2026-11-19"].map((dia) => ({ id: `${eq(b, "customer_user_id")}-${dia}`,
       account: "oben", order_date_kpi: dia, created_at: `${dia}T12:00:00Z`, status: "faturado" })) }),
     "GET /rest/v1/order_items": (b) => ({ corpo: ["2026-10-20", "2026-11-19"].map((dia) => ({ omie_codigo_produto: 111, quantity: 2,
       unit_price: 10, sales_order_id: `${eq(b, "customer_user_id")}-${dia}` })) }),
@@ -70,9 +74,12 @@ async function executar(banco: Banco, envio: (e: Envio) => Resposta) {
     "GET /rest/v1/whatsapp_conversations": () => ({ corpo: [] }),
     "POST /rest/v1/rpc/whatsapp_disparo_rota_reservar": (_b, c) => {
       const id = `vaga-${banco.ledger.length + 1}`;
-      banco.ledger.push({ id, customer_user_id: String(c.p_customer_user_id), decisao: "reservado", motivo: null, dedupe_key: c.p_dedupe_key });
+      banco.ledger.push({ id, customer_user_id: String(c.p_customer_user_id), decisao: "reservado", motivo: null,
+        data_rota: c.p_data_rota, dedupe_key: c.p_dedupe_key });
       return { corpo: [{ resultado: "reservado", log_id: id }] };
     },
+    "GET /rest/v1/whatsapp_disparo_rota_log": (b) => ({ corpo: banco.ledger.filter((l) => l.decisao === eq(b, "decisao")
+      && l.data_rota === eq(b, "data_rota") && b.get("customer_user_id")!.includes(l.customer_user_id)) }),
     "POST /rest/v1/whatsapp_disparo_rota_log": (_b, c) => {
       banco.ledger.push({ ...c, id: `log-${banco.ledger.length + 1}` } as Linha);
       return { status: 201, corpo: null };
@@ -110,7 +117,7 @@ async function executar(banco: Banco, envio: (e: Envio) => Resposta) {
       body: JSON.stringify({ origem: "cron" }),
     }));
     const corpo = await resp.json();
-    igual([resp.status, corpo.ok, corpo.bloqueios, corpo.avaliados], [200, true, [], 2], `a execução foi até o envio: ${logs.join(" | ")}`);
+    igual([resp.status, corpo.ok, corpo.bloqueios, corpo.avaliados], [200, true, [], clientes.length], `a execução foi até o envio: ${logs.join(" | ")}`);
     return { corpo, envios, decisoes: banco.ledger.slice(antes).map((l) => [l.customer_user_id, l.decisao, l.motivo]) };
   } finally {
     globalThis.Date = DateReal;
@@ -134,12 +141,57 @@ Deno.test("CONTROLE: com recibo ⇒ os dois clientes ficam 'enviado', com o wa_m
   igual([r.corpo.por_decisao, r.corpo.parou_por], [{ enviado: 2 }, null], "resumo");
 });
 
-Deno.test("500 com nada_reservado ⇒ 'falhou' com o motivo, e o lote PARA", async () => {
+Deno.test("500 com nada_reservado ⇒ 'falhou' com o motivo, sem orçamento, e o lote SEGUE para o próximo cliente", async () => {
   const banco = bancoNovo();
-  const r = await executar(banco, () => ANTES_DA_RESERVA);
-  igual(r.decisoes, [[A, "falhou", "antes_da_reserva:falha ao ler template"], [B, "adiado", "envio_falhou"]], "ledger");
-  igual([r.envios.length, banco.orcamentos.length, r.corpo.parou_por], [1, 0, "envio_falhou"], "um pedido só, nenhum orçamento");
+  const r = await executar(banco, (e) => e.dedupeKey === chave(A) ? ANTES_DA_RESERVA : RECIBO);
+  igual(r.decisoes, [[A, "falhou", "antes_da_reserva:falha ao ler template"], [B, "enviado", "enviado"]], "ledger");
+  igual([banco.orcamentos.map((o) => o.customer_user_id), r.corpo.parou_por], [[B], null], "orçamento só de quem recebeu");
   igual((banco.ledger[0].detalhe as Record<string, unknown>).http, 500, "o status fica no detalhe da vaga");
+});
+
+// O cliente que SEMPRE falha não segura a fila: era o 1º em toda execução e adiava todos os outros.
+const RECUSA: Resposta = { status: 502, corpo: { error: "send_failed", detail: { error: { code: 131009 } } } };
+for (const [nome, resposta, leituraFalha] of [
+  ["recusa do provedor", RECUSA, []],
+  ["falha antes da reserva", ANTES_DA_RESERVA, []],
+  ["leitura do histórico", RECIBO, [A]],
+] as Array<[string, Resposta, string[]]>) {
+  Deno.test(`cliente com falha permanente (${nome}): os outros recebem, e na execução seguinte ele vai para o fim`, async () => {
+    const banco = bancoNovo();
+    const envio = (e: Envio) => e.dedupeKey === chave(A) ? resposta : RECIBO;
+    const r1 = await executar(banco, envio, { clientes: [A, B, C], leituraFalha });
+    igual(r1.decisoes.map((d) => d.slice(0, 2)), [[A, "falhou"], [B, "enviado"], [C, "enviado"]], "1ª execução");
+    const r2 = await executar(banco, envio, { clientes: [A, D], leituraFalha });
+    igual(r2.decisoes.map((d) => d.slice(0, 2)), [[D, "enviado"], [A, "falhou"]], "2ª execução: quem falhou é o último");
+  });
+
+  Deno.test(`3 falhas seguidas (${nome}) ⇒ parece geral: o lote PARA; na execução seguinte quem não foi tentado vem antes`, async () => {
+    const banco = bancoNovo();
+    const clientes = [A, B, C, D];
+    const todos = leituraFalha.length > 0 ? clientes : [];
+    const r = await executar(banco, () => resposta, { clientes, leituraFalha: todos });
+    const parou = todos.length > 0 ? "falha_de_leitura" : "envio_falhou";
+    igual(r.decisoes.map((d) => d.slice(0, 2)), [[A, "falhou"], [B, "falhou"], [C, "falhou"], [D, "adiado"]], "ledger");
+    igual([r.corpo.parou_por, r.envios.length, banco.orcamentos.length], [parou, todos.length > 0 ? 0 : 3, 0], "parou no 3º");
+    const r2 = await executar(banco, () => RECIBO, { clientes });
+    igual(r2.decisoes.map((d) => d[0]), [D, A, B, C], "ordem da execução seguinte");
+  });
+}
+
+Deno.test("um envio no meio zera a conta: falhas espalhadas não param o lote", async () => {
+  const banco = bancoNovo();
+  const E = "00000000-0000-0000-0000-00000000000e";
+  FONE[E] = "37999990005";
+  const r = await executar(banco, (e) => e.dedupeKey === chave(C) ? RECIBO : RECUSA, { clientes: [A, B, C, D, E] });
+  igual(r.decisoes.map((d) => d[1]), ["falhou", "falhou", "enviado", "falhou", "falhou"], "ledger");
+  igual(r.corpo.parou_por, null, "não parou");
+});
+
+Deno.test("falha de OUTRA rota não muda a ordem de hoje", async () => {
+  const banco = bancoNovo();
+  banco.ledger.push({ id: "velha", customer_user_id: A, decisao: "falhou", motivo: "recusa_do_provedor", data_rota: "2026-12-15" });
+  const r = await executar(banco, () => RECIBO);
+  igual(r.decisoes.map((d) => d[0]), [A, B], "ordem da fila");
 });
 
 Deno.test("o MESMO 500 sem a marca ⇒ 'incerto' (pode ter saído), e o lote PARA", async () => {
@@ -159,6 +211,7 @@ Deno.test("send-template sem resposta (rede) ⇒ 'incerto', e o lote PARA", asyn
 Deno.test("falha antes da reserva não tira o cliente da fila: a próxima execução envia a ele", async () => {
   const banco = bancoNovo();
   await executar(banco, () => ANTES_DA_RESERVA);
+  igual(banco.ledger.map((l) => l.decisao), ["falhou", "falhou"], "a 1ª execução falhou para os dois");
   const r = await executar(banco, () => RECIBO);
   igual(r.decisoes, [[A, "enviado", "enviado"], [B, "enviado", "enviado"]], "os dois voltam à fila e recebem");
   igual(r.envios.map((e) => e.dedupeKey), [chave(A), chave(B)], "com a MESMA chave de idempotência");
