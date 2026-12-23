@@ -356,10 +356,21 @@ export const AUTHZ_MANIFEST: Record<string, AuthzEntry> = {
   //   `IF auth.uid() IS NULL OR NOT (has_role(employee) OR has_role(master)) THEN RAISE 42501`.
   // Escreve `promocao_campanha`/`promocao_item` (o `fornecedor_nome` que o detector pega é o
   // literal 'RENNER SAYERLACK S/A' da campanha) e fecha a sugestão de negociação.
+  // 2026-12-23 — escrevem nos dados que o motor de compras lê (20261223190000). Prova: db/test-seg-insumos-compras.sh.
+  'public.consolidar_demanda_sku': {
+    sensitive: true,
+    requiredGate: { anyOf: [{ call: 'cap_compras_escrever' }] },
+    motivo: 'troca de SKU: move a demanda do antigo para o novo e desliga o antigo no motor; só o master ou service_role',
+  },
+  'public.promover_candidato_primeira_compra': {
+    sensitive: true,
+    requiredGate: { anyOf: [{ call: 'cap_compras_escrever' }] },
+    motivo: 'liga um SKU na reposição automática (passa a gerar compra); só o master',
+  },
   'public.converter_sugestao_em_campanha_flat': {
     sensitive: true,
-    requiredGate: { anyOf: [{ call: 'has_role', roles: ['employee', 'master'] }] },
-    motivo: 'converte sugestão de negociação em campanha de desconto flat — cria condição comercial com fornecedor; staff-only',
+    requiredGate: { anyOf: [{ call: 'cap_compras_escrever' }] },
+    motivo: 'converte sugestão de negociação em campanha de desconto flat — cria condição comercial com fornecedor; só o master (20261223190000)',
   },
   // md5 9ccb9dd5… (repo == prod). Divide um pedido de compra aprovado em pedidos-filho.
   // ⚠️ A FORMA do gate é diferente da irmã acima e o limite precisa ficar escrito:
@@ -380,8 +391,8 @@ export const AUTHZ_MANIFEST: Record<string, AuthzEntry> = {
   // mesmo, MEDIDO (psql-ro 2026-10-09): anon_exec=f, authenticated_exec=t. Se `anon` ganhar EXECUTE, reescreva o gate.
   'public.reposicao_sincronizar_embalagem_wp': {
     sensitive: true,
-    requiredGate: { anyOf: [{ call: 'has_role', roles: ['employee', 'master'] }] },
-    motivo: 'cadastra grupos de embalagem WP (fornecedor, fator, unidades Omie) que o motor de compra lê; staff-only quando há JWT',
+    requiredGate: { anyOf: [{ call: 'cap_compras_escrever' }] },
+    motivo: 'cadastra grupos de embalagem WP (fornecedor, fator, unidades Omie) que o motor de compra lê; só o master quando há JWT, cron passa (20261223190000)',
   },
   // md5 99ebc805… (repo == prod). RPC irmã do detector de PO, mesma migration 20260814000125.
   // Este é o **follow-up 2** do mesmo histórico, e ele NÃO foi revelado pela ampliação do eixo:

@@ -53,8 +53,8 @@ Lição do harness: o snapshot vem **sem os GRANTs de tabela**. Sem reproduzi-lo
 
 **REVISÃO INDEPENDENTE (Codex) PENDENTE:** a cota só reabre em 2026-12-26 18:50. No lugar dela rodou o Caminho B, um revisor adversarial em contexto separado: nenhum P0/P1. Dos P2, entraram os batches de score, o revisor forjável por UPDATE, o comentário nas views da Caça e os controles mais exigentes da prova. Ficaram fora, com o motivo:
 
-- **`portal_screenshots` gravável por employee** (Storage): ele pode apagar ou sobrescrever a captura que prova o envio. É policy de `storage.objects`, fora desta migration.
-- **Insumos do motor de compras seguem de staff** (`sku_estoque_atual`, `sku_parametros`, `fornecedor_promocao`). Hoje nada vira pedido sem o master. **Pré-requisito para ligar `reposicao_auto_aprovacao_ativa`:** fechar essas escritas antes.
+- **(Tratado no [PR seguinte](seg-insumos-compras-so-master.md))** `portal_screenshots` gravável por employee (Storage): ele pode apagar ou sobrescrever a captura que prova o envio. É policy de `storage.objects`, fora desta migration.
+- **(Tratado no [PR seguinte](seg-insumos-compras-so-master.md))** Insumos do motor de compras seguem de staff (`sku_estoque_atual`, `sku_parametros`, `fornecedor_promocao`). Hoje nada vira pedido sem o master. **Pré-requisito para ligar `reposicao_auto_aprovacao_ativa`:** fechar essas escritas antes.
 
 ## Produção (2026-12-23)
 
