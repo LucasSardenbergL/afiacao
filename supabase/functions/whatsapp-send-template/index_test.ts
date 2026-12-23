@@ -76,8 +76,7 @@ async function rodar(c: Cenario = {}) {
     return new Response(corpo === null ? null : JSON.stringify(corpo), { status, headers: { "content-type": "application/json" } });
   });
   globalThis.Date = class extends DateReal {
-    // deno-lint-ignore no-explicit-any
-    constructor(...a: any[]) { super(...((a.length === 0 ? [agora] : a) as [number])); }
+    constructor(...a: unknown[]) { super(...((a.length === 0 ? [agora] : a) as [number])); }
     static override now() { return agora; }
   } as DateConstructor;
   console.error = (...a: unknown[]) => { logs.push(a.map((x) => typeof x === "string" ? x : JSON.stringify(x)).join(" ")); };
