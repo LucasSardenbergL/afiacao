@@ -22,7 +22,7 @@ MIG_PRED="$REPO_ROOT/supabase/migrations/20261222190000_promocao_corte_vencido_e
 MIG_BASE="$REPO_ROOT/supabase/migrations/20261001023000_hoje_sp_familia_data_ciclo.sql"
 FIX="$REPO_ROOT/db/fixtures/hoje-sp-data-ciclo-prod-20261001.sql"
 SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
-TOTAL_ESPERADO=18
+TOTAL_ESPERADO=19
 
 # shellcheck disable=SC1091  # o gate roda sem -x; o helper é versionado ao lado, em db/lib/
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -87,11 +87,12 @@ P -q -c "ALTER FUNCTION public.gerar_pedidos_oportunidade_ciclo(text, date, text
 #                7205 sem volume mínimo · 7207 faixa 98 (exata) · 7208 faixa 99 (uma a mais) · 7209 só o aumento
 #                7210 faixa 600 em campanha que NÃO permite oportunidade · 7211 faixa 30, demanda ausente
 #   SEM aumento: 7206 faixa 600
+#   Aumento de 20% JÁ em vigor (10/03): 7212 faixa 600 · 7213 também com o de 20/03. 7214: entra em vigor HOJE (12/03)
 P -q <<'SQL'
 SET session_replication_role = replica;
 INSERT INTO public.empresa_configuracao_custos (empresa, selic_anual, spread_oportunidade, armazenagem_fisica, custo_pedido_manual, custo_pedido_api)
 VALUES ('OBEN', 10, 3, 2, 50, 5) ON CONFLICT DO NOTHING;
-CREATE TEMP TABLE sk AS SELECT s FROM generate_series(7201, 7211) s;
+CREATE TEMP TABLE sk AS SELECT s FROM generate_series(7201, 7214) s;
 INSERT INTO public.omie_products (omie_codigo_produto, codigo, account, descricao, familia, ativo, tipo_produto)
 SELECT s, 'SKU-' || s, 'oben', 'Produto ' || s, 'FAM-' || s, true, '00' FROM sk;
 INSERT INTO public.sku_parametros (empresa, sku_codigo_omie, sku_descricao, fornecedor_nome, ponto_pedido, estoque_maximo,
@@ -108,12 +109,16 @@ INSERT INTO public.promocao_item (id, campanha_id, sku_codigo_fornecedor, sku_co
   (5, 8201, 'F4', '7204', 10, 500, true, true), (6, 8201, 'F4', '7204', 15, 600, true, true),
   (7, 8201, 'F5', '7205', 10, NULL, true, true), (8, 8201, 'F6', '7206', 10, 600, true, true),
   (9, 8201, 'F7', '7207', 10, 98, true, true), (10, 8201, 'F8', '7208', 10, 99, true, true),
-  (11, 8204, 'F9', '7210', 10, 600, true, true), (12, 8201, 'FA', '7211', 10, 30, true, true);
+  (11, 8204, 'F9', '7210', 10, 600, true, true), (12, 8201, 'FA', '7211', 10, 30, true, true),
+  (13, 8201, 'FB', '7212', 10, 600, true, true);
 INSERT INTO public.fornecedor_aumento_anunciado (id, empresa, fornecedor_nome, nome, data_vigencia, estado)
-VALUES (7301, 'OBEN', 'FORN F', 'Aumento', '2025-03-20', 'ativo');
-INSERT INTO public.fornecedor_aumento_item (id, aumento_id, categoria_fornecedor, aumento_perc, confirmado, ativo) VALUES (7311, 7301, 'CAT', 8, true, true);
+VALUES (7301, 'OBEN', 'FORN F', 'Aumento', '2025-03-20', 'ativo'), (7302, 'OBEN', 'FORN F', 'Vencido', '2025-03-10', 'vigente'),
+       (7303, 'OBEN', 'FORN F', 'Hoje', '2025-03-12', 'vigente');
+INSERT INTO public.fornecedor_aumento_item (id, aumento_id, categoria_fornecedor, aumento_perc, confirmado, ativo) VALUES
+  (7311, 7301, 'CAT', 8, true, true), (7312, 7302, 'CAT2', 20, true, true), (7313, 7303, 'CAT3', 20, true, true);
 INSERT INTO public.categoria_aumento_familia_mapeamento (aumento_item_id, familia_omie)
-SELECT 7311, 'FAM-' || s FROM generate_series(7201, 7211) s WHERE s <> 7206;
+SELECT 7311, 'FAM-' || s FROM generate_series(7201, 7213) s WHERE s NOT IN (7206, 7212)
+UNION ALL VALUES (7312, 'FAM-7212'), (7312, 'FAM-7213'), (7313, 'FAM-7214');
 SQL
 
 # uma linha da view = sku=cenário#item/desconto total x quantidade
@@ -130,9 +135,9 @@ ciclo() { Ler "$MEIO_DIA" "$GERA" "$LISTA"; }
 PA=promo_e_aumento; AA=aumento_apenas
 echo "── ANTES (a predecessora, igual à prod): o desconto da faixa não atingida entra"
 eq A1 "7202, 7203#4, 7204, 7208 e 7210 com o desconto da promoção, comprando só 98" "$(oport)" \
-  "7201=$PA#1/18x98 7202=$PA#2/18x98 7203=$PA#3/18x98 7203=$PA#4/23x98 7204=$PA#5/18x98 7204=$PA#6/23x98 7205=$PA#7/18x98 7206=promo_volume#8/10x600 7207=$PA#9/18x98 7208=$PA#10/18x98 7209=$AA/8x98 7210=$PA#11/18x98 7211=$PA#12/18xnulo"
+  "7201=$PA#1/18x98 7202=$PA#2/18x98 7203=$PA#3/18x98 7203=$PA#4/23x98 7204=$PA#5/18x98 7204=$PA#6/23x98 7205=$PA#7/18x98 7206=promo_volume#8/10x600 7207=$PA#9/18x98 7208=$PA#10/18x98 7209=$AA/8x98 7210=$PA#11/18x98 7211=$PA#12/18xnulo 7212=$PA#13/30x98 7213=$AA/20x98 7214=$AA/20x98"
 eq A2 "e o pedido do ciclo sai com o preço dele" "$(ciclo)" \
-  "7301[7209@8] 8201[7201#1@18 7202#2@18 7203#3@18 7204#6@23 7205#7@18 7206#8@10 7207#9@18 7208#10@18]"
+  "7301[7209@8 7213@20] 7303[7214@20] 8201[7201#1@18 7202#2@18 7203#3@18 7204#6@23 7205#7@18 7206#8@10 7207#9@18 7208#10@18 7212#13@30]"
 
 # ── a PRÉ e a PÓS, numa transação que volta atrás ──
 tenta() {
@@ -166,8 +171,8 @@ PGOPTIONS="$CAMINHO" P -q --single-transaction -f "$MIG" >/dev/null
 echo "migration aplicada: $(basename "$MIG")"
 eq G5 "re-aplicar passa" "$(tenta "$MIG")" PASSOU
 
-CERTO="7201=$PA#1/18x98 7202=$AA/8x98 7203=$PA#3/18x98 7204=$AA/8x98 7205=$PA#7/18x98 7206=promo_volume#8/10x600 7207=$PA#9/18x98 7208=$AA/8x98 7209=$AA/8x98 7210=$AA/8x98 7211=$AA/8xnulo"
-CERTO_CICLO="7301[7202@8 7204@8 7208@8 7209@8 7210@8] 8201[7201#1@18 7203#3@18 7205#7@18 7206#8@10 7207#9@18]"
+CERTO="7201=$PA#1/18x98 7202=$AA/8x98 7203=$PA#3/18x98 7204=$AA/8x98 7205=$PA#7/18x98 7206=promo_volume#8/10x600 7207=$PA#9/18x98 7208=$AA/8x98 7209=$AA/8x98 7210=$AA/8x98 7211=$AA/8xnulo 7212=promo_volume#13/10x600 7213=$AA/8x98"
+CERTO_CICLO="7301[7202@8 7204@8 7208@8 7209@8 7210@8 7213@8] 8201[7201#1@18 7203#3@18 7205#7@18 7206#8@10 7207#9@18 7212#13@10]"
 echo "── DEPOIS"
 eq D1 "faixa não atingida sai; 7204 (nenhuma atingida) fica com UMA linha, só do aumento" "$(oport)" "$CERTO"
 eq D2 "o pedido do ciclo: sem o desconto da promoção, no pedido do aumento" "$(ciclo)" "$CERTO_CICLO"
@@ -193,6 +198,9 @@ sabota() {   # <de> <para> <asserção> <descrição> <resultado errado esperado
 sabota ">= p.volume_minimo" "> p.volume_minimo" S1 "mínimo exato (7207) deixa de valer" "${CERTO/7207=$PA#9\/18x98/7207=$AA/8x98}"
 sabota "p.volume_minimo IS NULL OR " "" S2 "promoção sem volume mínimo (7205) some" "${CERTO/7205=$PA#7\/18x98/7205=$AA/8x98}"
 sabota "a.aumento_evitado_perc IS NULL OR " "" S3 "faixa sem aumento (7206) some da lista" "${CERTO/7206=promo_volume#8\/10x600 /}"
+sabota "          WHERE v_sku_aumento_vigente.data_vigencia_efetiva > (now() AT TIME ZONE 'America/Sao_Paulo'::text)::date
+" "" S4 "aumento já em vigor volta a contar como evitável e esconde a oferta por volume (7212)" \
+  "${CERTO/7212=promo_volume#13\/10x600 7213=$AA\/8x98/7212=$AA/20x98 7213=$AA/20x98 7214=$AA/20x98}"
 # volta ao real pelo CREATE da view: a PRÉ da migration recusa, como deve, a view sabotada
 troca "CREATE OR REPLACE VIEW " "CREATE OR REPLACE VIEW " "$TMPD/real.sql" view
 PGOPTIONS="$CAMINHO" P -q -f "$TMPD/real.sql" >/dev/null

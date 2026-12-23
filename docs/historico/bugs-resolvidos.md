@@ -1359,5 +1359,6 @@ O componente mix do IPF do vendedor (20% da nota) era a média de `farmer_client
 
 - **Causa:** em `v_oportunidade_economica_hoje`, a quantidade do cenário `promo_e_aumento` vem só do aumento (demanda até o fim do mês seguinte à vigência), mas o desconto somava o da promoção sem conferir `volume_minimo`. Compra de 98 saía com o desconto da faixa de 600, na tela, em "comprar mais?" e no preço do pedido do ciclo.
 - **Correção na junção, não no desconto:** zerar só o desconto deixaria uma linha por faixa não atingida, todas iguais. Com a faixa fora da junção, o SKU fica com uma linha `aumento_apenas`, com prazo e evento do aumento.
+- **Aumento já em vigor (revisão do Fable):** `v_sku_aumento_vigente` mantém o aumento por 7 dias, e a view o contava como evitável. Com a regra nova, isso esconderia a oferta por volume legítima; agora só conta vigência futura.
 - **Decisão:** a compra não é inflada até o mínimo quando há aumento junto. Sem aumento, `promo_volume` continua sugerindo o mínimo.
 - **Alcance:** 0 campanhas ativas em prod até a data. Prova: `db/test-oportunidade-volume-minimo.sh`.

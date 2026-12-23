@@ -12,7 +12,11 @@
 -- volume mínimo, promoção sem aumento (promo_volume continua sugerindo o mínimo) e aumento sozinho. Demanda ausente:
 -- não há quantidade que prove o mínimo, então a faixa também não entra (essa linha já não gerava compra).
 --
--- Em prod (2026-12-23): 0 campanhas ativas, nada muda hoje. Prova: db/test-oportunidade-volume-minimo.sh.
+-- Aumento que JÁ entrou em vigor também sai da conta: v_sku_aumento_vigente o mantém por 7 dias, e a view somava como
+-- "evitado" um aumento que já está no preço (com prazo de ação no passado). Sem isso, a regra acima ainda esconderia,
+-- nesses 7 dias, a oferta por volume legítima do SKU. Com um aumento vencido e outro futuro, vale só o futuro.
+--
+-- Em prod (2026-12-23): 0 campanhas ativas e 0 aumentos, nada muda hoje. Prova: db/test-oportunidade-volume-minimo.sh.
 -- Aplicação: bun run db:aplicar (a transação é do executor: sem BEGIN/COMMIT aqui). Reverter = migration compensatória.
 
 -- Trava ANTES de ler, para nenhuma outra sessão trocar a view entre a PRÉ e o replace.
@@ -31,7 +35,7 @@ DECLARE
 BEGIN
   SELECT md5(pg_catalog.pg_get_viewdef(c.oid, true)) INTO v_vivo
     FROM pg_catalog.pg_class c WHERE c.oid = to_regclass('public.v_oportunidade_economica_hoje');
-  IF v_vivo IS NULL OR v_vivo NOT IN ('e09dd154a4c9fa7d57c43f5d590500bf', '538c512be3a7717560fcfd869eba221a') THEN
+  IF v_vivo IS NULL OR v_vivo NOT IN ('e09dd154a4c9fa7d57c43f5d590500bf', '68977638ffd379d618d9008364b9ca1b') THEN
     RAISE EXCEPTION 'PRE FALHOU: a view public.v_oportunidade_economica_hoje viva (md5 %) não é a predecessora revisada nem esta — outra mudança chegou antes; reconcilie antes de aplicar', coalesce(v_vivo, 'ausente');
   END IF;
   CREATE TEMP TABLE oport_volume_acl_antes ON COMMIT DROP AS
@@ -40,7 +44,7 @@ BEGIN
 END
 $pre$;
 
--- O texto VIVO da prod; muda só a junção em `base`: o aumento vem antes da promoção, e a faixa com volume mínimo
+-- O texto VIVO da prod; muda o recorte de `aumento_por_sku` (só vigência futura) e a junção em `base`: o aumento vem antes da promoção, e a faixa com volume mínimo
 -- exige que a quantidade do aumento (a MESMA conta de qtde_oportunidade) o atinja. Colunas, ordem e tipos iguais;
 -- security_invoker repetido (omiti-lo num replace RESETA a opção).
 
@@ -75,6 +79,7 @@ CREATE OR REPLACE VIEW public.v_oportunidade_economica_hoje
             max(v_sku_aumento_vigente.aumento_perc) AS aumento_perc_max,
             jsonb_agg(jsonb_build_object('aumento_id', v_sku_aumento_vigente.aumento_id, 'categoria', v_sku_aumento_vigente.categoria_fornecedor, 'perc', v_sku_aumento_vigente.aumento_perc, 'vigencia', v_sku_aumento_vigente.data_vigencia_efetiva)) AS aumentos_detalhes
            FROM v_sku_aumento_vigente
+          WHERE v_sku_aumento_vigente.data_vigencia_efetiva > (now() AT TIME ZONE 'America/Sao_Paulo'::text)::date
           GROUP BY v_sku_aumento_vigente.empresa_lower, v_sku_aumento_vigente.sku_codigo_omie, v_sku_aumento_vigente.aumento_id, v_sku_aumento_vigente.aumento_nome, v_sku_aumento_vigente.data_vigencia_efetiva
         ), aumento_agregado_sku AS (
          SELECT aumento_por_sku.empresa_lower,
@@ -221,7 +226,7 @@ DO $post$
 DECLARE
   v_oid oid := to_regclass('public.v_oportunidade_economica_hoje');
 BEGIN
-  IF v_oid IS NULL OR md5(pg_catalog.pg_get_viewdef(v_oid, true)) <> '538c512be3a7717560fcfd869eba221a' THEN
+  IF v_oid IS NULL OR md5(pg_catalog.pg_get_viewdef(v_oid, true)) <> '68977638ffd379d618d9008364b9ca1b' THEN
     RAISE EXCEPTION 'POS1 FALHOU: a definição instalada não é a desta migration (md5 %)', md5(pg_catalog.pg_get_viewdef(v_oid, true));
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c, unnest(c.reloptions) o

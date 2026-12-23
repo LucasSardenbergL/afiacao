@@ -233,7 +233,7 @@ Cada linha da tabela tem um cenário que define a natureza da oportunidade:
 
 **promo_e_aumento**: prioridade máxima. Maior benefício combinado. Ciclo especial vai pegar o maior entre "corte de promoção" e "véspera de aumento" para disparar.
 
-**Promoção com volume mínimo e aumento juntos**: a quantidade sugerida vem do aumento (demanda até o fim do mês seguinte à vigência). O sistema não aumenta a compra para alcançar a faixa da promoção. Se faltar pouco para o volume mínimo, confira a campanha e ajuste a quantidade no pedido, se o estoque extra compensar.
+**Promoção com volume mínimo e aumento juntos**: a quantidade sugerida vem do aumento (demanda até o fim do mês seguinte à vigência). O sistema não aumenta a compra para alcançar a faixa da promoção, e a linha `aumento_apenas` não mostra a campanha. Subir a quantidade no pedido também não aplica o desconto da faixa. Se faltar pouco para o volume mínimo, confira a campanha e negocie o preço direto com o fornecedor.
 
 ### Decomposição por SKU
 
