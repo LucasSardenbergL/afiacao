@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { descreverMotivo, diagnosticarMembro, type LeituraMembro } from '../membro-embalagem-retrato';
+import { descreverMotivo, diagnosticarMembro, type LeituraMembro, referenciaDoSync } from '../membro-embalagem-retrato';
 
 // Espelha os casos V3/I1–I9 de db/test-gate-estoque-nao-confirmado.sh: a tela tem de apontar quem o motor travou.
 const REF = '2026-12-22T15:00:00Z';
@@ -52,4 +52,13 @@ describe('diagnosticarMembro — mesmo voto do motor', () => {
     expect(descreverMotivo(diagnosticarMembro(m({ posicao: { saldo: 9, sincronizadoEm: null } }), REF))).toBe('posição de estoque parada sem data');
     expect(descreverMotivo(diagnosticarMembro(m({}), REF))).toBeNull();
   });
+});
+
+describe('referenciaDoSync — o relógio adiantado não vira referência', () => {
+  const agora = Date.parse('2026-12-23T12:00:00Z');
+  it.each([
+    ['no futuro: vale agora', '2026-12-26T12:00:00Z', '2026-12-23T12:00:00.000Z'],
+    ['no passado: vale a própria data', '2026-12-23T09:00:00Z', '2026-12-23T09:00:00Z'],
+    ['sem sync: sem referência', null, null],
+  ])('%s', (_n, ultima, esperado) => { expect(referenciaDoSync(ultima, agora)).toBe(esperado); });
 });

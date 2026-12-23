@@ -30,7 +30,7 @@ DECLARE
   v_vivo text := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p
                    WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)'));
 BEGIN
-  IF v_vivo IS NULL OR v_vivo NOT IN ('ba3f14a7a831f4de1dc42e4708da4469', 'ae66f6159d82de7c1762d79f3fc4fade') THEN
+  IF v_vivo IS NULL OR v_vivo NOT IN ('ba3f14a7a831f4de1dc42e4708da4469', '505d75f0ad39621c72252e4ff65a584d') THEN
     RAISE EXCEPTION 'PRE FALHOU: gerar_pedidos_sugeridos_ciclo vivo (md5 %) não é o predecessor revisado nem este — reconcilie antes de aplicar', v_vivo;
   END IF;
 END
@@ -79,10 +79,10 @@ BEGIN
   -- [INTRADAY 1/4] serializa execuções concorrentes (cron 2/2h × botão "Recalcular" × retry).
   PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(p_empresa)));
 
-  -- [RELÓGIO ADIANTADO] uma linha com data no futuro não vira referência (ela suprimiria todas as outras). Se TODAS
-  -- estão no futuro o erro é o mesmo para todas, e a comparação entre elas continua valendo.
-  SELECT COALESCE(max(ultima_sincronizacao) FILTER (WHERE ultima_sincronizacao <= now() + INTERVAL '10 minutes'),
-                  max(ultima_sincronizacao)) INTO v_retrato_ref
+  -- [RELÓGIO ADIANTADO] a referência nunca passa de agora: uma linha com data no futuro não suprime as outras. Limitar, e
+  -- não descartar a linha: se o relógio do sync adiantou, sobraria como referência o retrato VELHO, e ele compraria.
+  -- CASE, e não LEAST(…, now()): sem nenhum retrato a referência tem de seguir NULL.
+  SELECT CASE WHEN max(ultima_sincronizacao) > now() THEN now() ELSE max(ultima_sincronizacao) END INTO v_retrato_ref
     FROM public.sku_estoque_atual
    WHERE empresa = p_empresa AND fonte_sync LIKE 'ListarPosEstoque%';
 
@@ -1048,7 +1048,7 @@ BEGIN
      OR position($c$COALESCE(inv.synced_at, '-infinity'::timestamptz) < v_retrato_ref$c$ IN v_cod) = 0 THEN
     RAISE EXCEPTION 'POS-MC1 FALHOU: estoque ou posição sem data volta a passar por confirmado';
   END IF;
-  IF position($c$FILTER (WHERE ultima_sincronizacao <= now() + INTERVAL '10 minutes')$c$ IN v_cod) = 0 THEN
+  IF position($c$CASE WHEN max(ultima_sincronizacao) > now() THEN now() ELSE max(ultima_sincronizacao) END$c$ IN v_cod) = 0 THEN
     RAISE EXCEPTION 'POS-MC2 FALHOU: uma linha com data no futuro suprimiria todas as compras';
   END IF;
   IF position($c$sea.fonte_sync = 'cold_start_seed' AND isl.sku IS NULL, false))$c$ IN v_cod) = 0

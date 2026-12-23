@@ -6,7 +6,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { track } from '@/lib/analytics';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { addDias, hojeSP } from '@/lib/time/sp-day';
-import { diagnosticarMembro, impedimentoDesativar, type DiagnosticoMembro } from '@/lib/reposicao/membro-embalagem-retrato';
+import { diagnosticarMembro, impedimentoDesativar, referenciaDoSync, type DiagnosticoMembro } from '@/lib/reposicao/membro-embalagem-retrato';
 import { exigirEscritaCompras, usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 
 const JANELA_PEDIDOS_DIAS = 90;
@@ -112,7 +112,7 @@ export function useMembrosRetrato(empresa: string, enabled = true) {
       if (posicao.error) throw posicao.error;
       if (pedidos.error) throw pedidos.error;
 
-      const refSync = ref.data?.[0]?.ultima_sincronizacao ?? null;
+      const refSync = referenciaDoSync(ref.data?.[0]?.ultima_sincronizacao ?? null, Date.now());
       const estoquePorSku = new Map((estoque.data ?? []).map((e) => [String(e.sku_codigo_omie), e]));
       const posicaoPorSku = new Map<string, { saldo: number | null; synced_at: string | null }>();
       for (const p of posicao.data ?? []) {
