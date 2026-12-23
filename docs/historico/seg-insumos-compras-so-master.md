@@ -1,0 +1,30 @@
+# Dados do motor de compras e capturas do portal: só o master grava (2026-12-23)
+
+Fecha os dois riscos que o [lote 8 do scanner](scanner-lovable-rescan-lote8.md) deixou fora. No lote 8 o funcionário parou de alterar o **pedido**; aqui para de alterar o que o motor **lê** para gerar o pedido. Era pré-requisito para ligar `reposicao_auto_aprovacao_ativa`: sem isto, um parâmetro editado por ele viraria compra aprovada sem passar pelo master.
+
+## O que mudou
+
+| Camada | Mudança |
+|---|---|
+| `20261223190000` | 18 tabelas: INSERT/UPDATE/DELETE por `private.cap_compras_escrever`; leitura de staff igual. `sku_leadtime_history` e `purchase_orders_tracking` tinham uma policy ALL que também dava a leitura: ganharam uma de SELECT. 4 RPCs `SECURITY DEFINER` (`consolidar_demanda_sku`, `converter_sugestao_em_campanha_flat`, `promover_candidato_primeira_compra`, `reposicao_sincronizar_embalagem_wp`) trocam o gate de staff por master |
+| `20261223190100` | Bucket `portal_screenshots`: gravar, trocar e apagar só master. As edges gravam como `service_role` |
+| Telas | Toda gravação nessas tabelas começa por `exigirEscritaCompras`, e 7 telas avisam o funcionário de que ali ele só consulta |
+
+A trava na tela não é enfeite: **UPDATE barrado por RLS não devolve erro**, altera 0 linhas, e o `onSuccess` anunciaria "salvo".
+
+## Como o alcance foi medido
+
+As 18 tabelas saíram do grafo de leitura de `gerar_pedidos_sugeridos_ciclo` e `reposicao_pedido_auto_aprovavel` (funções e views, 4 níveis), mais os cadastros de fornecedor e promoção com policy de staff. Uso por funcionário em produção: nenhum. A primeira medição, só por id, não valia: várias colunas `*_por` guardam o **e-mail**.
+
+## Prova
+
+`db/test-seg-insumos-compras.sh`: 177 casos, 58 negações abertas antes e nenhuma depois, 57/57 sabotagens com vermelho só no alvo, em `C` e `pt_BR.UTF-8`.
+
+Lição do harness: o stub de `auth.role()` devolve `NULL`, e `NOT (NULL OR false)` não barra ninguém. A prova relê a claim, como em produção.
+
+## Fora, de propósito
+
+- **`tint_corantes` e `tint_embalagens`** seguem de staff: são o trabalho do tintométrico. O vínculo corante → produto entra no giro de corante que o motor lê.
+- **`sales_orders`**: venda digitada por funcionário é demanda legítima.
+- **`raio_x_decidir`** segue por `private.cap_custo_ler` (master ou funcionário com papel estratégico). Hoje nenhum funcionário tem esse papel.
+- **Negociação paralela**: abrir e fechar uma negociação segue de staff; só virar campanha é do master.

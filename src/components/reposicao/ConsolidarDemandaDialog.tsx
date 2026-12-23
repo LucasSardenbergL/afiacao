@@ -21,6 +21,7 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { mensagemErroConsolidacao } from '@/lib/reposicao/consolidacao';
+import { exigirEscritaCompras, usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 
 interface SkuOpcao {
   sku_codigo_omie: number;
@@ -64,8 +65,10 @@ export function ConsolidarDemandaDialog({
     },
   });
 
+  const podeEscrever = usePodeEscreverCompras();
   const consolidar = useMutation({
     mutationFn: async () => {
+      exigirEscritaCompras(podeEscrever);
       if (!destino) throw new Error('Selecione o SKU destino');
       const { error } = await supabase.rpc('consolidar_demanda_sku', {
         p_empresa: empresa,

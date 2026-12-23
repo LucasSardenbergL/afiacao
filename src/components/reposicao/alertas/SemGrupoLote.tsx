@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { atribuirGrupoAosSkus } from "./api";
 import { agruparPorFornecedor, idadeDias, type EventoOutlier, type LoteSemGrupo } from "./types";
+import { exigirEscritaCompras, usePodeEscreverCompras } from "@/components/reposicao/escrita-compras";
 
 function LoteFornecedor({
   lote, usuarioEmail, onConcluido,
@@ -40,8 +41,10 @@ function LoteFornecedor({
     },
   });
 
+  const podeEscrever = usePodeEscreverCompras();
   const mut = useMutation({
     mutationFn: async () => {
+      exigirEscritaCompras(podeEscrever);
       const grupo = (grupos ?? []).find((g) => String(g.id) === grupoId);
       if (!grupo) throw new Error("Selecione um grupo");
       const eventos = lote.eventos.filter((e) => marcados.has(e.id));

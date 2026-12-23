@@ -49,6 +49,8 @@ vi.mock('@/integrations/supabase/client', () => ({
     },
   },
 }));
+// Só o master grava (escrita-compras.ts); a recusa ao funcionário está em dados-so-master.test.tsx.
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isMaster: true }) }));
 vi.mock('@/lib/analytics', () => ({ track: vi.fn() }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 vi.mock('sonner', () => ({ toast }));

@@ -6,6 +6,7 @@ import { TrocaParceiroDialog } from "@/components/reposicao/cadeiaLogistica/Troc
 import { FornecedorCadeiaCard } from "@/components/reposicao/cadeiaLogistica/FornecedorCadeiaCard";
 import { HistoricoCard } from "@/components/reposicao/cadeiaLogistica/HistoricoCard";
 import { useCadeiaLogistica } from "@/components/reposicao/cadeiaLogistica/useCadeiaLogistica";
+import { AvisoDadosSoMaster } from "@/components/reposicao/AvisoSoMaster";
 
 export default function AdminReposicaoCadeiaLogistica() {
   const {
@@ -41,6 +42,7 @@ export default function AdminReposicaoCadeiaLogistica() {
 
   return (
     <div className="container mx-auto p-4 space-y-6">
+      <AvisoDadosSoMaster />
       <div>
         <h1 className="text-2xl font-bold flex items-center gap-2">
           <Truck className="h-6 w-6" /> Cadeia logística

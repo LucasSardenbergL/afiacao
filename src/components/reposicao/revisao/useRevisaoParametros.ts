@@ -28,6 +28,7 @@ import {
 import { eqInt, ilike, ilikeContainsPattern, orFilter } from "@/lib/postgrest";
 import { buscarForaDoMotor, fecharReativacoesPendentes } from "@/components/reposicao/foraDoMotor/api";
 import { PAGE_SIZE, type SkuSugeridoView } from "./types";
+import { exigirEscritaCompras, usePodeEscreverCompras } from "@/components/reposicao/escrita-compras";
 
 export function useRevisaoParametros() {
   const queryClient = useQueryClient();
@@ -334,9 +335,11 @@ export function useRevisaoParametros() {
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
+  const podeEscrever = usePodeEscreverCompras();
   const updateMutation = useMutation({
     // classe_consolidada é coluna GERADA (types.ts regenerado em 2026-12-01: Update = undefined) — não vai no UPDATE
     mutationFn: async (payload: { id: string; values: Partial<Omit<SkuParam, "classe_consolidada">> }) => {
+      exigirEscritaCompras(podeEscrever);
       const { error } = await supabase
         .from("sku_parametros")
         .update(payload.values)
@@ -354,6 +357,7 @@ export function useRevisaoParametros() {
   // a reposição → o item entra no fluxo NORMAL (motor sugere → aprovação do pedido → disparo).
   const promoverMutation = useMutation({
     mutationFn: async (sku: number) => {
+      exigirEscritaCompras(podeEscrever);
       const { data, error } = await supabase.rpc(
         "promover_candidato_primeira_compra",
         { p_empresa: empresa, p_sku: sku },
@@ -374,6 +378,7 @@ export function useRevisaoParametros() {
   // parâmetros (updateMutation). Por empresa+sku, simétrico ao descontinuarMutation.
   const reativarMutation = useMutation({
     mutationFn: async (sku: number) => {
+      exigirEscritaCompras(podeEscrever);
       const { error } = await supabase
         .from("sku_parametros")
         .update(reativarPayload())
@@ -394,6 +399,7 @@ export function useRevisaoParametros() {
   // A outra saída do SKU fora do motor: "não é para comprar". Vai para Descontinuados (Reativar o traz).
   const descontinuarMutation = useMutation({
     mutationFn: async (sku: number) => {
+      exigirEscritaCompras(podeEscrever);
       const { error } = await supabase
         .from("sku_parametros")
         .update(descontinuarPayload())

@@ -9,6 +9,7 @@ import { EMPTY_FORM } from './config';
 import { dividirSegurosParaGravar } from './grava-seguros';
 import type { Mapeamento, ValidacaoResult } from './types';
 import { validarGabarito, sugerirMapeamentos, ehProdutoFracionado, PARSER_VERSION, type SugestaoSegura } from '@/lib/reposicao/sayerlack-sku';
+import { exigirEscritaCompras, usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 
 export function useSkuMapeamento() {
   const qc = useQueryClient();
@@ -92,8 +93,10 @@ export function useSkuMapeamento() {
     });
   }, [mapeamentos, filtroEmpresa, filtroFornecedor, filtroAtivo, busca, descricoes]);
 
+  const podeEscrever = usePodeEscreverCompras();
   const upsertMut = useMutation({
     mutationFn: async (payload: typeof EMPTY_FORM & { id?: number }) => {
+      exigirEscritaCompras(podeEscrever);
       const { id, ...rest } = payload;
       // fator_conversao = unidades do PORTAL por unidade do Omie; ≤0/NaN faria a edge abortar o pedido
       // (fail-closed). Lança → cai no onError (toast), sem o toast de sucesso.
@@ -126,6 +129,7 @@ export function useSkuMapeamento() {
   // unidade_portal = sufixo do código; observacoes marca como auto pro contador `automaticos`.
   const gravarSegurosMut = useMutation({
     mutationFn: async (seguros: SugestaoSegura[]) => {
+      exigirEscritaCompras(podeEscrever);
       if (seguros.length === 0) return { criados: 0, pulados: [] as string[] };
       // RE-CONSULTA no clique (não confiar no snapshot do react-query da validação): pega
       // QUALQUER linha existente — ativa OU inativa — pros SKUs dos seguros. Só inserimos os

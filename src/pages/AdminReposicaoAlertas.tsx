@@ -20,6 +20,8 @@ import { AlertasFiltros } from "@/components/reposicao/alertas/AlertasFiltros";
 import { AlertasTable } from "@/components/reposicao/alertas/AlertasTable";
 import { AlertaDrillSheet } from "@/components/reposicao/alertas/AlertaDrillSheet";
 import { ConfirmacaoDialog } from "@/components/reposicao/alertas/ConfirmacaoDialog";
+import { exigirEscritaCompras, usePodeEscreverCompras } from "@/components/reposicao/escrita-compras";
+import { AvisoDadosSoMaster } from "@/components/reposicao/AvisoSoMaster";
 
 export default function AdminReposicaoAlertas() {
   const { user } = useAuth();
@@ -250,9 +252,11 @@ export default function AdminReposicaoAlertas() {
     qc.invalidateQueries({ queryKey: CHAVE_OUTLIER_PENDENTES_COUNT });
   };
 
+  const podeEscrever = usePodeEscreverCompras();
   // Mutation: atribuir grupo (um SKU, pelo drill-down) — mesma escrita do lote.
   const atribuirGrupoMut = useMutation({
     mutationFn: async () => {
+      exigirEscritaCompras(podeEscrever);
       if (!drillEvento || !grupoEscolhido) throw new Error("Selecione um grupo");
       // O Select devolve o id como TEXTO (SelectItem value é string); compara pelo texto, sem cast.
       const grupo = (gruposFornecedor ?? []).find((g) => String(g.id) === grupoEscolhido);
@@ -332,6 +336,7 @@ export default function AdminReposicaoAlertas() {
 
   return (
     <div className="container mx-auto p-6 space-y-6">
+      <AvisoDadosSoMaster />
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">

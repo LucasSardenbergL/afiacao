@@ -31,6 +31,7 @@ import type { FiltrosBaixoGiro, RowBaixoGiro, RowExcesso } from "@/components/re
 import { track } from "@/lib/analytics";
 import { toast } from "sonner";
 import { hojeSP } from "@/lib/time/sp-day";
+import { AvisoDadosSoMaster } from "@/components/reposicao/AvisoSoMaster";
 
 /** Alvo comum dos dois fluxos de descontinuação (baixo giro e excesso). */
 type AlvoDescontinuar = Pick<RowBaixoGiro, "sku_codigo_omie" | "sku_descricao">;
@@ -110,6 +111,7 @@ export default function AdminReposicaoBaixoGiro() {
 
   return (
     <div className="space-y-4 p-4">
+      <AvisoDadosSoMaster />
       <header>
         <h1 className="font-display text-3xl">Baixo giro &amp; estoque parado</h1>
       </header>

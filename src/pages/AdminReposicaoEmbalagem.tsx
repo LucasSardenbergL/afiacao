@@ -9,7 +9,6 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
-import { useAuth } from '@/contexts/AuthContext';
 import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -26,6 +25,7 @@ import { MembroRetratoAcoes } from '@/components/reposicao/embalagem/MembroRetra
 import { useMembrosRetrato, type MembroRetrato } from '@/components/reposicao/embalagem/useMembrosRetrato';
 import { PrecoEmbalagemDialog } from '@/components/reposicao/embalagem/PrecoEmbalagemDialog';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
+import { AvisoDadosSoMaster } from '@/components/reposicao/AvisoSoMaster';
 
 // Feature Oben-only por enquanto (sku_embalagem_equivalencia grava 'oben' minúsculo).
 const EMPRESA = 'oben';
@@ -213,9 +213,8 @@ function GrupoCard({ grupo, limiar, retratos, podeAgir }: {
 export default function AdminReposicaoEmbalagem() {
   const { grupos, limiar, isLoading, isError } = useEmbalagemConsulta(EMPRESA);
   const { data: retratos, isError: retratosFalhou, isLoading: retratosCarregando } = useMembrosRetrato(EMPRESA);
-  const { isStaff } = useAuth();
-  // Capturar preço no portal do fornecedor é ação de compra: só o master (a edge recusa o resto).
-  const podeCapturarPortal = usePodeEscreverCompras();
+  // Preço, cadastro e membro de embalagem alimentam o motor de compras: só o master grava (RLS, RPC e edge recusam o resto).
+  const podeEscrever = usePodeEscreverCompras();
   const queryClient = useQueryClient();
 
   const sincronizar = useMutation({
@@ -291,6 +290,7 @@ export default function AdminReposicaoEmbalagem() {
 
   return (
     <div className="space-y-4 p-4 max-w-3xl">
+      <AvisoDadosSoMaster />
       <div className="flex items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-display tracking-tight">Embalagem econômica</h1>
@@ -299,9 +299,8 @@ export default function AdminReposicaoEmbalagem() {
             fora do ciclo automático de reposição.
           </p>
         </div>
-        {isStaff && (
+        {podeEscrever && (
           <div className="flex gap-2 shrink-0">
-            {podeCapturarPortal && (
             <Button
               variant="outline"
               size="sm"
@@ -312,7 +311,6 @@ export default function AdminReposicaoEmbalagem() {
               <Download className={`w-4 h-4 mr-1.5 ${capturarPortal.isPending ? 'animate-pulse' : ''}`} />
               {capturarPortal.isPending ? 'Capturando…' : 'Atualizar do portal'}
             </Button>
-            )}
             <Button
               variant="outline"
               size="sm"
@@ -361,12 +359,12 @@ export default function AdminReposicaoEmbalagem() {
               grupo={g}
               limiar={limiar}
               retratos={(retratos?.ativos ?? []).filter((r) => r.grupo_id === g.grupo_id)}
-              podeAgir={isStaff}
+              podeAgir={podeEscrever}
             />
           ))}
         </div>
       )}
-      <EmbalagensDesativadas membros={retratos?.desativados ?? []} podeAgir={isStaff} />
+      <EmbalagensDesativadas membros={retratos?.desativados ?? []} podeAgir={podeEscrever} />
     </div>
   );
 }

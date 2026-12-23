@@ -6,6 +6,7 @@ import { useReposicaoEmpresa } from "@/contexts/ReposicaoEmpresaContext";
 import { BAIXO_GIRO_OR_FILTER, classificarSituacao, diasSemVender, ehCandidatoSobEncomenda, ehGiroMorto, somarCapitalMorto, somarCapitalParado } from "@/lib/reposicao/baixo-giro-helpers";
 import type { RowBaixoGiro } from "./types";
 import { hojeSP } from "@/lib/time/sp-day";
+import { exigirEscritaCompras, usePodeEscreverCompras } from "@/components/reposicao/escrita-compras";
 
 const HOJE_ISO = () => hojeSP(); // o dia de SP: com o UTC, dias sem vender ganhava +1 das 21h às 24h BRT
 
@@ -106,8 +107,10 @@ export function useBaixoGiro() {
 
   const qc = useQueryClient();
 
+  const podeEscrever = usePodeEscreverCompras();
   const manterEmEstoque = useMutation({
     mutationFn: async (args: { codes: number[]; min: number; ponto: number; max: number }) => {
+      exigirEscritaCompras(podeEscrever);
       const { error } = await supabase
         .from("sku_parametros")
         .update({
@@ -130,6 +133,7 @@ export function useBaixoGiro() {
 
   const descontinuar = useMutation({
     mutationFn: async (code: number) => {
+      exigirEscritaCompras(podeEscrever);
       const { error } = await supabase
         .from("sku_parametros")
         .update({ tipo_reposicao: "descontinuado", habilitado_reposicao_automatica: false })
@@ -150,6 +154,7 @@ export function useBaixoGiro() {
   // a lista no AlertDialog (gate humano preservado; a seleção é dele, não do sistema).
   const descontinuarLote = useMutation({
     mutationFn: async (codes: number[]) => {
+      exigirEscritaCompras(podeEscrever);
       const { error } = await supabase
         .from("sku_parametros")
         .update({ tipo_reposicao: "descontinuado", habilitado_reposicao_automatica: false })
@@ -171,6 +176,7 @@ export function useBaixoGiro() {
   // pela tela de Revisão. Mesma escrita/gate humano do fluxo Descontinuar.
   const sobEncomendaLote = useMutation({
     mutationFn: async (codes: number[]) => {
+      exigirEscritaCompras(podeEscrever);
       const { error } = await supabase
         .from("sku_parametros")
         .update({ tipo_reposicao: "sob_encomenda", habilitado_reposicao_automatica: false })

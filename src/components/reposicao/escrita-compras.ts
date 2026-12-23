@@ -15,3 +15,14 @@ export function usePodeEscreverCompras(): boolean {
   const { isMaster } = useAuth();
   return isMaster === true;
 }
+
+/** Frase da tela para os DADOS que o motor de compras lê (parâmetros, grupos, embalagens, prazos, preços). */
+export const MOTIVO_DADOS_SO_MASTER = 'Só o master altera os dados de compras';
+
+/**
+ * Primeira linha de toda gravação nesses dados. Sem ela a tela MENTE: UPDATE/DELETE barrado por RLS não devolve
+ * erro, altera 0 linhas, e o `onSuccess` anunciaria "salvo".
+ */
+export function exigirEscritaCompras(podeEscrever: boolean): void {
+  if (!podeEscrever) throw new Error(MOTIVO_DADOS_SO_MASTER);
+}
