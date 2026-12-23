@@ -67,11 +67,13 @@ async function rodar(c: Cenario = {}) {
   let agora = ANTES;
   const saidas: Saida[] = [];
   const logs: string[] = [];
+  const redirects: string[] = [];
   const rotas = { ...FELIZ, ...c.rotas };
   h.limpar();
   h.responderForaDoGate(async (r) => {
     const url = new URL(r.url);
     const rota = `${r.method} ${url.pathname}`;
+    if (rota === PROVEDOR) redirects.push(r.redirect);
     const texto = await r.text();
     saidas.push({ rota, busca: url.searchParams, corpo: texto ? JSON.parse(texto) : null });
     const responder = rotas[rota];
@@ -92,7 +94,7 @@ async function rodar(c: Cenario = {}) {
       body: JSON.stringify({ templateNome: "tpl", phoneE164: "(37) 99999-0001", dedupeKey: "k1", bodyParams: ["Ana"], origem: c.origem ?? "proposta", ...c.pedido }),
     }));
     const corpo = await resp.json();
-    return { status: resp.status, corpo, saidas, logs, de: (rota: string) => saidas.filter((s) => s.rota === rota) };
+    return { status: resp.status, corpo, saidas, logs, redirects, de: (rota: string) => saidas.filter((s) => s.rota === rota) };
   } finally {
     globalThis.Date = DateReal;
     console.error = erroReal;
@@ -128,6 +130,8 @@ Deno.test("status_pedido não tem dia: a mesma virada não barra o POST", async 
 Deno.test("virada com a liberação falhando 1×: a 2ª tentativa libera a reserva", async () => {
   const r = await rodar({ depoisDaReserva: DEPOIS, rotas: { [FINALIZA]: (n) => n === 1 ? FALHA : { corpo: [{ id: SEND }] } } });
   igual([r.status, r.corpo.reserva_liberada, r.de(FINALIZA).length, r.de(PROVEDOR).length], [409, true, 2, 0], "libera na 2ª");
+  const naoEnviado = { status: "failed", retry_seguro: true, erro: "nao_enviado: virada do dia SP entre a reserva e o POST" };
+  igual(r.de(FINALIZA).map((s) => s.corpo), [naoEnviado, naoEnviado], "as duas liberam com retry_seguro");
 });
 
 Deno.test("virada com a liberação falhando sempre: segue recusa provada, mas a resposta DIZ que a reserva ficou presa", async () => {
@@ -255,3 +259,68 @@ Deno.test("template inexistente (0 linhas) é ausência, não falha: 404 sem nad
   const r = await rodar({ rotas: { [TEMPLATE]: () => ({ corpo: [] }) } });
   igual([r.status, r.corpo.error, r.corpo.nada_reservado, r.de(RESERVA).length], [404, "template não encontrado", undefined, 0], "resposta");
 });
+
+// Depois do POST: `retry_seguro: true` autoriza OUTRO envio pago com a mesma dedupe_key. Só a recusa PROVADA pode.
+for (const [nome, resposta, esperado, erroGravado] of [
+  ["rede cai", () => { throw new Error("conexão caiu"); }, [502, "send_incerto", false], /^incerto: /],
+  ["5xx, mesmo com código da allowlist", () => ({ status: 500, corpo: { error: { code: 131008 } } }), [502, "send_incerto", false], /^HTTP 500 /],
+  ["4xx com código desconhecido", () => ({ status: 400, corpo: { error: { code: 999999 } } }), [502, "send_incerto", false], /^HTTP 400 /],
+  ["4xx com recusa da allowlist", () => ({ status: 400, corpo: { error: { code: 131008 } } }), [502, "send_failed", true], /^HTTP 400 /],
+  ["2xx sem id de mensagem", () => ({ corpo: {} }), [502, "send_incerto", false], /^incerto: 2xx sem id/],
+  ["2xx com id em branco", () => ({ corpo: { messages: [{ id: "  " }] } }), [502, "send_incerto", false], /^incerto: 2xx sem id/],
+] as Array<[string, () => Resposta, [number, string, boolean], RegExp]>) {
+  Deno.test(`provedor: ${nome} ⇒ ${esperado[1]}, retry_seguro=${esperado[2]}, nada gravado como enviado`, async () => {
+    const r = await rodar({ rotas: { [PROVEDOR]: resposta } });
+    igual([r.status, r.corpo.error, r.corpo.ok, r.corpo.nada_reservado], [esperado[0], esperado[1], undefined, undefined], "resposta");
+    const fim = r.de(FINALIZA).map((s) => s.corpo as Record<string, unknown>);
+    igual(fim.map((c) => [c.status, c.retry_seguro]), [["failed", esperado[2]]], "finalização");
+    igual(erroGravado.test(String(fim[0].erro)), true, `erro gravado: ${fim[0].erro}`);
+    igual([r.de(PROVEDOR).length, r.de("POST /rest/v1/whatsapp_messages").length], [1, 0], "um POST, nenhuma mensagem registrada");
+  });
+}
+
+Deno.test("o POST ao provedor não segue redirect (307/308 repetiria o envio)", async () => {
+  const r = await rodar();
+  igual(r.redirects, ["error"], "redirect do POST");
+});
+
+Deno.test("enviado, mas a gravação falha ⇒ 200 com persisted:false", async () => {
+  for (const rota of [FINALIZA, "POST /rest/v1/whatsapp_messages", "PATCH /rest/v1/whatsapp_conversations"]) {
+    const r = await rodar({ rotas: { [rota]: () => FALHA } });
+    igual([r.status, r.corpo.ok, r.corpo.persisted, r.de(PROVEDOR).length], [200, true, false, 1], rota);
+  }
+});
+
+// LGPD: quem pediu PARAR nunca recebe, nem quando o PARAR ficou na conversa da outra variante do número.
+Deno.test("opt_out na própria conversa ⇒ 409, sem reservar nem postar", async () => {
+  const r = await rodar({ rotas: {
+    // a 2ª leitura (variantes) vem vazia: a linha lida primeiro basta para barrar
+    [CONVERSA_LE]: (n) => ({ corpo: n === 1 ? [{ ...linhaConversa, opt_in_status: "opt_out" }] : [] }) } });
+  igual([r.status, r.corpo.error, r.de(RESERVA).length, r.de(PROVEDOR).length], [409, "opt_out", 0, 0], "resposta");
+});
+
+Deno.test("opt_out na variante sem o 9 ⇒ 409, sem reservar nem postar", async () => {
+  const r = await rodar({ rotas: { [CONVERSA_LE]: (n) => ({ corpo: n === 1 ? [linhaConversa] : [{ id: OPERADOR }] }) } });
+  igual([r.status, r.corpo.error, r.de(RESERVA).length, r.de(PROVEDOR).length], [409, "opt_out", 0, 0], "resposta");
+  const busca = r.de(CONVERSA_LE)[1].busca;
+  igual([busca.get("opt_in_status"), busca.get("phone_key")?.includes("37999990001"), busca.get("phone_key")?.includes("3799990001")],
+    ["eq.opt_out", true, true], "confere as duas variantes do número");
+});
+
+// Só `reservado` com id e token autoriza o POST; toda outra resposta da reserva é recusa.
+for (const [nome, corpo, esperado] of [
+  ["teto_excedido", reserva("teto_excedido"), [429, "teto_diario", undefined]],
+  ["cap_meta", reserva("cap_meta"), [429, "cap_meta", undefined]],
+  ["conflito_payload", reserva("conflito_payload"), [409, "conflito_payload", undefined]],
+  ["vaga_recusada:prazo_divergente", reserva("vaga_recusada:prazo_divergente"), [409, "vaga_recusada", "prazo_divergente"]],
+  ["duplicata", [{ resultado: "duplicata", send_id: SEND, status_existente: "sent", claim_token: null }], [409, "duplicate", undefined]],
+  ["duas linhas", [...reserva("reservado"), ...reserva("reservado")], [500, "falha ao reservar envio", undefined]],
+  ["reservado sem send_id", [{ ...reserva("reservado")[0], send_id: null }], [500, "falha ao reservar envio", undefined]],
+  ["reservado sem token", [{ ...reserva("reservado")[0], claim_token: null }], [500, "falha ao reservar envio", undefined]],
+] as Array<[string, unknown, [number, string, string | undefined]]>) {
+  Deno.test(`reserva: ${nome} ⇒ ${esperado[0]} ${esperado[1]}, sem POST`, async () => {
+    const r = await rodar({ rotas: { [RESERVA]: () => ({ corpo }) } });
+    igual([r.status, r.corpo.error, r.corpo.motivo], esperado, "resposta");
+    igual([r.de(PROVEDOR).length, r.de(FINALIZA).length], [0, 0], "nenhum POST, nada finalizado");
+  });
+}
