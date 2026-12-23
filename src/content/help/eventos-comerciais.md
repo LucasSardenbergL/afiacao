@@ -248,6 +248,8 @@ Expand de cada linha abre drawer lateral com:
 
 Se quiser disparar o ciclo fora do dia agendado (ex: você vai estar ausente no dia previsto), botão "Gerar ciclo oportunidade" no topo direito. Confirma, sistema gera pedidos especiais agora.
 
+O ciclo não repete compra: se o SKU já está num pedido de oportunidade aprovado ou enviado, ele fica de fora enquanto aquela quantidade cobrir a demanda (no mínimo 7 dias). Pedido cancelado não conta. Pedido que ficou sem aprovação expira na manhã seguinte e também não conta.
+
 ---
 
 ## Ciclo de oportunidade

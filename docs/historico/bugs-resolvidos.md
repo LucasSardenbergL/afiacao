@@ -1362,3 +1362,12 @@ O componente mix do IPF do vendedor (20% da nota) era a média de `farmer_client
 - **Aumento já em vigor (revisão do Fable):** `v_sku_aumento_vigente` mantém o aumento por 7 dias, e a view o contava como evitável. Com a regra nova, isso esconderia a oferta por volume legítima; agora só conta vigência futura.
 - **Decisão:** a compra não é inflada até o mínimo quando há aumento junto. Sem aumento, `promo_volume` continua sugerindo o mínimo.
 - **Alcance:** 0 campanhas ativas em prod até a data. Prova: `db/test-oportunidade-volume-minimo.sh`.
+
+### Ciclo de oportunidade recomprava na véspera do aumento o que o corte da promoção já tinha comprado (2026-12-23, latente)
+
+- **Causa:** o anti-compra-dupla de `gerar_pedidos_oportunidade_ciclo` só olhava pedido `normal`. Com o pedido do dia do corte aprovado, a véspera do aumento gerava os mesmos SKUs pela quantidade cheia (demanda × dias, sem descontar o que está a caminho).
+- **Copiar a janela de 7 dias não bastava:** a compra antecipada cobre semanas, e corte e véspera podem estar mais distantes que isso. Pedido de oportunidade bloqueia enquanto a quantidade cobre a demanda, com piso de 7 dias. No dia em que a cobertura acaba já libera: a compra de um aumento cobre exatamente até o fim de um mês, que pode ser a véspera do aumento seguinte (revisão do Fable).
+- **Pedido dividido perde o tipo:** `pedido_compra_split` não copia `tipo_ciclo`, e o filho nasce `normal`. A regra olha também o pai.
+- **Mesma função:** campanha com `permite_pedido_oportunidade = false` derrubava também a compra pelo aumento do SKU. Agora a linha entra só com o aumento.
+- **Limite aceito:** o SKU bloqueado fica de fora inteiro; a diferença entre a compra anterior e a necessidade nova não é comprada. Antes de ligar o piloto WP, converter a unidade do `sku_par` na conta da cobertura.
+- **Alcance:** 0 pedidos de oportunidade em prod até a data. Prova: `db/test-oportunidade-sem-compra-dupla.sh`.
