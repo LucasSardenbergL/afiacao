@@ -45,7 +45,7 @@ import {
 import { type LeituraJuiz, leituraParaJuiz, type ResultadoJuiz } from "./juiz.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import {
-  ARMAZENS_COM_ESCRITA, asRecord, asStr, avaliarLoteDoProduto, classificarRespostaEscrita, classificarRespostaOmie, confrontarAntesDoSet, confrontarComPretendidos,
+  ARMAZENS_COM_ESCRITA, NFS_COM_ESCRITA, nfLiberadaParaEscrita, asRecord, asStr, avaliarLoteDoProduto, classificarRespostaEscrita, classificarRespostaOmie, confrontarAntesDoSet, confrontarComPretendidos,
   concluirFoiPedido, confrontarConversao, type Credenciais, decidirAcaoRecebimento, type DecisaoConversao, decidirItensParaEscrita, decidirStatusEfetivacao,
   ehRedundante, erroBenigno, escritaHabilitada, evidenciaDaConversao, extrairEstadoConsulta, type ItemApp, type ItemOmie, type ItemPretendido, type Acao, lerAcao,
   mesmaIdentidadeDaIntencao, mesmosPretendidos, type PassoFlags, pretendidosDaIntencao, resumirErros, validarGatesEscrita, validarIdentidade,
@@ -289,6 +289,8 @@ export interface DepsEfetivacao {
   inicio?: number;
   /** SÓ para teste: a produção (index.ts) não passa e vale `ARMAZENS_COM_ESCRITA` (só OB desde a v2.9). */
   armazensComEscrita?: readonly string[];
+  /** SÓ para teste: a produção não passa e vale `NFS_COM_ESCRITA` (a trava do piloto; `null` = sem trava). */
+  nfsComEscrita?: readonly string[] | null;
   /** Quem chama é master? Ausente = não (fail-closed): sem isto não há aceite de divergência. */
   autorMaster?: boolean;
 }
@@ -1122,12 +1124,16 @@ async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: 
   // Escrita no Omie desligada por armazém (`ARMAZENS_COM_ESCRITA`: só OB escreve). Recusa
   // antes de ler itens. Sem intenção anterior o status não muda (a NF segue conferida, e "Já recebida
   // no Omie?" reconcilia); com intenção, vira parcial como toda recusa (Codex código 1.5 P2.1).
-  if (!escritaHabilitada(nfe.armazem, deps.armazensComEscrita ?? ARMAZENS_COM_ESCRITA)) {
+  // Trava do piloto: num armazém ligado, só as NFs de `NFS_COM_ESCRITA` escrevem. `undefined` (não `??`): `null` é "sem trava".
+  const armazemLigado = escritaHabilitada(nfe.armazem, deps.armazensComEscrita ?? ARMAZENS_COM_ESCRITA);
+  const nfLiberada = nfLiberadaParaEscrita(nfe.id, deps.nfsComEscrita === undefined ? NFS_COM_ESCRITA : deps.nfsComEscrita);
+  if (!armazemLigado || !nfLiberada) {
+    const onde = `${conta || "?"}${armazemLigado ? " (piloto restrito a outra NF)" : ""}`;
     // Em retomada (R8): nada de "receba no Omie" — a saída é o encerramento pelo dono (§7).
     if (emRetomada()) {
-      return await parar(flags, [{ operacao: "escrita_desligada", erro: `escrita no Omie pelo app desligada para o armazém ${conta || "?"} com a NF em retomada` }], true, orientacaoRetomada(true));
+      return await parar(flags, [{ operacao: "escrita_desligada", erro: `escrita no Omie pelo app desligada para o armazém ${onde} com a NF em retomada` }], true, orientacaoRetomada(true));
     }
-    return await recusarAntesDeEscrever("escrita_desligada", `escrita no Omie pelo app ainda desligada para o armazém ${conta || "?"} — receba a NF no Omie e use "Já recebida no Omie?"`, "escrita_desligada");
+    return await recusarAntesDeEscrever("escrita_desligada", `escrita no Omie pelo app ainda desligada para o armazém ${onde} — receba a NF no Omie e use "Já recebida no Omie?"`, "escrita_desligada");
   }
 
   // ── 5. Gates e itens, ANTES de qualquer write ──

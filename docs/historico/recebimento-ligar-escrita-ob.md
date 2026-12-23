@@ -1,21 +1,23 @@
-# Recebimento — PR D: escrita no Omie ligada só para o armazém OB
+# Recebimento — PR D: escrita no Omie ligada para uma NF do armazém OB (piloto)
 
-**Data:** 2026-12-23 · **Edge:** `omie-nfe-recebimento` `v2.9-escrita-ob` · **Sem migration · sem Publish.**
+**Data:** 2026-12-23 · **Edge:** `omie-nfe-recebimento` `v2.9-escrita-ob-piloto` · **Sem migration · sem Publish.**
 **Estado:** PR em draft. Nada deployado. A escrita só liga com o deploy desta versão.
 
 ## O que mudou
 
 - `ARMAZENS_COM_ESCRITA = ["OB"]` em `regras.ts`. Os demais armazéns continuam em `escrita_desligada`.
+- Trava do piloto: `NFS_COM_ESCRITA`, por `nfe_recebimentos.id`, só com a NF 000098588 (decisão do Lucas, 23/12). As outras NFs do OB
+  respondem `escrita_desligada`, sem escrever no Omie. `null` tira a trava; `[]` fecha para todas.
 - Testes: a lista de produção é exatamente `["OB"]`; sem injeção, o OB faz os dois ajustes e um só Concluir, e o CC não
   escreve. Dois testes novos do desligamento: entre os ajustes e o Concluir (não conclui) e depois do Concluir (a
   confirmação por consulta continua). O teste de "desligada com intenção anterior" passou a injetar `[]`; os asserts são os mesmos.
-- Falsificação, com controle verde antes e depois: lista vazia (2 vermelhos), lista com CC (2), gate removido (15).
+- Falsificação, com controle verde antes e depois: lista vazia (2 vermelhos), lista com CC (2), gate removido (15); trava por NF trocada por `null` (2), ignorada (2), `ou` trocado por `e` (vários).
 
-## Não há trava por NF
+## Por que a trava por NF
 
-A lista vale para o armazém inteiro, e `RecebimentoConferencia.tsx` chama `acao: "efetivar"` ao finalizar uma
-conferência sem divergência. Depois do deploy, **toda** NF do OB finalizada no app é ajustada no Omie. O piloto de uma
-NF só depende de ninguém finalizar outra. Medido em 2026-12-23 (`psql-ro`): nenhuma NF do OB em `conferido`, uma em
+Sem ela, a lista de armazéns valeria para o OB inteiro: `RecebimentoConferencia.tsx` chama `acao: "efetivar"` ao finalizar uma
+conferência sem divergência. **Toda** NF do OB finalizada no app seria ajustada no Omie, e o piloto
+dependeria de ninguém finalizar outra. Tirar a trava traz isso de volta. Medido em 2026-12-23 (`psql-ro`): nenhuma NF do OB em `conferido`, uma em
 `falha_efetivacao` (929476, sem itens: a edge recusa) e 6 pendentes, das quais 3 passam no gate de conversão.
 
 ## Mergear pode ligar a escrita
@@ -60,7 +62,7 @@ ou de outra NF, nem aceite ou encerramento sem prova do Omie ou por quem não é
 iguais se o Omie recusar o Concluir. O sinal é o resultado de `concluir_recebimento` no ledger.
 Também corrigidos lá: ajuste único com a NF já na etapa 40, botão de conferir só na aba Buscar, desligamento lento.
 
-**P1, com o Lucas:** trava por NF no gate antes do merge.
+**P1, corrigido no código:** trava por NF. Entrou **depois** da revisão do Fable; está coberta por teste e sabotagem.
 
 **P2 em aberto, sem efeito em dinheiro:**
 

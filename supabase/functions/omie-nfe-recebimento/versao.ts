@@ -64,15 +64,15 @@ export const respostaSonda = criarRespostaSonda("omie-nfe-recebimento");
 // EXIGE, nesta ordem e ANTES do deploy, db/2026-12-24-tint-corante-nf-cancelada-encerrada.sql e
 // db/2026-12-24-recebimento-saida-nf-travada.sql (sem elas o aceite falha: a RPC não tem `p_ciente_incompleta`).
 // PR D (v2.9): ESCRITA LIGADA para o armazém OB (`ARMAZENS_COM_ESCRITA = ["OB"]`); os demais seguem em
-// `escrita_desligada`. Nenhuma outra lógica muda. Deployar esta versão É ligar a escrita: toda NF do OB finalizada
-// no app passa a ser ajustada no Omie, e o "Reprocessar" a conclui. Runbook: docs/historico/recebimento-ligar-escrita-ob.md.
+// `escrita_desligada`. No piloto, só a NF de `NFS_COM_ESCRITA` escreve; as outras do OB também seguem em
+// `escrita_desligada`. Deployar esta versão É ligar a escrita dessa NF: finalizar ajusta, e o "Reprocessar" conclui. Runbook: docs/historico/recebimento-ligar-escrita-ob.md.
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v2.9-escrita-ob";
+export const VERSAO = "v2.9-escrita-ob-piloto";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
   "esta edge EFETIVA a NF-e no Omie (AlterarRecebimento + AlterarEtapaRecebimento etapa 40 + " +
-  "ConcluirRecebimento) quando chamada com acao \"efetivar\" num armazém com escrita ligada (só o OB, desde a v2.9) — dá entrada de estoque e fiscal no ERP, " +
+  "ConcluirRecebimento) quando chamada com acao \"efetivar\" numa NF com escrita liberada (na v2.9, só a do piloto no OB) — dá entrada de estoque e fiscal no ERP, " +
   "toma o lock de efetivação e queima uma tentativa; sem acao (ou \"reconciliar\") ainda toma o lock, " +
   "queima uma tentativa e consulta o Omie, e pode marcar a NF efetivada se o Omie já a recebeu";

@@ -639,7 +639,8 @@ export function mesmaIdentidadeDaIntencao(detalhe: unknown, atual: { conta: stri
 /**
  * Armazéns em que o app PODE escrever no Omie. Só OB desde o PR D (v2.9); ficou VAZIA do 1.5 ao C2b-ii,
  * até os pré-requisitos fecharem. Ligar outro armazém é PR próprio, com medição e piloto (CC não tem).
- * ⚠️ Vale para TODA NF do armazém, e a tela de conferência chama `efetivar` ao finalizar: não há trava por NF.
+ * No piloto, `NFS_COM_ESCRITA` limita a escrita a NFs nominais. Sem ela, vale para TODA NF do armazém, e a tela de
+ * conferência chama `efetivar` ao finalizar.
  * Desligar = voltar a `[]` e deployar de novo; não desfaz nada no Omie. Pré-requisitos e runbook:
  * docs/historico/recebimento-ligar-escrita-ob.md.
  * Reconciliação ("Já recebida no Omie?") e diagnóstico não escrevem e valem em todos os armazéns.
@@ -647,6 +648,17 @@ export function mesmaIdentidadeDaIntencao(detalhe: unknown, atual: { conta: stri
 export const ARMAZENS_COM_ESCRITA: readonly string[] = ["OB"];
 export function escritaHabilitada(armazem: string | null | undefined, lista: readonly string[] = ARMAZENS_COM_ESCRITA): boolean {
   return lista.includes((armazem ?? "").trim().toUpperCase());
+}
+
+/**
+ * Trava do PILOTO (Lucas, 2026-12-23): só estas NFs (`nfe_recebimentos.id`, único; o número se repete entre
+ * fornecedores) podem ser escritas no Omie, e ainda assim só num armazém ligado. As demais seguem em `escrita_desligada`.
+ * `[]` = nenhuma; `null` = sem trava, todas as NFs dos armazéns ligados. Ampliar é decisão do Lucas, por PR.
+ * 423a35dc… = NF 000098588, Mirka, OB (chave final 9810).
+ */
+export const NFS_COM_ESCRITA: readonly string[] | null = ["423a35dc-2f80-4547-bd5c-ec8d1df08d8b"];
+export function nfLiberadaParaEscrita(nfeId: string | null | undefined, lista: readonly string[] | null = NFS_COM_ESCRITA): boolean {
+  return lista === null || (typeof nfeId === "string" && lista.includes(nfeId));
 }
 
 /**

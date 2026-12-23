@@ -6,7 +6,7 @@
 // nunca só "falhou". Os casos vêm do PR 1.4 (efetivação única) e da tabela de falsificação do Codex
 // challenge do desenho (2026-12-15). O caso norteador é a NF Sayerlack: 54 L = 3 baldes (UN).
 import { efetivarNfe, ehMotivoReceberManualObsoleto, MARCA_RECEBIDA_VISTA, type DepsEfetivacao, type LinhaLedger, type NfeRow, type Posse, type RegistroLedger } from "./fluxo.ts";
-import { type ItemPretendido, confrontarComPretendidos, ARMAZENS_COM_ESCRITA, asEtapa, asNum, classificarRespostaEscrita, classificarRespostaOmie, concluirFoiPedido, credenciaisDoArmazem, type DecisaoConversao, escritaHabilitada, type ItemApp, maxTentativasDoMetodo } from "./regras.ts";
+import { type ItemPretendido, confrontarComPretendidos, ARMAZENS_COM_ESCRITA, NFS_COM_ESCRITA, nfLiberadaParaEscrita, asEtapa, asNum, classificarRespostaEscrita, classificarRespostaOmie, concluirFoiPedido, credenciaisDoArmazem, type DecisaoConversao, escritaHabilitada, type ItemApp, maxTentativasDoMetodo } from "./regras.ts";
 import { statusHttpEfetivacao } from "./resposta.ts";
 import type { LeituraJuiz } from "./juiz.ts";
 
@@ -40,6 +40,8 @@ function cenario(over: {
   cadastro?: Record<number, string | null>;
   /** Armazéns com escrita ligada (padrão ["OB"]); "producao" = NÃO injeta (vale `ARMAZENS_COM_ESCRITA`). */
   escrita?: readonly string[] | "producao";
+  /** Trava por NF (padrão `null` = sem trava); com `escrita: "producao"` e sem isto, vale `NFS_COM_ESCRITA`. */
+  nfs?: readonly string[] | null;
   /** O decisor canônico de conversão HOJE (P1.10); padrão: a mesma decisão gravada no item. */
   conversaoHoje?: (item: ItemApp) => DecisaoConversao | null | "erro";
   /** Desliga a trava simulada (só para isolar um ramo que não é sobre ela). */
@@ -150,7 +152,8 @@ function cenario(over: {
   /** Execução corrente = a da última `consulta_pendente` gravada (o fluxo grava antes de tudo). */
   const exec0 = (): string => String(asRecordT([...ledger].reverse().find((x) => x.operacao === "consulta_pendente")?.detalhe).execucao ?? "");
   const deps: DepsEfetivacao = {
-    ...(over.escrita === "producao" ? {} : { armazensComEscrita: over.escrita ?? ["OB"] }),
+    ...(over.escrita === "producao" ? {} : { armazensComEscrita: over.escrita ?? ["OB"], nfsComEscrita: null }),
+    ...(over.nfs !== undefined ? { nfsComEscrita: over.nfs } : {}),
     ...(over.inicioAtras !== undefined ? { inicio: relogio - over.inicioAtras } : {}),
     ...(over.master !== undefined ? { autorMaster: over.master } : {}),
     omieProduto: (param, _cred, _conta, deadline) => {
@@ -756,6 +759,9 @@ Deno.test("REDUNDANT na 1ª consulta → throttle 429, status intacto", async ()
 
 // ── PR 1.5 — lote não bloqueante: a POLÍTICA do cadastro decide; escrita desligada por armazém ──
 
+/** `nfe_recebimentos.id` da NF 000098588 (Mirka), escolhida pelo Lucas para o piloto. */
+const PILOTO = "423a35dc-2f80-4547-bd5c-ec8d1df08d8b";
+
 Deno.test("PR D produção: ARMAZENS_COM_ESCRITA é SÓ OB — nenhum outro armazém escreve no Omie", () => {
   igual([...ARMAZENS_COM_ESCRITA], ["OB"], "lista de produção");
   igual(escritaHabilitada("OB"), true, "OB ligado");
@@ -927,21 +933,55 @@ Deno.test("1.5 intenção anterior (sem Concluir) + recusa antes de escrever →
   igual(c.nfe.status, "efetivacao_parcial", "efeito anterior conta");
 });
 
-Deno.test("PR D PRODUÇÃO sem injeção (vale ARMAZENS_COM_ESCRITA): OB escreve — SETs, depois UM Concluir", async () => {
-  const c = cenario({ escrita: "producao" });
+Deno.test("PR D PRODUÇÃO sem injeção (vale ARMAZENS_COM_ESCRITA): a NF do piloto escreve — SETs, depois UM Concluir", async () => {
+  const c = cenario({ escrita: "producao", nfe: { id: PILOTO } });
   await ateOsSets(c);
   const r = await c.rodar();
   igual(r.body.aguardando_confirmacao, true, "Concluir aceito aguarda confirmação");
   igual(c.escritas(), ESCRITAS, "as três escritas, uma vez cada");
 });
 
-Deno.test("PR D PRODUÇÃO sem injeção: CC → escrita_desligada, zero escritas", async () => {
-  const c = cenario({ escrita: "producao", nfe: { armazem: "CC" } });
+Deno.test("PR D PRODUÇÃO sem injeção: CC → escrita_desligada, zero escritas (nem com o id do piloto)", async () => {
+  const c = cenario({ escrita: "producao", nfe: { id: PILOTO, armazem: "CC" } });
   const r = await c.rodar();
   igual(r.body.modo, "escrita_desligada", "marca do ramo");
   contem(causa(r.body), "ainda desligada para o armazém CC", "motivo");
   igual(c.escritas(), [], "zero escritas");
   igual(c.nfe.status, "conferido", "status intacto");
+});
+
+Deno.test("PR D trava do piloto: a lista de produção tem UMA NF, e a comparação é exata", () => {
+  igual([...(NFS_COM_ESCRITA ?? [])], [PILOTO], "só a NF 000098588 (null = sem trava reprova aqui)");
+  igual(nfLiberadaParaEscrita(PILOTO), true, "piloto");
+  for (const id of ["nfe-1", PILOTO.slice(0, 8), `${PILOTO} `, "", null, undefined]) igual(nfLiberadaParaEscrita(id), false, String(id));
+  igual(nfLiberadaParaEscrita(PILOTO, []), false, "lista vazia = nenhuma");
+  igual(nfLiberadaParaEscrita("nfe-1", null), true, "null = sem trava");
+});
+
+Deno.test("PR D PRODUÇÃO sem injeção: OUTRA NF do OB → escrita_desligada, zero escritas, status intacto", async () => {
+  // Mesmo número da NF do piloto, id diferente: o número não libera.
+  const c = cenario({ escrita: "producao", nfe: { numero_nfe: "000098588" } });
+  const r = await c.rodar();
+  igual(r.body.modo, "escrita_desligada", "marca do ramo");
+  contem(causa(r.body), "armazém OB (piloto restrito a outra NF)", "motivo");
+  igual(c.escritas(), [], "zero escritas");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarProduto").length, 0, "nem consulta o cadastro");
+  igual(c.nfe.status, "conferido", "status intacto");
+  igual(c.nfe.alterar_recebimento_ok, false, "nenhuma flag");
+});
+
+Deno.test("PR D trava do piloto: o motivo gravado na outra NF é reconhecido e trocado quando o Omie a mostra recebida", async () => {
+  const c = cenario({ nfs: ["outra"] });
+  await c.rodar();
+  contem(c.nfe.efetivacao_erro, "receba a NF no Omie", "orientação da NF fora do piloto");
+  c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
+  c.falhas.atualizar = (p) => p.status === "efetivado";
+  await c.rodar({ acao: "reconciliar" });
+  if (/receba a NF no Omie/.test(c.nfe.efetivacao_erro ?? "")) throw new Error(`ainda orienta receber: ${c.nfe.efetivacao_erro}`);
+  c.falhas.atualizar = () => false;
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "reconciliado", "recebida no Omie, a outra NF fecha normalmente");
+  igual(c.escritas(), [], "zero escritas");
 });
 
 Deno.test("PR D desligar ENTRE os SETs e o Concluir → o Concluir não sai, a NF fica em retomada suspensa", async () => {
