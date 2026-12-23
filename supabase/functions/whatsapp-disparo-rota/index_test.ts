@@ -1,0 +1,194 @@
+// Teste do HANDLER (a FIAÇÃO do index.ts): plano.ts tem teste próprio, mas nada provava que o motor grava o que ela
+// decide, nem que PARA o lote (revisão do Fable depois do #4788). A edge roda inteira, com `fetch` e relógio falsos: a
+// send-template é simulada, e o ledger é um dublê COM ESTADO — a 2ª execução vê o que a 1ª gravou.
+// Roda com: deno test --no-remote --allow-read=supabase/functions supabase/functions/whatsapp-disparo-rota/
+import { ENV_TESTE, igual, instalarHarness, registrarCasosDeGate } from "../_shared/harness-handler_test.ts";
+import { VERSAO } from "./versao.ts";
+
+const h = instalarHarness({ ...ENV_TESTE, D360_BASE_URL: "https://d360-de-teste.invalid", D360_API_KEY: "chave-de-teste" });
+// Import COMPUTADO de propósito (ver disparar-pedidos-aprovados/index_test.ts): o type-check é do edges:typecheck.
+await import(new URL("./index.ts", import.meta.url).href);
+
+registrarCasosDeGate("whatsapp-disparo-rota", h, VERSAO);
+
+const AGORA = Date.parse("2026-12-21T12:00:00Z"); // segunda, 09:00 em SP; rota na terça 22/12
+const A = "00000000-0000-0000-0000-00000000000a"; // visit_score maior ⇒ 1º do lote
+const B = "00000000-0000-0000-0000-00000000000b";
+const VENDEDORA = "00000000-0000-0000-0000-0000000000f0";
+const CONVERSA = "00000000-0000-0000-0000-0000000000c0";
+const FONE: Record<string, string> = { [A]: "37999990001", [B]: "37999990002" };
+const chave = (cliente: string) => `proposta:${cliente}:2026-12-22`;
+
+type Resposta = { status?: number; corpo: unknown };
+type Linha = Record<string, unknown> & { id: string; customer_user_id: string; decisao: string; motivo: string | null };
+type Envio = { phoneE164: string; dedupeKey: string; origem: string; templateNome: string; bodyParams: string[] };
+/** O banco que sobrevive entre execuções: o ledger do motor e os orçamentos gravados. */
+type Banco = { ledger: Linha[]; orcamentos: Array<Record<string, unknown>> };
+const bancoNovo = (): Banco => ({ ledger: [], orcamentos: [] });
+
+const eq = (b: URLSearchParams, coluna: string) => b.get(coluna)?.replace(/^eq\./, "");
+const RECIBO: Resposta = { corpo: { ok: true, wa_message_id: "wamid.TESTE", conversationId: CONVERSA, persisted: true } };
+
+/** Uma execução do motor. `envio` é a send-template simulada (pode lançar: rede). */
+async function executar(banco: Banco, envio: (e: Envio) => Resposta) {
+  const DateReal = globalThis.Date;
+  const erroReal = console.error;
+  const envios: Envio[] = [];
+  const antes = banco.ledger.length;
+
+  const rotas: Record<string, (busca: URLSearchParams, corpo: Record<string, unknown>) => Resposta> = {
+    "POST /rest/v1/acoes_execucoes": () => ({ status: 201, corpo: { id: "reg" } }),
+    "PATCH /rest/v1/acoes_execucoes": () => ({ corpo: [] }),
+    "GET /rest/v1/route_schedule": () => ({ corpo: [{ weekday: 2, city: "DIVINOPOLIS", uf: "MG", is_daily: false, ativo: true }] }),
+    "GET /rest/v1/route_calendar_override": () => ({ corpo: [] }),
+    // capacidade 0 ⇒ ninguém vai para a ligação: os dois clientes caem na fila do WhatsApp
+    "GET /rest/v1/route_disparo_config": () => ({ corpo: [{ win_back_reserva_pct: 0, cold_start_piso_dia: 0, capacidade_ligacoes_dia: 0,
+      cadencia_min_dias: 3, disparo_inicio: "08:00:00", disparo_corte: "18:00:00" }] }),
+    "GET /rest/v1/whatsapp_disparo_rota_config": () => ({ corpo: [{ envio_ativo: true, modo_geral: true, piloto_clientes: [],
+      max_envios_dia: 10, supressao_compra_dias: 7, cadencia_proposta_dias: 14 }] }),
+    "GET /rest/v1/whatsapp_templates": () => ({ corpo: [{ corpo_referencia: "Olá, {{1}}! Entrega de {{2}}: {{3}}.", ativo: true }] }),
+    "GET /rest/v1/customer_visit_scores": () => ({ corpo: [
+      { customer_user_id: A, farmer_id: VENDEDORA, city: "DIVINOPOLIS (MG)", visit_score: 90 },
+      { customer_user_id: B, farmer_id: VENDEDORA, city: "DIVINOPOLIS (MG)", visit_score: 80 }] }),
+    "GET /rest/v1/customer_metrics_mv": () => ({ corpo: [A, B].map((id) => ({ customer_user_id: id, ticket_medio_90d: 1000,
+      intervalo_medio_dias: 30, dias_desde_ultima_compra: 40, is_cold_start: false })) }),
+    "GET /rest/v1/route_contact_log": () => ({ corpo: [] }),
+    // A regra da cadência do SQL (whatsapp_disparo_rota_elegibilidade, CTE `tentativa`): só estas decisões do ledger
+    // seguram o cliente pelos 14 dias. A função de verdade é provada no Postgres por db/test-whatsapp-disparo-rota.sh.
+    "POST /rest/v1/rpc/whatsapp_disparo_rota_elegibilidade": (_b, c) => ({ corpo: (c.p_customer_ids as string[]).map((id) => ({
+      cliente_id: id, comprou_recente: false, opt_out: false, janela_aberta: false,
+      proposta_recente: banco.ledger.some((l) => l.customer_user_id === id && ["reservado", "enviado", "incerto"].includes(l.decisao)) })) }),
+    "GET /rest/v1/sales_orders": (b) => ({ corpo: ["2026-10-20", "2026-11-19"].map((dia) => ({ id: `${eq(b, "customer_user_id")}-${dia}`,
+      account: "oben", order_date_kpi: dia, created_at: `${dia}T12:00:00Z`, status: "faturado" })) }),
+    "GET /rest/v1/order_items": (b) => ({ corpo: ["2026-10-20", "2026-11-19"].map((dia) => ({ omie_codigo_produto: 111, quantity: 2,
+      unit_price: 10, sales_order_id: `${eq(b, "customer_user_id")}-${dia}` })) }),
+    "GET /rest/v1/omie_products": () => ({ corpo: [{ omie_codigo_produto: 111, descricao: "Lixa 120", ativo: true }] }),
+    "GET /rest/v1/farmer_recommendations": () => ({ corpo: [] }),
+    "GET /rest/v1/profiles": (b) => ({ corpo: [{ name: "Ana", razao_social: null, phone: FONE[eq(b, "user_id")!], cnpj: null, document: "1" }] }),
+    "POST /rest/v1/rpc/get_whatsapp_proposta_cotacao": () => ({ corpo: [{ omie_codigo_produto: 111, product_id: "p1", codigo: "LX",
+      descricao: "Lixa 120", unidade: "UN", ativo: true, estoque: 100, preco: 10, fonte_preco: "praticado" }] }),
+    "GET /rest/v1/whatsapp_conversations": () => ({ corpo: [] }),
+    "POST /rest/v1/rpc/whatsapp_disparo_rota_reservar": (_b, c) => {
+      const id = `vaga-${banco.ledger.length + 1}`;
+      banco.ledger.push({ id, customer_user_id: String(c.p_customer_user_id), decisao: "reservado", motivo: null, dedupe_key: c.p_dedupe_key });
+      return { corpo: [{ resultado: "reservado", log_id: id }] };
+    },
+    "POST /rest/v1/whatsapp_disparo_rota_log": (_b, c) => {
+      banco.ledger.push({ ...c, id: `log-${banco.ledger.length + 1}` } as Linha);
+      return { status: 201, corpo: null };
+    },
+    "PATCH /rest/v1/whatsapp_disparo_rota_log": (b, c) => {
+      const alvo = banco.ledger.filter((l) => l.id === eq(b, "id") && l.decisao === eq(b, "decisao"));
+      alvo.forEach((l) => Object.assign(l, c));
+      return { corpo: alvo.map((l) => ({ id: l.id })) };
+    },
+    "POST /rest/v1/sales_orders": (_b, c) => { banco.orcamentos.push(c); return { status: 201, corpo: { id: `orc-${banco.orcamentos.length}` } }; },
+    "POST /functions/v1/whatsapp-send-template": (_b, c) => { envios.push(c as Envio); return envio(c as Envio); },
+  };
+
+  h.limpar();
+  h.responderForaDoGate(async (r) => {
+    const url = new URL(r.url);
+    const rota = `${r.method} ${url.pathname}`;
+    const texto = await r.text();
+    if (!rotas[rota]) throw new Error(`rota inesperada: ${rota}`);
+    // `fetchAll` lê até a página vazia: tudo cabe na 1ª
+    const paginaSeguinte = r.method === "GET" && Number(url.searchParams.get("offset") ?? 0) > 0;
+    const { status = 200, corpo } = paginaSeguinte ? { corpo: [] } : rotas[rota](url.searchParams, texto ? JSON.parse(texto) : {});
+    return new Response(corpo === null ? null : JSON.stringify(corpo), { status, headers: { "content-type": "application/json" } });
+  });
+  globalThis.Date = class extends DateReal {
+    constructor(...a: unknown[]) { super(...((a.length === 0 ? [AGORA] : a) as [number])); }
+    static override now() { return AGORA; }
+  } as DateConstructor;
+  const logs: string[] = [];
+  console.error = (...a: unknown[]) => { logs.push(a.map(String).join(" ")); };
+  try {
+    const resp = await h.handler()(new Request(`${ENV_TESTE.SUPABASE_URL}/functions/v1/whatsapp-disparo-rota`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-cron-secret": ENV_TESTE.CRON_SECRET },
+      body: JSON.stringify({ origem: "cron" }),
+    }));
+    const corpo = await resp.json();
+    igual([resp.status, corpo.ok, corpo.bloqueios, corpo.avaliados], [200, true, [], 2], `a execução foi até o envio: ${logs.join(" | ")}`);
+    return { corpo, envios, decisoes: banco.ledger.slice(antes).map((l) => [l.customer_user_id, l.decisao, l.motivo]) };
+  } finally {
+    globalThis.Date = DateReal;
+    console.error = erroReal;
+  }
+}
+
+const ANTES_DA_RESERVA: Resposta = { status: 500, corpo: { error: "falha ao ler template", nada_reservado: true } };
+const SEM_A_MARCA: Resposta = { status: 500, corpo: { error: "falha ao ler template" } };
+
+Deno.test("CONTROLE: com recibo ⇒ os dois clientes ficam 'enviado', com o wa_message_id e o orçamento da conversa", async () => {
+  const banco = bancoNovo();
+  const r = await executar(banco, () => RECIBO);
+  igual(r.decisoes, [[A, "enviado", "enviado"], [B, "enviado", "enviado"]], "ledger");
+  igual(r.envios, [A, B].map((c) => ({ templateNome: "colacor_proposta_recompra", phoneE164: `+55${FONE[c]}`, dedupeKey: chave(c),
+    bodyParams: ["Ana", "amanhã (22/12)", "2× Lixa 120"], origem: "proposta" })), "pedidos de envio");
+  igual(banco.ledger.map((l) => [(l.detalhe as Record<string, unknown>).wa_message_id, l.orcamento_id]),
+    [["wamid.TESTE", "orc-1"], ["wamid.TESTE", "orc-2"]], "recibo e orçamento na vaga");
+  igual(banco.orcamentos.map((o) => [o.customer_user_id, o.total, o.whatsapp_conversation_id, o.whatsapp_proposta_dedupe]),
+    [[A, 20, CONVERSA, chave(A)], [B, 20, CONVERSA, chave(B)]], "orçamentos");
+  igual([r.corpo.por_decisao, r.corpo.parou_por], [{ enviado: 2 }, null], "resumo");
+});
+
+Deno.test("500 com nada_reservado ⇒ 'falhou' com o motivo, e o lote PARA", async () => {
+  const banco = bancoNovo();
+  const r = await executar(banco, () => ANTES_DA_RESERVA);
+  igual(r.decisoes, [[A, "falhou", "antes_da_reserva:falha ao ler template"], [B, "adiado", "envio_falhou"]], "ledger");
+  igual([r.envios.length, banco.orcamentos.length, r.corpo.parou_por], [1, 0, "envio_falhou"], "um pedido só, nenhum orçamento");
+  igual((banco.ledger[0].detalhe as Record<string, unknown>).http, 500, "o status fica no detalhe da vaga");
+});
+
+Deno.test("o MESMO 500 sem a marca ⇒ 'incerto' (pode ter saído), e o lote PARA", async () => {
+  const banco = bancoNovo();
+  const r = await executar(banco, () => SEM_A_MARCA);
+  igual(r.decisoes, [[A, "incerto", "envio_incerto:500"], [B, "adiado", "envio_incerto"]], "ledger");
+  igual([r.envios.length, banco.orcamentos.length, r.corpo.parou_por], [1, 0, "envio_incerto"], "um pedido só, nenhum orçamento");
+});
+
+Deno.test("send-template sem resposta (rede) ⇒ 'incerto', e o lote PARA", async () => {
+  const banco = bancoNovo();
+  const r = await executar(banco, () => { throw new Error("conexão caiu"); });
+  igual(r.decisoes, [[A, "incerto", "chamada_edge_envio_falhou"], [B, "adiado", "envio_incerto"]], "ledger");
+  igual([r.envios.length, banco.orcamentos.length], [1, 0], "um pedido só, nenhum orçamento");
+});
+
+Deno.test("falha antes da reserva não tira o cliente da fila: a próxima execução envia a ele", async () => {
+  const banco = bancoNovo();
+  await executar(banco, () => ANTES_DA_RESERVA);
+  const r = await executar(banco, () => RECIBO);
+  igual(r.decisoes, [[A, "enviado", "enviado"], [B, "enviado", "enviado"]], "os dois voltam à fila e recebem");
+  igual(r.envios.map((e) => e.dedupeKey), [chave(A), chave(B)], "com a MESMA chave de idempotência");
+});
+
+Deno.test("CONTROLE da cadência: depois de um 'incerto', a próxima execução pula o cliente e não reenvia", async () => {
+  const banco = bancoNovo();
+  await executar(banco, () => SEM_A_MARCA);
+  const r = await executar(banco, () => RECIBO);
+  igual(r.decisoes, [[A, "pulado", "cadencia_proposta"], [B, "enviado", "enviado"]], "só o cliente sem tentativa recebe");
+  igual(r.envios.map((e) => e.dedupeKey), [chave(B)], "nenhum pedido novo ao cliente incerto");
+});
+
+// Sem recibo do provedor não existe "enviado" nem orçamento, venha a resposta como vier.
+for (const [nome, resposta, decisao] of [
+  ["200 ok sem wa_message_id", { corpo: { ok: true, conversationId: CONVERSA } }, "incerto"],
+  ["200 ok com wa_message_id em branco", { corpo: { ok: true, wa_message_id: "  ", conversationId: CONVERSA } }, "incerto"],
+  ["200 ok com wa_message_id que não é texto", { corpo: { ok: true, wa_message_id: 1, conversationId: CONVERSA } }, "incerto"],
+  ["200 com id mas sem ok", { corpo: { wa_message_id: "wamid.X", conversationId: CONVERSA } }, "incerto"],
+  ["200 sem corpo", { corpo: null }, "incerto"],
+  ["500 que ainda traz um id", { status: 500, corpo: { ok: true, wa_message_id: "wamid.X", conversationId: CONVERSA } }, "incerto"],
+  ["502 send_incerto", { status: 502, corpo: { error: "send_incerto", detail: { error: {} } } }, "incerto"],
+  ["502 send_failed", { status: 502, corpo: { error: "send_failed", detail: { error: { code: 131008 } } } }, "falhou"],
+  ["409 duplicate de um envio 'sent'", { status: 409, corpo: { error: "duplicate", existing: { status: "sent" } } }, "pulado"],
+  ["409 duplicate de um envio 'failed'", { status: 409, corpo: { error: "duplicate", existing: { status: "failed" } } }, "incerto"],
+] as Array<[string, Resposta, string]>) {
+  Deno.test(`sem recibo não há 'enviado': ${nome} ⇒ ${decisao}`, async () => {
+    const banco = bancoNovo();
+    const r = await executar(banco, (e) => e.dedupeKey === chave(A) ? resposta : RECIBO);
+    igual(r.decisoes[0].slice(0, 2), [A, decisao], "decisão gravada");
+    igual(banco.orcamentos.filter((o) => o.customer_user_id === A).length, 0, "nenhum orçamento para quem não tem recibo");
+  });
+}
