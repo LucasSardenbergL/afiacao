@@ -201,7 +201,7 @@ SQL
   esac
   # A cadeia recomeça do início, e a 20261005150000 só aceita get_data_health no corpo ANTERIOR a ela ou no
   # dela. O compute volta sozinho (as migrations antes dela o recriam); get_data_health não tem nenhuma antes, e
-  # com uma redefinição posterior (20261222230000) a guarda abortaria: volta-se ao predecessor antes de reaplicar.
+  # com uma redefinição posterior (20261222231500) a guarda abortaria: volta-se ao predecessor antes de reaplicar.
   if ! P -v ON_ERROR_STOP=1 -q -f "$REPO_ROOT/db/fixtures/get-data-health-predecessora-prod-20261005.sql" > /dev/null; then
     echo "dhv_migracao_nova: não voltou get_data_health ao predecessor" >&2; rm -rf "$dir"; return 1
   fi
