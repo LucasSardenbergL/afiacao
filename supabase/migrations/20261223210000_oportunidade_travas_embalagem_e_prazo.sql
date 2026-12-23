@@ -10,7 +10,8 @@
 --    disparava com a promoção já fora da view, e prazo em dia sem expediente gerava um pedido que expirava antes de
 --    alguém aprovar. Agora o prazo é o menor entre corte e data fim (véspera, no aumento), e o ciclo roda do último dia
 --    útil do FORNECEDOR até o prazo. A tela lê o MESMO recorte (ciclo_oportunidade_eventos).
--- 4) Pedido em falha_envio há mais de 7 dias, sem protocolo nem nº no Omie, deixa de contar como comprado.
+--    A vigência do aumento é a do item. O que já foi comprado nesse intervalo não volta até o próximo dia útil.
+-- 4) Pedido em falha_envio há mais de 7 dias, sem sinal de que algo chegou ao Omie ou ao portal, deixa de contar como comprado.
 -- 5) Cron e botão simultâneos: trava de transação, em vez de dois pedidos pendentes iguais.
 --
 -- O resto dos corpos é o vivo da prod. Em prod (2026-12-23): 0 pedidos de oportunidade, 0 campanhas ativas, 0 aumentos.
@@ -39,7 +40,7 @@ BEGIN
   SELECT md5(p.prosrc) INTO v_fn FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.gerar_pedidos_oportunidade_ciclo(text, date, text[])');
   SELECT md5(p.prosrc) INTO v_wr FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.ciclo_oportunidade_do_dia(text, date)');
   SELECT md5(pg_catalog.pg_get_viewdef(c.oid, true)) INTO v_vw FROM pg_catalog.pg_class c WHERE c.oid = to_regclass('public.v_oportunidade_economica_hoje');
-  IF v_fn IS NULL OR v_fn NOT IN ('dff509aeaabb9146050370664cd1c655', 'c4d4ca544a46ec27979a354ff20aca57')
+  IF v_fn IS NULL OR v_fn NOT IN ('dff509aeaabb9146050370664cd1c655', 'c0661f6d84e6a51a543d6ea151041e0f')
      OR v_wr IS NULL OR v_wr NOT IN ('7cdcfdb9161482ff739cfcd4468e8a3c', 'dac398a74fecb15db9c2082a88cc3bf9')
      OR v_vw IS NULL OR v_vw NOT IN ('68977638ffd379d618d9008364b9ca1b', 'c9b9a15aae63cfcc62a70adf410626a0') THEN
     RAISE EXCEPTION 'PRE FALHOU: objeto vivo não é a predecessora revisada nem este (função %, gatilho %, view %) — reconcilie antes de aplicar',
@@ -237,6 +238,8 @@ CREATE OR REPLACE FUNCTION public.oportunidade_sku_bloqueio(p_empresa text, p_sk
  SET search_path TO 'public', 'pg_temp'
 AS $function$
   SELECT CASE
+    -- Só o master lê reposicao_compra_suspensa: para os demais a RLS a mostra vazia, e o segurado sairia como livre.
+    WHEN auth.uid() IS NOT NULL AND NOT private.cap_compras_ler(auth.uid()) THEN 'sem permissão para ler as travas'
     -- "Segurar compra": ativa enquanto não reativada; revisar_em é data de revisão, não vence sozinha.
     WHEN EXISTS (SELECT 1 FROM reposicao_compra_suspensa cs
                   WHERE cs.empresa = p_empresa AND cs.sku_codigo_omie = p_sku AND cs.reativado_em IS NULL) THEN 'compra segurada'
@@ -274,15 +277,17 @@ CREATE OR REPLACE FUNCTION public.ciclo_oportunidade_eventos(p_empresa text DEFA
  SET search_path TO 'public', 'pg_temp'
 AS $function$
   WITH eventos AS (
-    SELECT 'campanha' AS tipo, pc.fornecedor_nome, LEAST(pc.data_corte_pedido, pc.data_fim) AS prazo
+    SELECT 'campanha' AS tipo, pc.id, pc.fornecedor_nome, LEAST(pc.data_corte_pedido, pc.data_fim) AS prazo
       FROM promocao_campanha pc
      WHERE pc.empresa = p_empresa AND pc.estado = 'ativa' AND pc.permite_pedido_oportunidade = true AND pc.data_inicio <= p_data_ciclo
     UNION ALL
-    SELECT 'aumento', fa.fornecedor_nome, fa.data_vigencia - 1
+    -- a vigência é a do ITEM, como em v_sku_aumento_vigente: pelo cabeçalho, o item com data própria perdia a véspera
+    SELECT 'aumento', fa.id, fa.fornecedor_nome, COALESCE(fai.data_vigencia_especifica, fa.data_vigencia) - 1
       FROM fornecedor_aumento_anunciado fa
+      JOIN fornecedor_aumento_item fai ON fai.aumento_id = fa.id AND fai.ativo = true AND fai.confirmado = true
      WHERE fa.empresa = p_empresa AND fa.estado IN ('ativo', 'vigente')
   ), do_dia AS (
-    SELECT e.tipo FROM eventos e
+    SELECT DISTINCT e.tipo, e.id FROM eventos e
      WHERE CASE WHEN e.prazo = p_data_ciclo THEN true
                 WHEN e.prazo > p_data_ciclo
                   THEN COALESCE(public.calendario_somar_dias_uteis_fornecedor(p_empresa, e.fornecedor_nome, p_data_ciclo, 1) > e.prazo, false)
@@ -363,12 +368,16 @@ BEGIN
       )
       -- [FALHA NO ENVIO] sem protocolo e sem nº no Omie, depois da janela de 7 dias, o pedido não é compra: contá-lo
       -- para sempre reduzia a compra seguinte. O motor normal também não o conta como a caminho. Dentro dos 7 dias
-      -- segue contando (ainda pode ser reenviado), e basta UM sinal de que algo chegou para contar sempre.
+      -- segue contando (ainda pode ser reenviado), e basta UM sinal de que algo pode ter chegado para contar sempre:
+      -- protocolo, nº no Omie, disparo sem desfecho (disparo_claim_em fica quando o Omie não respondeu) ou estado do portal
+      -- que não seja comprovadamente "não enviado".
       AND NOT (
             pcsn.status = 'falha_envio'
         AND p_data_ciclo - pcsn.data_ciclo > 7
         AND pcsn.portal_protocolo IS NULL
         AND pcsn.omie_pedido_compra_numero IS NULL
+        AND pcsn.disparo_claim_em IS NULL
+        AND COALESCE(pcsn.status_envio_portal, 'nao_aplicavel') IN ('nao_aplicavel', 'pendente_envio_portal', 'erro_nao_retentavel')
       )
   ),
   -- [POLÍTICA WP] para WP com piloto ligado a reserva é do GRUPO (QT+GL): a compra de QUALQUER embalagem do grupo atende
@@ -471,12 +480,16 @@ BEGIN
       AND voeh.economia_bruta_estimada > 0
       AND voeh.qtde_oportunidade > 0
       -- [SIMETRIA-NORMAL] pedido normal (ou da outra embalagem WP) dos últimos 7 dias bloqueia o SKU, como antes. Pedido de
-      -- oportunidade só bloqueia no MESMO dia (não reoferecer o que quem aprovou acabou de reduzir): nos outros dias o
+      -- oportunidade só bloqueia até o próximo dia útil do fornecedor (não reoferecer o que quem aprovou acabou de reduzir): depois o
       -- que resta dele já saiu da quantidade, acima.
       AND NOT EXISTS (
             SELECT 1 FROM compras_ativas ca
             WHERE ca.sku = voeh.sku_codigo_omie::text
-              AND ca.dias <= CASE WHEN ca.oportunidade AND NOT ca.do_par THEN 0 ELSE 7 END
+              AND (ca.dias <= CASE WHEN ca.oportunidade AND NOT ca.do_par THEN 0 ELSE 7 END
+                   -- [MESMO PRAZO] o ciclo roda do último dia útil do fornecedor até o prazo: sem isto, o que o comprador
+                   -- cortou na sexta voltava no sábado e no domingo, e a faixa de volume recomprava o mínimo.
+                   OR (ca.oportunidade AND NOT ca.do_par
+                       AND COALESCE(public.calendario_somar_dias_uteis_fornecedor(p_empresa, voeh.fornecedor_nome, p_data_ciclo - ca.dias, 1) > p_data_ciclo, false)))
           )
       -- [PERMISSÃO] campanha com permite_pedido_oportunidade = false não gera compra de oportunidade (comentário da
       -- coluna e manual). Antes da escolha: senão a proibida venceria a permitida e o SKU sumia do pedido certo.
@@ -654,7 +667,7 @@ DECLARE
   v_vw oid := to_regclass('public.v_oportunidade_economica_hoje');
   v_novas oid[] := ARRAY[to_regprocedure('public.oportunidade_sku_bloqueio(text, bigint, text)')::oid, to_regprocedure('public.ciclo_oportunidade_eventos(text, date)')::oid];
 BEGIN
-  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = v_fn) IS DISTINCT FROM 'c4d4ca544a46ec27979a354ff20aca57'
+  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = v_fn) IS DISTINCT FROM 'c0661f6d84e6a51a543d6ea151041e0f'
      OR (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = v_wr) IS DISTINCT FROM 'dac398a74fecb15db9c2082a88cc3bf9'
      OR md5(pg_catalog.pg_get_viewdef(v_vw, true)) IS DISTINCT FROM 'c9b9a15aae63cfcc62a70adf410626a0' THEN
     RAISE EXCEPTION 'POS1 FALHOU: função, gatilho ou view instalados não são os desta migration (%, %, %)',

@@ -250,9 +250,9 @@ O botão "Gerar ciclo oportunidade", no topo direito, aparece nos dias em que h�
 
 O ciclo não repete compra: ele calcula quanto ainda resta dos pedidos de oportunidade anteriores (o que foi comprado menos a demanda desde então) e pede só o que falta. Se nada falta, o SKU fica de fora. Detalhes:
 
-- No mesmo dia, o SKU que já está num pedido de oportunidade aprovado não volta, mesmo que você tenha reduzido a quantidade. Num dia de ciclo seguinte (outro corte ou véspera de aumento), o que você cortou pode ser sugerido de novo.
+- O SKU que já está num pedido de oportunidade aprovado não volta até o próximo dia útil do fornecedor, mesmo que você tenha reduzido a quantidade: o que você cortou na sexta não reaparece no sábado nem no domingo. Num dia de ciclo depois disso (outro corte ou véspera de aumento), o que você cortou pode ser sugerido de novo.
 - Pedido normal dos últimos 7 dias tira o SKU do ciclo de oportunidade.
-- Pedido cancelado não conta. Pedido que ficou sem aprovação expira na manhã seguinte e também não conta. Pedido com falha de envio conta: cancele-o se a compra não vai acontecer.
+- Pedido cancelado não conta. Pedido que ficou sem aprovação expira na manhã seguinte e também não conta. Pedido com falha de envio conta por 7 dias, e continua contando se houver sinal de que pode ter chegado ao Omie ou ao portal: cancele-o se a compra não vai acontecer.
 - Se há aumento e o que falta não chega ao volume mínimo da promoção, o SKU entra só pelo aumento, sem o desconto da promoção.
 
 O preço do pedido é o custo atual que o sistema conhece para o SKU (em geral o custo médio do Omie), com o desconto da promoção quando houver. O aumento evitado aparece na economia estimada e não reduz o preço do pedido.
@@ -266,11 +266,11 @@ O preço do pedido é o custo atual que o sistema conhece para o SKU (em geral o
 Automaticamente pelo cron diário, quando:
 
 - é o último dia para pedir de alguma campanha ativa que permite pedido de oportunidade (sem `data_corte_pedido`, vale a data fim), OU
-- é a véspera da `data_vigencia` de algum aumento
+- é a véspera da `data_vigencia` de algum aumento (se um item do aumento tem data própria, vale a véspera dela)
 
-Se esse dia cai em fim de semana, feriado nacional ou dia em que o fornecedor não trabalha, o ciclo roda já no último dia útil antes dele e repete até o prazo. O pedido não aprovado expira na manhã seguinte.
+Se esse dia cai em fim de semana, feriado nacional ou dia em que o fornecedor não trabalha, o ciclo roda já no último dia útil antes dele e repete até o prazo. O pedido não aprovado expira na manhã seguinte; o que já foi aprovado não é oferecido de novo nesse intervalo.
 
-Horário fixo: 08:00 BRT.
+Horário fixo: 08:05 BRT.
 
 ### O que gera
 
