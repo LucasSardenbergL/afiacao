@@ -168,3 +168,4 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - *Erro ilegível:* `detail` do 502 da send-template é o JSON do provedor (objeto), e a vendedora lia `send_failed — [object Object]`. O app agora só interpola texto. `send_failed` diz que não foi enviada; `send_incerto` e resposta desconhecida viram o motivo `incerto`, com aviso "Envio sem confirmação" em vez de "Envio recusado".
 - *Códigos em português:* todo código que alcança o envio manual tem texto. Código novo cai num texto genérico, com o código entre parênteses para a gestão; só `vaga_recusada` e `nada_reservado: true` autorizam o genérico a dizer que nada saiu.
 - *Fluxo inteiro testado:* `index_test.ts` no motor (ledger com estado, duas execuções) e no status-pedido, com a send-template simulada. `useHojeSP` tem teste da repetição.
+- 🧾 **DÍVIDA:** #4794 `sem-codex` (Caminho B do founder para este PR); entra na mesma revisão retroativa do #4788, a partir de 26/12 18:50.
