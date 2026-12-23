@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { MessageSquareText, ChevronDown, ChevronUp, Loader2, Lock, Send, CheckCircle2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
@@ -29,8 +29,8 @@ import { comNulo } from '@/lib/rpc-args';
 import { track } from '@/lib/analytics';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { hojeSP } from '@/lib/time/sp-day';
+import { useHojeSP } from '@/lib/time/useHojeSP';
 
-function todayIso(): string { return hojeSP(); } // o dia de SP (o UTC vira às 21h BRT)
 function fmtBRL(v: number): string { return v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }); }
 
 /** Idade máxima da revisão: depois disso a vendedora RECOTA (preço/estoque/prazo podem
@@ -64,6 +64,7 @@ type PrazoEntrega = { iso: string; label: string } | null;
 interface Revisao {
   cotacao: CotacaoProposta;
   cotadaEm: number;
+  dia: string; // dia de SP em que o prazo ("amanhã (dd/mm)") foi calculado — virou, a revisão não vale
   envio: {
     customerUserId: string;
     account: string;
@@ -79,6 +80,7 @@ async function cotarProposta(
   preview: PropostaPreview,
   cliente: RouteContactItem,
   prazo: PrazoEntrega,
+  dia: string,
 ): Promise<Revisao> {
   const enviaveis = [...preview.cesta.principal, ...preview.cesta.secundarios.slice(0, 3)];
   const skus = [...new Set([
@@ -143,7 +145,7 @@ async function cotarProposta(
       }
     : null;
 
-  return { cotacao, cotadaEm: Date.now(), envio };
+  return { cotacao, cotadaEm: Date.now(), dia, envio };
 }
 
 function PainelRevisao({ rev, onEnviar, enviando, jaEnviada }: {
@@ -212,7 +214,7 @@ function PainelRevisao({ rev, onEnviar, enviando, jaEnviada }: {
   );
 }
 
-function PropostaRow({ cliente, prazo }: { cliente: RouteContactItem; prazo: PrazoEntrega }) {
+function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo: PrazoEntrega; dia: string }) {
   const [aberto, setAberto] = useState(false);
   const { data, isLoading, status, fetchStatus, refetch } = usePropostaPreview(cliente.customerUserId, { enabled: aberto });
   // Falha (ou sem rede) não pode deixar o card aberto e em BRANCO — indistinguível de "nada a propor".
@@ -229,7 +231,7 @@ function PropostaRow({ cliente, prazo }: { cliente: RouteContactItem; prazo: Pra
     if (!data || estadoPreview !== 'pronta') return;
     setCotando(true);
     try {
-      const r = await cotarProposta(data, cliente, prazo);
+      const r = await cotarProposta(data, cliente, prazo, dia);
       setRev(r);
       track('whatsapp.proposta_cotada', {
         travada: r.cotacao.travada,
@@ -249,6 +251,12 @@ function PropostaRow({ cliente, prazo }: { cliente: RouteContactItem; prazo: Pra
     if (Date.now() - rev.cotadaEm > TTL_REVISAO_MS) {
       setRev(null);
       toast.warning('A cotação expirou (mais de 10 min) — recote antes de enviar.');
+      return;
+    }
+    // o dia de SP virou desde a cotação: "amanhã (22/12)" sairia no próprio dia 22 (o banco também recusa)
+    if (hojeSP() !== rev.dia) {
+      setRev(null);
+      toast.warning('O dia virou desde a cotação — o prazo de entrega mudou. Recote antes de enviar.');
       return;
     }
     setEnviando(true);
@@ -343,7 +351,8 @@ function PropostaRow({ cliente, prazo }: { cliente: RouteContactItem; prazo: Pra
 }
 
 export default function RotaPropostas() {
-  const workday = useMemo(() => todayIso(), []);
+  // acompanha a virada: a aba aberta de um dia para o outro não segue na rota (nem no "amanhã") de ontem
+  const workday = useHojeSP();
   const { data, isLoading, isError } = useRouteContactList(workday);
 
   if (isLoading) return <PageSkeleton variant="list" />;
@@ -385,7 +394,7 @@ export default function RotaPropostas() {
         />
       ) : (
         <div className="space-y-2">
-          {fila.map(c => <PropostaRow key={c.customerUserId} cliente={c} prazo={prazo} />)}
+          {fila.map(c => <PropostaRow key={`${workday}:${c.customerUserId}`} cliente={c} prazo={prazo} dia={workday} />)}
         </div>
       )}
     </div>

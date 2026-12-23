@@ -227,6 +227,8 @@ SQL
 MIG="$REPO_ROOT/supabase/migrations/20261213120000_whatsapp_disparo_rota.sql"
 # follow-up: motivo próprio da virada do dia na reserva (WT432 ⇒ virada_do_dia), aplicada logo depois da do PR-6
 MIG_VIRADA="$REPO_ROOT/supabase/migrations/20261222030000_whatsapp_reserva_virada_do_dia.sql"
+# follow-up: o rótulo "amanhã (dd/mm)" só na véspera (a ÚLTIMA a recriar a reserva — é o corpo vivo)
+MIG_AMANHA="$REPO_ROOT/supabase/migrations/20261222180000_whatsapp_amanha_so_na_vespera.sql"
 QUIETO=0; PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); [ "$QUIETO" = 1 ] || echo "  ✅ $1"; }
 VERMELHOS=""  # rótulos dos asserts vermelhos do check em curso (a falsificação diz QUAL caiu, não só que "algo" caiu)
@@ -249,10 +251,10 @@ D=$(q "SELECT ((now() AT TIME ZONE 'America/Sao_Paulo')::date + 1)::text")
 # o corpo que a edge manda: o 2º parâmetro é o rótulo do prazo (formatarPrazoEntrega) — r7 P1-6
 PRAZO="jsonb_build_array('Fulano', 'amanhã (' || to_char(date '$D', 'DD/MM') || ')', 'itens')"
 
-# BASE = o corpo VIVO em prod: a migration do PR-6 com a whatsapp_template_reservar trocada pela da virada do dia. Espelhar só
+# BASE = o corpo VIVO em prod: a migration do PR-6 com a whatsapp_template_reservar da ÚLTIMA migration que a recria. Espelhar só
 # $MIG deixava o W20b (espera virada_do_dia) vermelho em TODA sabotagem de check_d4_snapshot — vermelho que não provava nada.
 BASE="$SAB/base.sql"
-python3 - "$MIG" "$MIG_VIRADA" "$BASE" <<'PY'
+python3 - "$MIG" "$MIG_AMANHA" "$BASE" <<'PY'
 import re, sys
 def bloco(t, arq):
     m = re.findall(r"CREATE OR REPLACE FUNCTION public\.whatsapp_template_reservar\(.*?AS (?P<q>\$\w*\$).*?(?P=q)\s*;", t, re.S)
@@ -260,7 +262,7 @@ def bloco(t, arq):
         sys.exit(f"base: {arq} tem {len(m)} definições da reserva (precisa 1)")
     return re.search(r"CREATE OR REPLACE FUNCTION public\.whatsapp_template_reservar\(.*?AS (?P<q>\$\w*\$).*?(?P=q)\s*;", t, re.S)
 mig, vir = (open(p, encoding="utf-8").read() for p in sys.argv[1:3])
-a, b = bloco(mig, "MIG"), bloco(vir, "MIG_VIRADA")
+a, b = bloco(mig, "MIG"), bloco(vir, "MIG_AMANHA")
 open(sys.argv[3], "w", encoding="utf-8").write(mig[:a.start()] + b.group(0) + mig[a.end():])
 PY
 espelho() { python3 - "${ORIGEM:-$BASE}" "$SAB/m.sql" "$1" "$2" <<'PY'
@@ -291,6 +293,10 @@ P -q -1 -f "$MIG_VIRADA" > "$SAB/v.log" 2>&1 || { bad "A0c migration da virada d
 ok "A0c migration da virada do dia aplica sobre a do PR-6 (PRE + corpo + PÓS)"
 if P -q -1 -f "$MIG_VIRADA" > "$SAB/v2.log" 2>&1; then ok "A0d re-aplicação da migration da virada idempotente"
 else bad "A0d re-aplicação da virada falhou: $(head -c 600 "$SAB/v2.log")"; fi
+P -q -1 -f "$MIG_AMANHA" > "$SAB/am.log" 2>&1 || { bad "A0e migration do rótulo amanhã falhou: $(grep -m3 -E 'ERROR|FALHOU' "$SAB/am.log")"; exit 1; }
+ok "A0e migration do rótulo 'amanhã' aplica sobre a da virada (PRE + corpo + PÓS)"
+if P -q -1 -f "$MIG_AMANHA" > "$SAB/am2.log" 2>&1; then ok "A0f re-aplicação da migration do rótulo idempotente"
+else bad "A0f re-aplicação do rótulo falhou: $(head -c 600 "$SAB/am2.log")"; fi
 
 # ══════════════════════════════════════════════════════════════════
 # ZONA 3 — SEEDS (base limpa por check)
@@ -722,6 +728,12 @@ check_proposta_cliente() { # r6 P0-1: a proposta de A nunca sai no fio de B; out
   local ano; ano=$(q "SELECT (date '$D' + interval '1 year')::date::text")
   eq "U6 o mesmo dd/mm um ANO depois (rótulo idêntico) ⇒ prazo_divergente (janela de 60 dias, r7 P1-6)" \
      "$(tpl "proposta:$C1:$ano" "$K1" "+55$K1" proposta "$S" colacor_proposta_recompra "jsonb_build_array('Fulano', to_char(date '$D', 'DD/MM'), 'itens')")" "vaga_recusada:prazo_divergente"
+  # 'amanhã (dd/mm)' só na véspera: a tela aberta desde ontem mandava "amanhã (hoje)" no próprio dia
+  base; eq "AM1 'amanhã' com a entrega HOJE ⇒ prazo_divergente (nada reservado)" \
+     "$(tpla "$(q "SELECT (date '$D' - 1)::text")")/$(q "SELECT count(*) FROM public.whatsapp_template_sends")" "vaga_recusada:prazo_divergente/0"
+  base; eq "AM2 'amanhã' com a entrega DEPOIS de amanhã ⇒ prazo_divergente" "$(tpla "$(q "SELECT (date '$D' + 1)::text")")" "vaga_recusada:prazo_divergente"
+  base; eq "AM3 controle: 'amanhã' na véspera ⇒ reservado" "$(tpla "$D")" "reservado"
+  base; eq "AM4 controle: 'dd/mm' com a entrega HOJE ⇒ reservado" "$(tplp "$(q "SELECT (date '$D' - 1)::text")")" "reservado"
   base; q "UPDATE public.whatsapp_conversations SET opt_in_status = 'opt_out' WHERE phone_key = '$K1'" >/dev/null
   eq "U8 PARAR confirmado antes da reserva (linha em opt_out) ⇒ recusa mesmo com aceite vigente (r8 P0-5)" \
      "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:opt_out"
@@ -1412,18 +1424,21 @@ instr2() {
        h text := 'v_hoje     date := (pg_catalog.clock_timestamp() AT TIME ZONE ''America/Sao_Paulo'')::date;';
        f1 text := 'v_data < (v_ref AT TIME ZONE ''America/Sao_Paulo'')::date';
        f2 text := 'v_data > (v_ref AT TIME ZONE ''America/Sao_Paulo'')::date + 60';
+       f3 text := 'v_data <> (v_ref AT TIME ZONE ''America/Sao_Paulo'')::date + 1';
        z text := 'INTERVAL ''$2 seconds''';
      BEGIN
        IF (length(d) - length(replace(d, e, ''))) / length(e) IS DISTINCT FROM 1
           OR (length(d) - length(replace(d, h, ''))) / length(h) IS DISTINCT FROM 1
           OR (length(d) - length(replace(d, f1, ''))) / length(f1) IS DISTINCT FROM 1
-          OR (length(d) - length(replace(d, f2, ''))) / length(f2) IS DISTINCT FROM 1 THEN
+          OR (length(d) - length(replace(d, f2, ''))) / length(f2) IS DISTINCT FROM 1
+          OR (length(d) - length(replace(d, f3, ''))) / length(f3) IS DISTINCT FROM 1 THEN
          RAISE EXCEPTION 'instr2: ancora ausente ou repetida';
        END IF;
        d := replace(d, e, '    PERFORM pg_catalog.pg_sleep($1);' || chr(10) || e);
        d := replace(d, h, replace(h, '''America/Sao_Paulo''', z));
        d := replace(d, f1, replace(f1, '''America/Sao_Paulo''', z));
        d := replace(d, f2, replace(f2, '''America/Sao_Paulo''', z));
+       d := replace(d, f3, replace(f3, '''America/Sao_Paulo''', z));
        EXECUTE d;
      END \$d\$" >/dev/null
 }
@@ -1435,6 +1450,8 @@ ate_vespera() { sleep "$(q "SELECT GREATEST(0, 86400 - extract(epoch FROM (clock
 prz() { q "SELECT ((clock_timestamp() AT TIME ZONE INTERVAL '$1 seconds')::date + $2)::text"; }
 # tplp <data>: 1-toque de C1 com a chave e o rótulo dessa data
 tplp() { tpl "proposta:$C1:$1" "$K1" "+55$K1" proposta "$S" colacor_proposta_recompra "jsonb_build_array('Fulano', to_char(date '$1', 'DD/MM'), 'itens')"; }
+# tpla <data>: idem, com o rótulo 'amanhã (dd/mm)'
+tpla() { tpl "proposta:$C1:$1" "$K1" "+55$K1" proposta "$S" colacor_proposta_recompra "jsonb_build_array('Fulano', 'amanhã (' || to_char(date '$1', 'DD/MM') || ')', 'itens')"; }
 check_d4_paridade() { # o MESMO arquivo-ouro do vitest (ocorrenciasDeParada): o trigger grava o que a edge registra
   base
   python3 - "$REPO_ROOT/db/fixtures/whatsapp-paradas-paridade.json" > "$SAB/par.sql" <<'PY'
@@ -1840,6 +1857,14 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   base; o=$(fuso_vespera); instr2 3 "$o"; dt=$(prz "$o" 0); ate_vespera "$o"
   eq "D4.W27b hoje do INÍCIO, o dia vira antes de v_ref (= ontem de v_ref) ⇒ a janela FINAL recusa (Codex D4-r14)" "$(tplp "$dt")" "vaga_recusada:prazo_divergente"
   desinstr
+  # o rótulo 'amanhã' pelo dia de v_ref (migration 20261222180000): a véspera autoriza, a virada na espera recusa
+  base; o=$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 3600 + 43200) % 86400) - 43200")
+  instr2 3 "$o"; dt=$(prz "$o" 1)
+  eq "D4.W28 controle: 'amanhã' na véspera, sem virada ⇒ reservado" "$(tpla "$dt")" "reservado"
+  desinstr
+  base; o=$(fuso_vespera); instr2 3 "$o"; dt=$(prz "$o" 1); ate_vespera "$o"
+  eq "D4.W28b 'amanhã' na véspera, o dia vira antes de v_ref (= hoje de v_ref) ⇒ prazo_divergente" "$(tpla "$dt")" "vaga_recusada:prazo_divergente"
+  desinstr
   # Codex D4-r9 #1/#2: o que se GRAVA é o limite superior (v_fim): reservado_em (contagem das próximas decisões) e o dia
   # do contador; a dispensa do próprio destino usa o limite inferior (created_at)
   base; instr 2 ""
@@ -1947,8 +1972,8 @@ derruba() { q "DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_reservar(uui
                DROP FUNCTION IF EXISTS public.whatsapp_chave_telefone(text);
                DROP FUNCTION IF EXISTS public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid);" >/dev/null
             P -q -f "$VELHA"; }
-# restaura: os DOIS arquivos reais, na ordem de prod
-restaura() { derruba; P -q -1 -f "$MIG" >/dev/null; P -q -1 -f "$MIG_VIRADA" >/dev/null; }
+# restaura: os TRÊS arquivos reais, na ordem de prod
+restaura() { derruba; P -q -1 -f "$MIG" >/dev/null; P -q -1 -f "$MIG_VIRADA" >/dev/null; P -q -1 -f "$MIG_AMANHA" >/dev/null; }
 # aplica_espelho: $SAB/m.sql sem o PÓS (o md5 do corpo sabotado não bate, por desenho) sobre o banco sem as funções
 aplica_espelho() {
   python3 - "$SAB/m.sql" <<'PY'
@@ -2573,6 +2598,10 @@ sabota "SB75 dispensa do destino pelo limite superior (Codex D4-r9 #1)" check_d4
 EXIGE=D4.W20b sabota "SB76 virada do dia fora da proposta não recusa (Codex D4-r10 #2)" check_d4_snapshot "    IF v_motivo IS NULL AND p_origem <> 'proposta'" "    IF false AND v_motivo IS NULL AND p_origem <> 'proposta'"
 EXIGE=D4.W20b sabota "SB83 virada volta ao código do teto diário (#4735)" check_d4_snapshot "'virada do dia durante a decisão' USING ERRCODE = 'WT432'" "'virada do dia durante a decisão' USING ERRCODE = 'WT429'"
 EXIGE=D4.W20b sabota "SB84 virada sem o handler próprio (#4735)" check_d4_snapshot "    WHEN SQLSTATE 'WT432' THEN" "    WHEN SQLSTATE 'WT499' THEN"
+EXIGE=AM1 sabota "SB85 'amanhã' vale em qualquer data (corpo antigo)" check_proposta_cliente "                         AND v_data <> (v_ref AT TIME ZONE 'America/Sao_Paulo')::date + 1 THEN" "                         AND false THEN"
+EXIGE=AM4 sabota "SB86 conferência da véspera também no rótulo 'dd/mm'" check_proposta_cliente "               CASE WHEN p_body_params ->> 1 = 'amanhã (' || pg_catalog.to_char(v_data, 'DD/MM') || ')'" "               CASE WHEN true"
+EXIGE=AM2 sabota "SB87 só barra a entrega de hoje, não a de depois de amanhã" check_proposta_cliente "v_data <> (v_ref AT TIME ZONE 'America/Sao_Paulo')::date + 1 THEN" "v_data < (v_ref AT TIME ZONE 'America/Sao_Paulo')::date + 1 THEN"
+EXIGE=D4.W28b sabota "SB88 véspera medida pelo dia do INÍCIO, não pelo da decisão" check_d4_snapshot "AND v_data <> (v_ref AT TIME ZONE 'America/Sao_Paulo')::date + 1 THEN" "AND v_data <> v_hoje + 1 AND v_data <> (v_ref AT TIME ZONE 'America/Sao_Paulo')::date + 1 THEN"
 sabota "SB77 portão do motor sem a reconferência da dispensa (Codex D4-r10 #1)" check_d4_snapshot "  IF v_contado AND (v_contado_ate IS NULL OR v_contado_ate <= pg_catalog.clock_timestamp()) THEN" "  IF false THEN"
 sabota "SB78 vaga do ledger conta pelo início da transação (Codex D4-r11 #2)" check_d4_snapshot "    SELECT l.phone_key AS chave, l.decidido_ate AS em, NULL::timestamptz AS em_inf" "    SELECT l.phone_key AS chave, l.criado_em AS em, NULL::timestamptz AS em_inf" "     WHERE l.decisao IN ('reservado','incerto') AND l.decidido_ate >= p_ref - interval '24 hours'" "     WHERE l.decisao IN ('reservado','incerto') AND l.criado_em >= p_ref - interval '24 hours'"
 sabota "SB79 portão lê o limite e a ocupação em consultas distintas (espera entre elas) (Codex D4-r11 #1)" check_d4_snapshot "  SELECT r.meta_tier_cap, tr.total, tr.contado, tr.contado_ate INTO v_cap_meta, v_24h, v_contado, v_contado_ate
