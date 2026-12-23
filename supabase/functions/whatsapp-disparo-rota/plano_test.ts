@@ -158,6 +158,16 @@ Deno.test("resposta do envio: 408 e status fora do contrato são INCERTOS (retê
   }
 });
 
+Deno.test("resposta do envio: 500 com nada_reservado libera o cliente e para o lote; sem a marca segue INCERTO", () => {
+  const f = classificarRespostaEnvio(500, { error: "falha ao ler carteira", nada_reservado: true });
+  assertEquals([f.decisao, f.motivo, f.parar], ["falhou", "antes_da_reserva:falha ao ler carteira", true]);
+  // só o booleano true no 500 é prova; qualquer outra forma retém a vaga
+  for (const corpo of [{ error: "falha ao reservar envio" }, { nada_reservado: "true" }, { nada_reservado: false }, null]) {
+    assertEquals(classificarRespostaEnvio(500, corpo).decisao, "incerto");
+  }
+  for (const s of [502, 504]) assertEquals(classificarRespostaEnvio(s, { nada_reservado: true }).decisao, "incerto");
+});
+
 Deno.test("resposta do envio: wa_message_id só com espaços NÃO é recibo", () => {
   assertEquals(classificarRespostaEnvio(200, { ok: true, wa_message_id: "   " }).decisao, "incerto");
   const ok = classificarRespostaEnvio(200, { ok: true, wa_message_id: " wamid.X ", conversationId: "c" });

@@ -90,13 +90,14 @@ vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning, m
 
 import RotaPropostas from '../RotaPropostas';
 
+const COTAR = { name: /Cotar & revisar envio/ };
 const ENVIAR = { name: /Enviar via WhatsApp/ };
 
 async function cotarNaVespera() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={qc}><RotaPropostas /></QueryClientProvider>);
   fireEvent.click(screen.getByText('Cliente Um'));
-  fireEvent.click(await screen.findByRole('button', { name: /Cotar & revisar envio/ }));
+  fireEvent.click(await screen.findByRole('button', COTAR));
   const botao = await screen.findByRole('button', ENVIAR);
   expect(screen.getByText(/Entrega de amanhã \(22\/12\)/)).toBeTruthy();
   return botao;
@@ -126,6 +127,22 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     expect(enviarProposta).not.toHaveBeenCalled();
     expect(warning.mock.calls[0][0]).toContain('O dia virou desde a cotação');
     expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+  });
+
+  it('recotar com a tela ainda no dia anterior ⇒ não monta revisão com o prazo de ontem; quando a tela percebe, cota', async () => {
+    const botao = await cotarNaVespera();
+    vi.setSystemTime(VIROU);
+    await act(async () => { fireEvent.click(botao); });
+    warning.mockReset();
+    await act(async () => { fireEvent.click(screen.getByRole('button', COTAR)); });
+    expect(warning.mock.calls[0][0]).toContain('esta tela ainda está no dia anterior');
+    expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    fireEvent.click(screen.getByText('Cliente Um')); // a linha remonta fechada no dia novo
+    fireEvent.click(await screen.findByRole('button', COTAR));
+    await screen.findByRole('button', ENVIAR);
+    expect(screen.getByText(/Entrega de amanhã \(23\/12\)/)).toBeTruthy();
   });
 
   it('a aba volta a ficar visível no dia novo ⇒ pede a rota do dia novo e descarta a revisão', async () => {
