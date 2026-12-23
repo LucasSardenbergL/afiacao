@@ -1,13 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
-const { grupo } = vi.hoisted(() => ({ grupo: { atual: {} as Record<string, unknown> } }));
+const { grupo, retrato } = vi.hoisted(() => ({
+  grupo: { atual: {} as Record<string, unknown> },
+  retrato: { atual: {} as Record<string, unknown> },
+}));
 vi.mock('@/integrations/supabase/client', () => ({ supabase: {} }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isStaff: false, isMaster: false }) }));
 vi.mock('@/components/reposicao/embalagem/useMembrosRetrato', () => ({
-  useMembrosRetrato: () => ({ data: { ativos: [], desativados: [] }, isError: false }),
+  useMembrosRetrato: () => retrato.atual,
 }));
+vi.mock('@/components/reposicao/embalagem/MembroRetratoAcoes', () => ({ MembroRetratoAcoes: () => null }));
 vi.mock('@/components/reposicao/embalagem/EmbalagensDesativadas', () => ({ EmbalagensDesativadas: () => null }));
 vi.mock('@/components/reposicao/embalagem/PrecoEmbalagemDialog', () => ({ PrecoEmbalagemDialog: () => null }));
 vi.mock('@/components/reposicao/embalagem/useEmbalagemConsulta', () => ({
@@ -26,6 +30,53 @@ const abrir = (qt: number, gl: number, extra: Record<string, unknown>, necessida
   render(<QueryClientProvider client={new QueryClient()}><AdminReposicaoEmbalagem /></QueryClientProvider>);
   fireEvent.change(screen.getByLabelText(/Quanto preciso/), { target: { value: necessidade } });
 };
+
+const comInativas = (...skus: string[]) => {
+  retrato.atual = {
+    data: {
+      ativos: ['Quartinho', 'Galao'].map((sku, id) => ({
+        id, grupo_id: 'g', sku_codigo_omie: sku, descricao: sku, inativoNoOmie: skus.includes(sku), impedimento: null,
+        diagnostico: { travado: false }, posicaoLida: true, pedidosRecentes: null,
+      })),
+      desativados: [],
+    },
+    isError: false, isLoading: false,
+  };
+};
+beforeEach(() => { retrato.atual = { data: { ativos: [], desativados: [] }, isError: false, isLoading: false }; });
+
+describe('Embalagem econômica — inativa no Omie não é indicada', () => {
+  it('WP02 com 5 e galão inativo: 5 quartinhos, e diz quem saiu da conta', () => {
+    comInativas('Galao');
+    abrir(90.8587, 330.417, { demanda_base: 0.0137 }, '5');
+    expect(screen.getByText('Compre 5× Quartinho')).toBeTruthy();
+    expect(screen.getByText('Fora da conta, por estar inativa no Omie: Galao.')).toBeTruthy();
+    expect(screen.queryByText(/× Galao/)).toBeNull();
+  });
+  it('as duas ativas: a mistura continua, sem aviso', () => {
+    comInativas();
+    abrir(90.8587, 330.417, { demanda_base: 0.0137 }, '5');
+    expect(screen.getByText('Compre 1× Galao + 1× Quartinho')).toBeTruthy();
+    expect(screen.queryByText(/Fora da conta/)).toBeNull();
+  });
+  it('todas inativas: não indica compra e diz por quê', () => {
+    comInativas('Quartinho', 'Galao');
+    abrir(90.8587, 330.417, {}, '5');
+    expect(screen.getByText(/Todas as embalagens deste grupo estão inativas no Omie/)).toBeTruthy();
+    expect(screen.queryByText(/^Compre /)).toBeNull();
+  });
+  it('situação no Omie ainda carregando: não mostra indicação', () => {
+    retrato.atual = { data: undefined, isError: false, isLoading: true };
+    expect(() => abrir(90.8587, 330.417, {}, '5')).toThrow(/Quanto preciso/);
+    expect(screen.queryByText(/^Compre /)).toBeNull();
+  });
+  it('situação no Omie não lida: indica, mas avisa que pode incluir inativa', () => {
+    retrato.atual = { data: undefined, isError: true, isLoading: false };
+    abrir(90.8587, 330.417, { demanda_base: 0.0137 }, '5');
+    expect(screen.getByText('Compre 1× Galao + 1× Quartinho')).toBeTruthy();
+    expect(screen.getByText(/pode incluir embalagem inativa/)).toBeTruthy();
+  });
+});
 
 describe('Embalagem econômica — o que a tela recomenda', () => {
   it('WP88 sem giro recente: 1 quartinho, e diz por quê', () => {
