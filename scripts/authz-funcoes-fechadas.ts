@@ -379,11 +379,22 @@ export const AUTHZ_FUNCOES_FECHADAS: Record<string, FuncaoFechada> = {
     permitido: PORTA_GATE,
     motivo: 'writer único da declaração da equipe na fila PO a baixar (sensor); gate uid + private.cap_compras_ler',
   },
+  'public.consolidar_demanda_sku': {
+    // Fechada em produção (anon sem EXECUTE, medido em 2026-12-23) sem REVOKE nominal no repo.
+    fechadaPor: null,
+    permitido: PORTA_GATE,
+    motivo: 'troca de SKU no motor de compras; gate private.cap_compras_escrever (master) ou service_role',
+  },
+  'public.promover_candidato_primeira_compra': {
+    fechadaPor: '20260530210000_reposicao_candidatos_primeira_compra.sql',
+    permitido: PORTA_GATE,
+    motivo: 'liga um SKU na reposição automática; gate private.cap_compras_escrever (master)',
+  },
   'public.converter_sugestao_em_campanha_flat': {
     // a 20261001083000 é DROP + CREATE (assinatura nova) + REVOKE de PUBLIC/anon: a âncora vigente
     fechadaPor: '20261001083000_converter_campanha_flat_colunas_reais.sql',
     permitido: PORTA_GATE,
-    motivo: 'converte sugestão em campanha de desconto flat — staff no browser',
+    motivo: 'converte sugestão em campanha de desconto flat; gate private.cap_compras_escrever (master)',
   },
   'public.pedido_compra_split': {
     // ⚠️ O gate desta NÃO roda com uid NULL (idioma de compatibilidade com cron; ver o comentário
@@ -397,7 +408,7 @@ export const AUTHZ_FUNCOES_FECHADAS: Record<string, FuncaoFechada> = {
     // Mesmo idioma de gate da `pedido_compra_split` (uid NULL passa — cron): `anon` com EXECUTE a abriria.
     fechadaPor: '20261009194000_motor_unidades_concentrado_wp.sql',
     permitido: PORTA_GATE,
-    motivo: 'cadastra grupos de embalagem WP que o motor de compra lê — staff-only quando há JWT',
+    motivo: 'cadastra grupos de embalagem WP que o motor de compra lê; só o master quando há JWT',
   },
 
   // ═══════ ACKNOWLEDGED_SENSITIVE — fecham por PRIVILÉGIO: nenhuma role do browser executa ═══════

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-20T16:45:58.247Z",
-  "sourceHead": "01036cec8ef3a7d06d80fd338f5a0f9c0f6c16bb",
+  "medidoEm": "2026-12-23T16:05:28.782Z",
+  "sourceHead": "6164abd3117c7d1e934bf42733b6fb2e03f04a6f",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -12,9 +12,9 @@
     "funcoes": {
       "script": "authz:funcoes:prod",
       "exit": 0,
-      "resumo": "✅ o EXECUTE de prod bate com o contrato nas 103 função(ões) da allowlist. ⚠️ 1 delas têm o fecho FORA do repo (fechadaPor=null) e portanto NÃO são vigiadas pelo CI: public.aplicar_sql.",
-      "denominador": "🔎 authz:funcoes:prod — 105 definição(ões) lida(s) para 103 chave(s) da allowlist.",
-      "contratoFingerprint": "7006a1a47c82fc35e7d7e12c1e987be4ded1b98710d5fa02b26883599b304588",
+      "resumo": "✅ o EXECUTE de prod bate com o contrato nas 105 função(ões) da allowlist. ⚠️ 2 delas têm o fecho FORA do repo (fechadaPor=null) e portanto NÃO são vigiadas pelo CI: public.consolidar_demanda_sku, public.aplicar_sql.",
+      "denominador": "🔎 authz:funcoes:prod — 107 definição(ões) lida(s) para 105 chave(s) da allowlist.",
+      "contratoFingerprint": "a833375377f47cf7e16a1970192af1ffaf8104467658de21fb61b4f3c816b662",
       "auditorFingerprint": "8971003ee5ae2343ff6129fe9569b7afb3b5cfd5bab5abed86c6e27520c8358f",
       "achados": []
     },
@@ -29,12 +29,37 @@
     },
     "audit": {
       "script": "authz:audit:prod",
-      "exit": 0,
-      "resumo": "✅ gate do manifest vale no corpo VIVO das 41 funções, e as 0 reescritas baselinadas batem no md5 de prod.",
-      "denominador": "🔎 authz:audit:prod — 42 definição(ões) lida(s) para 41 chave(s) do manifest.",
-      "contratoFingerprint": "3a4f4d12ce4e764b38bca07f997a257e704cd856bbf50782d4d4389bdb0e98f5",
+      "exit": 1,
+      "resumo": "authz:audit:prod — 4 divergência(s).",
+      "denominador": "🔎 authz:audit:prod — 44 definição(ões) lida(s) para 43 chave(s) do manifest.",
+      "contratoFingerprint": "b4a98226dfb4ee043a6ed03c89eb261dc3e764049b6788f58ebc9f331243d76f",
       "auditorFingerprint": "8243bb07ec22b02ca36694989777a7859c086994435fe38f9e48b649907e8909",
-      "achados": []
+      "achados": [
+        {
+          "id": "ba08b5d5e2ed7c2c",
+          "linha": "❌ GATE_VIVO_FALHOU: consolidar_demanda_sku(text,text,text) — falta cap_compras_escrever",
+          "primeiraVez": "2026-12-23",
+          "ultimaVez": "2026-12-23"
+        },
+        {
+          "id": "b0313cb85ee1a527",
+          "linha": "❌ GATE_VIVO_FALHOU: promover_candidato_primeira_compra(text,bigint) — falta cap_compras_escrever",
+          "primeiraVez": "2026-12-23",
+          "ultimaVez": "2026-12-23"
+        },
+        {
+          "id": "041d5b9f51c1dca1",
+          "linha": "❌ GATE_VIVO_FALHOU: converter_sugestao_em_campanha_flat(bigint,numeric,numeric,text,date,text,text,text,text) — falta cap_compras_escrever",
+          "primeiraVez": "2026-12-23",
+          "ultimaVez": "2026-12-23"
+        },
+        {
+          "id": "18a126f5c036afbc",
+          "linha": "❌ GATE_VIVO_FALHOU: reposicao_sincronizar_embalagem_wp(text) — falta cap_compras_escrever",
+          "primeiraVez": "2026-12-23",
+          "ultimaVez": "2026-12-23"
+        }
+      ]
     },
     "claudeRo": {
       "script": "authz:claude-ro:prod",
@@ -47,207 +72,32 @@
     },
     "rls": {
       "script": "authz:rls:prod",
-      "exit": 1,
-      "resumo": "audit-rls — 2 divergencia(s) entre a RLS de prod e o contrato (scripts/authz-rls-esperado.ts).",
+      "exit": 0,
+      "resumo": "✅ audit-rls — 572 tabela(s) em public com RLS ligada (0 desligada); 30 tabela(s) curada(s), 70 policy(ies) e 14 funcao(oes)-predicado batem com o contrato (fecho transitivo, profundidade 1; 0 alcancada(s) so por outra funcao); 5 grupo(s) de lacuna conferido(s) — 95 tabela(s) distinta(s) no grafo, 8 ",
       "denominador": null,
       "contratoFingerprint": "6a35083b13a58c155908ffd339ac0e21adacc5f9e5c41bf64b4628ba44ad8f8c",
       "auditorFingerprint": "a4ea65f8adfba4cc6e1589c97961807a3781e4b15bfcdae90fab8cd17a865d0f",
-      "achados": [
-        {
-          "id": "2f89c7a78b8d75e2",
-          "linha": "❌ [POLICY_NOVA] public.whatsapp_messages » wa_msg_staff_all: policy ALL PERMISSIVE TO authenticated existe em prod e NÃO está no contrato (USING=fd92922d6bd3404e2dd35416729d2622, WITH CHECK=fd92922d6bd3404e2dd35416729d2622). Policy permissiva nova SOMA por OR — ela só pode AMPLIAR o acesso. Leia o predicado antes de declarar a entrada.",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "eb1a24cbc74d251a",
-          "linha": "❌ [POLICY_SUMIU] public.whatsapp_messages » wa_msg_staff_read: declarada no contrato e AUSENTE em prod. Um DROP POLICY não deixa rastro em migration nenhuma quando é colado no SQL Editor; e numa tabela onde o acesso vem de VÁRIAS policies permissivas, remover uma FECHA um caminho legítimo em silêncio.",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        }
-      ]
+      "achados": []
     },
     "corpo": {
       "script": "deriva:corpo:prod",
       "exit": 1,
-      "resumo": "deriva-corpo — 29 divergência(s) em prod (2 SEM_PAR, 1 CORPO_ANTERIOR, 26 AUSENTE) — ver as linhas ❌",
-      "denominador": "🔎 deriva-corpo — 799 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@3e1390530 (fetch ok) · prod 2026-12-20 16:46:30.63606Z",
+      "resumo": "deriva-corpo — 2 divergência(s) em prod (2 SEM_PAR) — ver as linhas ❌",
+      "denominador": "🔎 deriva-corpo — 805 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@2d608c6be (fetch ok) · prod 2026-12-23 16:06:03.561634Z",
       "contratoFingerprint": "f6f2be9edb25393a61bb3895a5995c8aea9d23dd64b9104bb59dcc9df848169b",
       "auditorFingerprint": "7764343ba1885e8e089dbb3d983d58745313d0d5c10e5890cb624d1b8eb31af6",
       "achados": [
         {
-          "id": "8038bd4c0c3068d6",
-          "linha": "❌ [SEM_PAR] sayerlack_painel_portal(): corpo que nenhuma das 4 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261219211623_sayerlack_painel_cancelado_com_po_respeita_incidente.sql (xmin 19794235)",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
+          "id": "0435630f15a49866",
+          "linha": "❌ [SEM_PAR] claim_nfe_efetivacao_lock(uuid,timestamp with time zone,timestamp with time zone): corpo que nenhuma das 1 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20260704130000_claim_nfe_efetivacao_lock.sql (xmin 20093721)",
+          "primeiraVez": "2026-12-23",
+          "ultimaVez": "2026-12-23"
         },
         {
-          "id": "77dbb2c2fe4f9ff8",
-          "linha": "❌ [SEM_PAR] sayerlack__incidente_pelo_pedido(): corpo que nenhuma das 1 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261110120000_sayerlack_cancelado_com_compra_viva.sql (xmin 19794235)",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "f0f3b1fbeb9ce321",
-          "linha": "❌ [CORPO_ANTERIOR] whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid): prod roda o corpo de 20261114210026_seg_lote2_nvoip_optout_template.sql; o repo commitou 20261213120000_whatsapp_disparo_rota.sql depois — revert por ordem de colagem, ou migration mergeada e não aplicada (xmin 15103382)",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "b132e21fe26fa89f",
-          "linha": "❌ [AUSENTE] whatsapp_phone_candidates(text): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "bf8af265c692292e",
-          "linha": "❌ [AUSENTE] whatsapp_chave_telefone(text): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "24638ecafe9bcbdd",
-          "linha": "❌ [AUSENTE] whatsapp_vinculos_largos(text): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "6a9f79620a7320a5",
-          "linha": "❌ [AUSENTE] whatsapp_inbound_corte(text[],uuid[]): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "871ff3a44e6b23a9",
-          "linha": "❌ [AUSENTE] whatsapp_inbound_itens(jsonb): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "de6e5bf95b41b8de",
-          "linha": "❌ [AUSENTE] whatsapp_inbound_msg_valida(jsonb): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "81f1f51e96adaed9",
-          "linha": "❌ [AUSENTE] whatsapp_inbound_eh_parada(jsonb): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "a993232af642e181",
-          "linha": "❌ [AUSENTE] whatsapp_inbound_mesma_linha(text,text): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "566701550d3cbf29",
-          "linha": "❌ [AUSENTE] whatsapp_inbound_paradas_do_bruto(): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "01fb16396b8af376",
-          "linha": "❌ [AUSENTE] whatsapp_inbound_linha_descoberta(text): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "cc0bc128474e153d",
-          "linha": "❌ [AUSENTE] whatsapp_inbound_pendencia_linha(text): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "6308e79beadf4dd4",
-          "linha": "❌ [AUSENTE] whatsapp_inbound_pendencia_cliente(uuid): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "6ced75dc0ea2471e",
-          "linha": "❌ [AUSENTE] whatsapp_inbound_pendencia(text): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "4055e717f02b5681",
-          "linha": "❌ [AUSENTE] whatsapp_tier_24h(text[],text,timestamp with time zone): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "771d370a661834ec",
-          "linha": "❌ [AUSENTE] whatsapp_disparo_rota_destino(uuid,text[]): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "460c4b7a9f1111ab",
-          "linha": "❌ [AUSENTE] whatsapp_disparo_rota_destino_leitura(uuid,text[],timestamp with time zone): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "f95aaa8309b6b275",
-          "linha": "❌ [AUSENTE] whatsapp_messages_guarda_evidencia(): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "dc6b3193086c7dec",
-          "linha": "❌ [AUSENTE] whatsapp_conversations_guarda_evidencia(): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "ba3e4c4713eb4346",
-          "linha": "❌ [AUSENTE] whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text,boolean): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "1f2b315eb4a170ee",
-          "linha": "❌ [AUSENTE] whatsapp_inbound_reconciliar(timestamp with time zone,boolean): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "711145c5f5de1194",
-          "linha": "❌ [AUSENTE] whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "84aec60276e797fb",
-          "linha": "❌ [AUSENTE] whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[]): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "501b4a5379383b2a",
-          "linha": "❌ [AUSENTE] whatsapp_disparo_rota_vaga_leitura(uuid,text,uuid,text,timestamp with time zone): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "c0efdfef1bc84901",
-          "linha": "❌ [AUSENTE] whatsapp_reserva_pedido_cliente(text,jsonb): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "ddd5dafe5d225332",
-          "linha": "❌ [AUSENTE] whatsapp_reserva_gate_destino(text,uuid,uuid,boolean): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
-        },
-        {
-          "id": "fceb901a8751f686",
-          "linha": "❌ [AUSENTE] whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean,timestamp with time zone): viva no repo (último CREATE: 20261213120000_whatsapp_disparo_rota.sql) e ausente em prod — migration não aplicada ou DROP manual",
-          "primeiraVez": "2026-12-20",
-          "ultimaVez": "2026-12-20"
+          "id": "3027beb988d07e7b",
+          "linha": "❌ [SEM_PAR] tint_entrada_wp_nfs(text,uuid,timestamp with time zone,timestamp with time zone): corpo que nenhuma das 2 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261205180000_tint_estoque_wp_estimador_corretiva.sql (xmin 20109164)",
+          "primeiraVez": "2026-12-23",
+          "ultimaVez": "2026-12-23"
         }
       ]
     }

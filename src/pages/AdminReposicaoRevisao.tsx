@@ -3,6 +3,7 @@ import { useRevisaoParametros } from "@/components/reposicao/revisao/useRevisaoP
 import { FiltrosCard } from "@/components/reposicao/revisao/FiltrosCard";
 import { RevisaoTable } from "@/components/reposicao/revisao/RevisaoTable";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
+import { AvisoDadosSoMaster } from "@/components/reposicao/AvisoSoMaster";
 
 // "Ajuste manual" — conteúdo da aba de Parâmetros (AdminReposicaoParametros) e alvo do
 // redirect /admin/reposicao/revisao. Sem chrome de página própria (container/h1/Histórico):
@@ -36,6 +37,7 @@ export default function AdminReposicaoRevisao() {
 
   return (
     <div className="space-y-4">
+      <AvisoDadosSoMaster />
       <p className="text-sm text-muted-foreground">
         Os parâmetros são ajustados automaticamente todo dia. Use esta tela pra travar um mínimo de
         compra por SKU, editar valores na mão ou promover um candidato de 1ª compra.

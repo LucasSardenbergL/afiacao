@@ -11,6 +11,7 @@ import { useNegociacaoParalela } from "@/components/reposicao/negociacaoParalela
 import { DESCONTO_PADRAO } from "@/lib/reposicao/negociacao-valor-helpers";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
 import { useAbasMercado } from "@/components/reposicao/mercado/abas";
+import { AvisoDadosSoMaster } from "@/components/reposicao/AvisoSoMaster";
 
 export default function AdminReposicaoNegociacaoParalela() {
   const { embutido } = useAbasMercado();
@@ -24,6 +25,7 @@ export default function AdminReposicaoNegociacaoParalela() {
 
   return (
     <div className={embutido ? "space-y-4" : "container mx-auto py-6 space-y-6 max-w-screen-2xl"}>
+      <AvisoDadosSoMaster />
       <div className="space-y-3">
         {!embutido && (
         <Breadcrumb>

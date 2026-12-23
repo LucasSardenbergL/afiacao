@@ -10,6 +10,7 @@ import { Etapa, Fornecedor, HistoricoItem } from "./types";
 import { EMPRESA } from "./shared";
 import { hojeSP } from "@/lib/time/sp-day";
 import { mensagemDeErro } from '@/lib/erro-mensagem';
+import { exigirEscritaCompras, usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 
 export function useCadeiaLogistica() {
   const { isAdmin } = useAuth();
@@ -122,6 +123,7 @@ export function useCadeiaLogistica() {
     }
   }
 
+  const podeEscrever = usePodeEscreverCompras();
   // Salvar etapa (criar/editar)
   const salvarEtapaMut = useMutation({
     mutationFn: async (payload: {
@@ -130,6 +132,7 @@ export function useCadeiaLogistica() {
       etapa: Partial<Etapa>;
       etapaOriginal?: Etapa;
     }) => {
+      exigirEscritaCompras(podeEscrever);
       const ltAntes = await ltTotalAtualForn(payload.fornecedor);
 
       if (payload.modo === "criar") {
@@ -210,6 +213,7 @@ export function useCadeiaLogistica() {
   // Desativar
   const desativarMut = useMutation({
     mutationFn: async (etapa: Etapa) => {
+      exigirEscritaCompras(podeEscrever);
       const ltAntes = await ltTotalAtualForn(etapa.fornecedor_nome);
       const { error } = await supabase
         .from("fornecedor_cadeia_logistica")
@@ -243,6 +247,7 @@ export function useCadeiaLogistica() {
       novaUnidade: string;
       dataTroca: string;
     }) => {
+      exigirEscritaCompras(podeEscrever);
       const ltAntes = await ltTotalAtualForn(args.etapa.fornecedor_nome);
       // 1. Marca etapa atual como expirada
       const { error: e1 } = await supabase
@@ -296,6 +301,7 @@ export function useCadeiaLogistica() {
   // Reordenar (move up/down)
   const reordenarMut = useMutation({
     mutationFn: async (args: { etapa: Etapa; direcao: "up" | "down" }) => {
+      exigirEscritaCompras(podeEscrever);
       const lista = (etapas ?? [])
         .filter(
           (e) =>

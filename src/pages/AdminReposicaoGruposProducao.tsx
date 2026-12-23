@@ -14,6 +14,8 @@ import { GruposTable } from "@/components/reposicao/gruposProducao/GruposTable";
 import { SkuFilters } from "@/components/reposicao/gruposProducao/SkuFilters";
 import { SkuTable } from "@/components/reposicao/gruposProducao/SkuTable";
 import { GrupoDialog } from "@/components/reposicao/gruposProducao/GrupoDialog";
+import { exigirEscritaCompras, usePodeEscreverCompras } from "@/components/reposicao/escrita-compras";
+import { AvisoDadosSoMaster } from "@/components/reposicao/AvisoSoMaster";
 
 export default function AdminReposicaoGruposProducao() {
   const qc = useQueryClient();
@@ -171,8 +173,10 @@ export default function AdminReposicaoGruposProducao() {
     return true;
   };
 
+  const podeEscrever = usePodeEscreverCompras();
   const salvarGrupo = useMutation({
     mutationFn: async (g: Partial<Grupo>) => {
+      exigirEscritaCompras(podeEscrever);
       const payload = {
         empresa: EMPRESA,
         fornecedor_nome: (g.fornecedor_nome || "").trim(),
@@ -209,6 +213,7 @@ export default function AdminReposicaoGruposProducao() {
 
   const moverSku = useMutation({
     mutationFn: async (params: { sku: number; novoGrupo: string | null }) => {
+      exigirEscritaCompras(podeEscrever);
       const { sku, novoGrupo } = params;
       if (!novoGrupo) {
         const { error } = await supabase
@@ -242,6 +247,7 @@ export default function AdminReposicaoGruposProducao() {
 
   const moverLote = useMutation({
     mutationFn: async (params: { skus: number[]; grupo: string }) => {
+      exigirEscritaCompras(podeEscrever);
       const { skus, grupo } = params;
       const rows = skus.map((s) => ({
         empresa: EMPRESA,
@@ -293,6 +299,7 @@ export default function AdminReposicaoGruposProducao() {
 
   return (
     <div className="container mx-auto p-4 sm:p-6 space-y-6 max-w-7xl">
+      <AvisoDadosSoMaster />
       <header className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Factory className="h-6 w-6 text-primary" />

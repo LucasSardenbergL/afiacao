@@ -7,6 +7,7 @@ import { track } from '@/lib/analytics';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { addDias, hojeSP } from '@/lib/time/sp-day';
 import { diagnosticarMembro, impedimentoDesativar, type DiagnosticoMembro } from '@/lib/reposicao/membro-embalagem-retrato';
+import { exigirEscritaCompras, usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 
 const JANELA_PEDIDOS_DIAS = 90;
 // Os estados que o motor conta como pedido real (a caminho).
@@ -186,8 +187,10 @@ function useRecarregarEmbalagens() {
 
 export function useReativarMembro() {
   const recarregar = useRecarregarEmbalagens();
+  const podeEscrever = usePodeEscreverCompras();
   return useMutation({
     mutationFn: async (m: Pick<MembroDesativado, 'id'>) => {
+      exigirEscritaCompras(podeEscrever);
       const { data, error } = await supabase
         .from('sku_embalagem_equivalencia')
         .update({ ativo: true, vigente_ate: null })
@@ -210,8 +213,10 @@ export function useReativarMembro() {
 
 export function useDesativarMembro(empresa: string) {
   const recarregar = useRecarregarEmbalagens();
+  const podeEscrever = usePodeEscreverCompras();
   return useMutation({
     mutationFn: async (m: MembroRetrato) => {
+      exigirEscritaCompras(podeEscrever);
       // Relê antes de gravar: se o galão voltou a valer no Omie com a tela aberta, tirá-lo do grupo compraria em dobro.
       const cadastro = await lerCadastro(empresa, [m.sku_codigo_omie]);
       const impedimento = m.impedimento ?? impedimentoDesativar({ ...cadastro(m.sku_codigo_omie), ehBase: false });

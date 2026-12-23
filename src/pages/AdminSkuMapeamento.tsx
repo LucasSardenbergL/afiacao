@@ -8,6 +8,7 @@ import { MapeamentoFiltros } from '@/components/skuMapeamento/MapeamentoFiltros'
 import { MapeamentosTable } from '@/components/skuMapeamento/MapeamentosTable';
 import { MapeamentoFormDialog } from '@/components/skuMapeamento/MapeamentoFormDialog';
 import { ValidacaoDialog } from '@/components/skuMapeamento/ValidacaoDialog';
+import { AvisoDadosSoMaster } from '@/components/reposicao/AvisoSoMaster';
 
 export default function AdminSkuMapeamento() {
   const {
@@ -37,6 +38,7 @@ export default function AdminSkuMapeamento() {
 
   return (
     <div className="container mx-auto py-6 space-y-6">
+      <AvisoDadosSoMaster />
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Mapeamento SKU</h1>

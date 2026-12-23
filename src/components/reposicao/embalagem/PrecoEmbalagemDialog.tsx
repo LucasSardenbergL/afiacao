@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Loader2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { exigirEscritaCompras, usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 
 export function PrecoEmbalagemDialog({
   empresa,
@@ -31,8 +32,10 @@ export function PrecoEmbalagemDialog({
   const qc = useQueryClient();
   const [precos, setPrecos] = useState<Record<string, string>>({});
 
+  const podeEscrever = usePodeEscreverCompras();
   const salvar = useMutation({
     mutationFn: async (entries: { sku: string; preco: number }[]) => {
+      exigirEscritaCompras(podeEscrever);
       const rows = entries.map((e) => ({
         empresa: empresa.toLowerCase(), // tabela grava minúsculo — leitura usa o mesmo case
         sku_codigo_omie: e.sku,
