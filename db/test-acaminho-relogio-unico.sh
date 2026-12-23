@@ -215,7 +215,7 @@ qac() { Pq -c "SELECT COALESCE((SELECT pci.estoque_a_caminho::text FROM pedido_c
 mapa() { Pq -c "SELECT string_agg(g||'='||COALESCE((SELECT pci.qtde_final::text FROM pedido_compra_item pci JOIN pedido_compra_sugerido pcs ON pcs.id=pci.pedido_id WHERE pcs.data_ciclo='$1' AND pci.sku_codigo_omie=g::text AND pcs.status='pendente_aprovacao'),'A'), ',' ORDER BY g) FROM generate_series(9701,9709) g"; }
 D=2026-12-20
 ESPERADO_VIVA="9701=4,9702=4,9703=A,9704=3,9705=3,9706=4,9707=4,9708=A,9709=A"
-ESPERADO_NOVA="9701=A,9702=A,9703=A,9704=3,9705=3,9706=4,9707=A,9708=A,9709=A"
+ESPERADO_NOVA="9701=A,9702=A,9703=A,9704=3,9705=3,9706=A,9707=A,9708=A,9709=A"
 
 echo "=== CONTROLE: o motor VIVO conta 0x o pedido do vao (o defeito existe e e este) ==="
 run_ciclo "$D"
@@ -244,10 +244,13 @@ eq "N1 pedido recente segue contando"                                      "$(qf
 eq "N2 pedido anterior ao corte do sync NAO conta 2x (ja esta no pendente)" "$(qf "$D" 9704)" "3"
 eq "N2 e o a caminho dele e o pendente, 1x"                                "$(qac "$D" 9704)" "2"
 eq "N3 sync do dia: o D-8 NAO conta 2x"                                    "$(qf "$D" 9705)" "3"
-eq "L1 retrato sem data: corte de antes (D-8 fora)"                        "$(qf "$D" 9706)" "4"
+# [20261223210000] linha sem data virou época desconhecida: não compra, vai ao log. A janela do a caminho se mede ali.
+eflog() { Pq -c "SELECT COALESCE((SELECT estoque_efetivo::float8::text FROM reposicao_estoque_nao_confirmado_log WHERE sku_codigo_omie='$1' ORDER BY criado_em DESC LIMIT 1), 'SEM LOG')"; }
+eq "L1 retrato sem data: nao compra"                                       "$(qf "$D" 9706)" "AUSENTE"
+eq "L1 retrato sem data: corte de antes (D-8 fora do efetivo logado)"      "$(eflog 9706)" "1"
 eq "M1 run que cruzou a meia-noite: corte do fetch (D-1)-7, o D-8 CONTA"   "$(qf "$D" 9707)" "AUSENTE"
 eq "F1 retrato posterior ao ciclo: nunca conta MENOS que o corte de antes" "$(qf "$D" 9708)" "AUSENTE"
-eq "L2 retrato sem data: pedido recente segue contando"                    "$(qf "$D" 9709)" "AUSENTE"
+eq "L2 retrato sem data: pedido recente segue contando (efetivo logado)"   "$(eflog 9709)" "5"
 eq "R mapa completo"                                                       "$(mapa "$D")" "$ESPERADO_NOVA"
 
 echo "=== R2: retrato fresco num ciclo longe de tudo: os 9 voltam a ser elegiveis (os AUSENTE vieram do a caminho) ==="

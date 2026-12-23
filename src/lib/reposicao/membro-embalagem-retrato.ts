@@ -1,5 +1,5 @@
 // Qual membro de um grupo de embalagem trava a compra por número velho — espelho do voto
-// `grupo_retrato_fora_do_sync` do motor (gerar_pedidos_sugeridos_ciclo, migration 20261222120000).
+// `grupo_retrato_fora_do_sync` do motor (gerar_pedidos_sugeridos_ciclo, migration 20261223210000).
 // Só explica e aponta: quem decide a compra é o motor. O pedido do app a caminho NÃO é lido aqui, por isso
 // o inativo zerado com retrato antigo vira um motivo próprio ("só trava com pedido a caminho").
 
@@ -23,9 +23,10 @@ export interface DiagnosticoMembro {
   somaNoGrupo: number | null;
 }
 
-/** null quando falta uma das datas: sem data não se afirma que é velho. */
-function atrasado(em: string | null, ref: string | null): boolean | null {
-  if (em == null || ref == null) return null;
+/** Sem referência nada é velho; número sem data é de época desconhecida e vale como o mais velho (igual ao motor). */
+function atrasado(em: string | null, ref: string | null): boolean {
+  if (ref == null) return false;
+  if (em == null) return true;
   return Date.parse(em) < Date.parse(ref) - LIMIAR_MS;
 }
 
@@ -36,13 +37,13 @@ export function diagnosticarMembro(m: LeituraMembro, refSync: string | null): Di
   const somaNoGrupo = m.estoque == null && m.posicao == null ? null : soma;
   const inativo = m.ativoNoOmie === false;
 
-  if (atrasado(m.estoque?.sincronizadoEm ?? null, refSync) === true) {
+  if (m.estoque != null && atrasado(m.estoque.sincronizadoEm, refSync)) {
     const motivo = inativo && soma === 0 ? 'retrato_antigo_zerado' : 'retrato_antigo';
-    return { motivo, desde: m.estoque?.sincronizadoEm ?? null, somaNoGrupo };
+    return { motivo, desde: m.estoque.sincronizadoEm, somaNoGrupo };
   }
   if (inativo && m.posicao != null && saldo > Math.max(fisico, 0)) {
     const em = m.posicao.sincronizadoEm;
-    if (em == null || atrasado(em, refSync) === true) {
+    if (atrasado(em, refSync)) {
       return { motivo: 'posicao_congelada', desde: em, somaNoGrupo };
     }
   }

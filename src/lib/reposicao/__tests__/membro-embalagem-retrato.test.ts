@@ -28,13 +28,14 @@ describe('diagnosticarMembro — mesmo voto do motor', () => {
     ['posição velha ABAIXO do físico não soma', m({ fis: 90, posicao: { saldo: 10, sincronizadoEm: VELHO } }), null],
     ['posição velha de membro ATIVO não vota no motor', m({ ativoNoOmie: true, posicao: { saldo: 90, sincronizadoEm: VELHO } }), null],
     ['23 h está dentro do limiar', m({ fis: 90, em: H23 }), null],
-    ['estoque sem data não se afirma velho', m({ fis: 90, em: null }), null],
+    ['estoque sem data é de época desconhecida', m({ fis: 90, em: null }), 'retrato_antigo'],
   ] as const)('%s', (_n, leitura, esperado) => {
     expect(motivo(leitura)).toBe(esperado);
   });
 
   it('sem sync de referência, retrato não é velho', () => {
     expect(motivo(m({ fis: 90, em: VELHO }), null)).toBeNull();
+    expect(motivo(m({ fis: 90, em: null }), null)).toBeNull();
   });
 
   it('nada lido é null, nunca zero', () => {

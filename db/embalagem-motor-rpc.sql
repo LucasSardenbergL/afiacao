@@ -3,7 +3,8 @@
 --
 -- O guard src/lib/reposicao/__tests__/embalagem-motor-paridade.test.ts exige que este arquivo, do CREATE OR
 -- REPLACE até o FIM, seja IGUAL ao trecho da ÚLTIMA migration que recria a função (a que vence em prod).
--- Desde 2026-12-22 essa migration é a 20261222120000_reposicao_motor_retrato_velho_alto_e_inativo.sql (retrato velho
+-- Desde 2026-12-23 essa migration é a 20261223210000_reposicao_motor_estoque_sem_data_seed_e_relogio.sql (sem data = velho,
+-- seed alto vai ao log, relógio adiantado não vira referência); antes, a 20261222120000 (retrato velho
 -- acima do ponto vai ao log; membro inativo que soma número velho suprime o grupo); antes, a 20261221190000 ([RETRATO FORA DO
 -- SYNC]); antes, a 20261205160000_tint_politica_wp_motor.sql ([POLÍTICA WP]: decisao_wp por âncora
 -- QT de WP com piloto ligado, nasce desligada); antes, a 20261118120000_reposicao_acaminho_relogio_do_sync.sql (o corte
@@ -56,7 +57,10 @@ BEGIN
   -- [INTRADAY 1/4] serializa execuções concorrentes (cron 2/2h × botão "Recalcular" × retry).
   PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(p_empresa)));
 
-  SELECT max(ultima_sincronizacao) INTO v_retrato_ref
+  -- [RELÓGIO ADIANTADO] uma linha com data no futuro não vira referência (ela suprimiria todas as outras). Se TODAS
+  -- estão no futuro o erro é o mesmo para todas, e a comparação entre elas continua valendo.
+  SELECT COALESCE(max(ultima_sincronizacao) FILTER (WHERE ultima_sincronizacao <= now() + INTERVAL '10 minutes'),
+                  max(ultima_sincronizacao)) INTO v_retrato_ref
     FROM public.sku_estoque_atual
    WHERE empresa = p_empresa AND fonte_sync LIKE 'ListarPosEstoque%';
 
@@ -340,10 +344,13 @@ BEGIN
                       AND (COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
                            AND GREATEST(COALESCE(inv.saldo, 0), COALESCE(sea.estoque_fisico, 0))
                                + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) * e.conv <> 0
-                           OR COALESCE((inv.synced_at IS NULL OR inv.synced_at < v_retrato_ref - INTERVAL '24 hours')
+                           OR COALESCE(COALESCE(inv.synced_at, '-infinity'::timestamptz) < v_retrato_ref - INTERVAL '24 hours'
                                        AND inv.saldo > GREATEST(COALESCE(sea.estoque_fisico, 0), 0), false)))      AS grupo_retrato_fora_do_sync
     FROM equiv e
-    LEFT JOIN sku_estoque_atual sea ON sea.empresa = p_empresa AND sea.sku_codigo_omie = e.sku
+    -- [SEM DATA] linha sem data é de época desconhecida: vale como a mais velha. Linha AUSENTE segue NULL (não vota).
+    LEFT JOIN (SELECT empresa, sku_codigo_omie, estoque_fisico, estoque_pendente_entrada, fonte_sync,
+                      COALESCE(ultima_sincronizacao, '-infinity'::timestamptz) AS ultima_sincronizacao
+                 FROM sku_estoque_atual) sea ON sea.empresa = p_empresa AND sea.sku_codigo_omie = e.sku
     LEFT JOIN inv_saldo inv        ON inv.sku = e.sku
     LEFT JOIN em_transito et       ON et.sku_codigo_omie = e.sku
     LEFT JOIN sku_status_omie ssg  ON ssg.empresa = p_empresa AND ssg.sku_codigo_omie = e.sku  -- [GATE] inativo não vota
@@ -432,7 +439,9 @@ BEGIN
            me_anc.preco AS wp_qt_preco, wg.sku AS wp_gl_sku, wg.preco AS wp_gl_preco, wg.conv AS wp_gl_conv
     FROM sku_parametros sp
     LEFT JOIN sku_grupo_producao sg ON sg.empresa = sp.empresa AND sg.sku_codigo_omie = sp.sku_codigo_omie::text
-    LEFT JOIN sku_estoque_atual sea ON sea.empresa = sp.empresa AND sea.sku_codigo_omie = sp.sku_codigo_omie::text
+    LEFT JOIN (SELECT empresa, sku_codigo_omie, estoque_fisico, estoque_pendente_entrada, fonte_sync,
+                      COALESCE(ultima_sincronizacao, '-infinity'::timestamptz) AS ultima_sincronizacao
+                 FROM sku_estoque_atual) sea ON sea.empresa = sp.empresa AND sea.sku_codigo_omie = sp.sku_codigo_omie::text
     LEFT JOIN fornecedor_habilitado_reposicao fh ON fh.empresa = sp.empresa AND fh.fornecedor_nome = sp.fornecedor_nome
     LEFT JOIN omie_products op ON op.omie_codigo_produto::text = sp.sku_codigo_omie::text AND op.account = lower(p_empresa)
     LEFT JOIN familia_nao_comprada fnc ON fnc.empresa = sp.empresa AND fnc.familia = op.familia
@@ -493,7 +502,11 @@ BEGIN
                     COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)
                     - COALESCE(cp.qtde, 0)) <= COALESCE(dw.pp_ef, sp.ponto_pedido)
            OR COALESCE(CASE WHEN dw.estoque_fonte = 'estimado' THEN false ELSE ge.grupo_retrato_fora_do_sync END,
-                       sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false))
+                       sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
+           -- [SEED ALTO] o mesmo para o número de seed sem posição: acima do ponto ele calava a compra sem log. Linha
+           -- ausente fica de fora: ali quem passa do ponto é pedido a caminho, não um número desconhecido.
+           OR COALESCE(CASE WHEN dw.estoque_fonte = 'estimado' THEN false ELSE ge.grupo_nao_confirmado END,
+                       sea.fonte_sync = 'cold_start_seed' AND isl.sku IS NULL, false))
   ),
   -- ── DECISÃO: troca p/ galão só se ESTRITAMENTE mais barato/base e a âncora também é elegível ──
   -- [EMBALAGEM PORTAL] esta CTE decide em unidades-Omie (L) ou em embalagens do grupo; o múltiplo do portal
@@ -553,7 +566,10 @@ BEGIN
                 WHEN b.linha_nao_confirmada THEN 'linha_seed_only'
                 WHEN b.linha_retrato_fora_do_sync THEN 'linha_retrato_fora_do_sync'
                 ELSE NULL END AS motivo,
-           COALESCE(b.grupo_retrato_fora_do_sync, b.linha_retrato_fora_do_sync) AS retrato_fora_do_sync,  -- [RETRATO VELHO ALTO]
+           -- [RETRATO VELHO ALTO] + [SEED ALTO] vai ao log mesmo sem quantidade a comprar.
+           COALESCE(b.grupo_retrato_fora_do_sync OR b.grupo_nao_confirmado,
+                    b.linha_retrato_fora_do_sync
+                    OR (b.linha_nao_confirmada AND COALESCE(b.linha_fonte_sync, '') = 'cold_start_seed')) AS retrato_fora_do_sync,
            b.linha_fonte_sync,
            b.fator_embalagem,
            b.politica_wp_id, b.estoque_fonte, b.estimativa_estado, b.estoque_wp_total_l   -- [POLÍTICA WP] rastro
@@ -998,3 +1014,25 @@ BEGIN
   RAISE NOTICE 'RETRATO-VELHO-ALTO-MOTOR-OK';
 END
 $pos_rva$;
+
+-- PÓS (2026-12-23), autocontida: sem data = desconhecido, relógio adiantado não vira referência, seed alto chega ao log.
+DO $pos_mc$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF (length(v_cod) - length(replace(v_cod, $c$COALESCE(ultima_sincronizacao, '-infinity'::timestamptz) AS ultima_sincronizacao$c$, '')))
+       / length($c$COALESCE(ultima_sincronizacao, '-infinity'::timestamptz) AS ultima_sincronizacao$c$) IS DISTINCT FROM 2
+     OR position($c$COALESCE(inv.synced_at, '-infinity'::timestamptz) < v_retrato_ref$c$ IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-MC1 FALHOU: estoque ou posição sem data volta a passar por confirmado';
+  END IF;
+  IF position($c$FILTER (WHERE ultima_sincronizacao <= now() + INTERVAL '10 minutes')$c$ IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-MC2 FALHOU: uma linha com data no futuro suprimiria todas as compras';
+  END IF;
+  IF position($c$sea.fonte_sync = 'cold_start_seed' AND isl.sku IS NULL, false))$c$ IN v_cod) = 0
+     OR position('COALESCE(b.grupo_retrato_fora_do_sync OR b.grupo_nao_confirmado,' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-MC3 FALHOU: seed acima do ponto de pedido some sem log';
+  END IF;
+  RAISE NOTICE 'MOTOR-CASOS-MENORES-OK';
+END
+$pos_mc$;
