@@ -35,6 +35,7 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { authorizeCronOrStaff, corsHeaders } from '../_shared/auth.ts';
+import { recusarHumanoNaoMaster } from '../_shared/gate-master.ts';
 import { carregarExcluidosDaCarteira, carregarOwnerMap } from '../_shared/mapas-paginados.ts';
 import { exigirLeitura } from '../_shared/leitura-critica.ts';
 import type { BancoPostgrest } from '../_shared/paginate.ts';
@@ -63,6 +64,9 @@ Deno.serve(async (req) => {
       { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
     );
   }
+  // O lote chama o *-client com x-cron-secret: sem este gate, employee contornava por aqui o gate de lá.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, 'recalcular os scores de visita');
+  if (recusaMaster) return recusaMaster;
 
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,

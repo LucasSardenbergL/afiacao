@@ -24,6 +24,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff, corsHeaders } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { atenderSondaOptions } from "../_shared/sonda-cron.ts";
 import { clienteCotaDoAmbiente, comVezOmie, sinalDaChamada } from "../_shared/omie-cota.ts";
 import {
@@ -165,6 +166,9 @@ Deno.serve(async (req) => {
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
+    // Compras e recálculo são do MASTER (scanner lote 8): cron e service_role seguem, employee para aqui.
+    const recusaMaster = await recusarHumanoNaoMaster(req, auth, "rodar o backfill de desconto");
+    if (recusaMaster) return recusaMaster;
     // O corpo inteiro é lido ANTES de qualquer efeito, e nenhum padrão escreve (Codex r3, P1):
     // `dry_run` é obrigatório; parâmetro presente e inválido é 400; a ESCRITA exige `plano_aprovado`.
     // `dry_run: true` roda a conciliação inteira e devolve as contagens sem escrever — é como se mede

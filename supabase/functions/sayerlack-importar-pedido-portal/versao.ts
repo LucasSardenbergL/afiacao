@@ -23,7 +23,7 @@ export const respostaSonda = criarRespostaSonda("sayerlack-importar-pedido-porta
  *  protocolo cancelado depois. Rótulo da diferença `sem_referencia_app` (achado 1). */
 /** v1.18 (2026-12-08) — prova por linha com folga proporcional à qtd fat: o portal trunca o líquido por litro (pedido 2157659). */
 /** v1.19 (2026-12-11) — login espera o div#loader do portal sair de cima dos campos antes do clique (alerta 844). */
-export const VERSAO = "v1.19-espera-loader-login";
+export const VERSAO = "v1.20-so-master-importa";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

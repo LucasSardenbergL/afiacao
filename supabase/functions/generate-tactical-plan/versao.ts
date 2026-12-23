@@ -57,8 +57,11 @@ import { MODELO, toolDoModo } from "./plano-helpers.ts";
  * `v1.9-perfil-por-familia` (2026-11-22): `classifyProfile` deixa de usar `category_count` (produtos
  * distintos) e decide qualidade (≤3) / produtividade (≥4) por famílias distintas em 12 meses, a mesma
  * linha da RPC do mixGap (`familiasDoPerfil`). Sem linha / família null → o perfil não afirma mix.
+ *
+ * `v1.10-pii-fora-do-log`: o texto bruto do modelo e o objetivo livre que ele devolveu saem do log
+ * (ficam tamanho e o objetivo já validado). Só log: resposta e gravação iguais.
  */
-export const VERSAO = "v1.9-perfil-por-familia";
+export const VERSAO = "v1.10-pii-fora-do-log";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

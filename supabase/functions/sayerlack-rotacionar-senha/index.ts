@@ -21,6 +21,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff, corsHeaders } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { classificarPosLogin } from "../_shared/sayerlack-pos-login.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import {
@@ -347,6 +348,9 @@ Deno.serve(async (req) => {
   const sonda = classificarSonda(corpo);
   if (sonda.tipo === "sonda") return json(respostaSonda(VERSAO));
   if (sonda.tipo === "ambiguo") return json({ versao: VERSAO, error: erroSondaAmbigua(sonda.valor, EFEITO) }, 400);
+  // Compras e recálculo são do MASTER (scanner lote 8): cron e service_role seguem, employee para aqui.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, "trocar a senha do portal");
+  if (recusaMaster) return recusaMaster;
 
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, motivo: "SUPABASE_URL/SERVICE_ROLE ausentes" }, 500);
   const db = createClient(SUPABASE_URL, SERVICE_KEY);

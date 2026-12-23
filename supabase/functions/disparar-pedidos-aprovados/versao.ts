@@ -21,7 +21,7 @@ export const respostaSonda = criarRespostaSonda("disparar-pedidos-aprovados");
  * O CHANGELOG de cada versão vive em `docs/historico/versao-disparar-pedidos-aprovados.md`.
  * Última: v1.19 — protocolo em mãos + PO lançado à mão no Omie com esse contrato ⇒ não cria outro PO (#4955).
  */
-export const VERSAO = "v1.19-po-manual-no-omie";
+export const VERSAO = "v1.20-so-master-dispara";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO = "esta edge cria pedido de compra REAL no Omie, inclusive em dry_run";

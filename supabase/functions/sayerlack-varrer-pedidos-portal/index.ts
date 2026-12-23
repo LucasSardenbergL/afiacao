@@ -20,6 +20,7 @@
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff, corsHeaders } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { classificarPosLogin } from "../_shared/sayerlack-pos-login.ts";
 import { ABRIR_CONSULTA_PEDIDOS } from "../_shared/sayerlack-portal-navegador.ts";
 import {
@@ -802,6 +803,9 @@ Deno.serve(async (req: Request) => {
   if (decisaoSonda.tipo === "ambiguo") {
     return json({ ok: false, versao: VERSAO, error: erroSondaAmbigua(decisaoSonda.valor, EFEITO) }, 400);
   }
+  // Compras e recálculo são do MASTER (scanner lote 8): cron e service_role seguem, employee para aqui.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, "varrer os pedidos do portal");
+  if (recusaMaster) return recusaMaster;
 
   if (body?.modo !== "listar" && body?.modo !== "importar") {
     return json({ ok: false, mensagem: 'Informe modo "listar" (só relata) ou "importar".' }, 400);

@@ -319,7 +319,13 @@ Deno.serve(async (req) => {
     // Extrai o tool_use block
     const toolUse = response.content.find((b) => b.type === "tool_use");
     if (!toolUse || toolUse.type !== "tool_use") {
-      console.error("No tool_use in response:", JSON.stringify(response));
+      // LGPD: a resposta inteira traz texto do modelo sobre a transcrição da ligação — no log vão só a
+      // forma (stop_reason, tipos de bloco) e o uso. O corpo do 502 não mudou.
+      console.error("No tool_use in response:", JSON.stringify({
+        stop_reason: response.stop_reason,
+        blocos: response.content.map((b) => b.type),
+        usage: response.usage,
+      }));
       return new Response(
         JSON.stringify({ error: "Claude não retornou tool_use válido", raw: response }),
         { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }

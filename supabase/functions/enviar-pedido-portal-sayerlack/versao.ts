@@ -31,7 +31,7 @@ export const respostaSonda = criarRespostaSonda("enviar-pedido-portal-sayerlack"
  * v1.17: senha do portal do Vault. v1.18: autoriza o e-mail automático ao CRS (Fase 2a, `ajuste_lote_email_autorizar`)
  * e o alerta do ajuste de lote passa a dizer "NÃO envie à mão" quando o envio é automático.
  */
-export const VERSAO = "v1.18-email-crs-autorizado";
+export const VERSAO = "v1.19-so-master-e-captura-por-path";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

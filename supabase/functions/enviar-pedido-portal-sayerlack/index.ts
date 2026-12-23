@@ -36,6 +36,7 @@ import {
 } from "./captura-custo.ts";
 import { escritaCritica } from "../_shared/escrita-critica.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { obterSenhaPortal, redispararSeParada, solicitarRotacaoSenha } from "../_shared/sayerlack-credencial.ts";
 
 const corsHeaders = {
@@ -1865,11 +1866,9 @@ async function uploadScreenshot(
       console.error(`[envio-portal] Erro upload screenshot pedido ${pedidoId}:`, upErr.message);
       return null;
     }
-    // Bucket é privado: gera signed URL com 30 dias
-    const { data: signed } = await supabase.storage
-      .from("portal_screenshots")
-      .createSignedUrl(path, 60 * 60 * 24 * 30);
-    return signed?.signedUrl ?? path;
+    // Bucket privado: guarda só o PATH. Quem abre a captura assina na hora, sob a RLS do próprio usuário.
+    // Até o lote 8 ia a URL assinada de 30 dias, que abria sem login e vencia na tela.
+    return path;
   } catch (e) {
     console.error(`[envio-portal] Excecao upload screenshot pedido ${pedidoId}:`, e);
     return null;
@@ -2969,7 +2968,8 @@ Deno.serve(async (req) => {
     return new Response("ok", { headers: corsHeaders });
   }
 
-  if (!(await authorizeCronOrStaff(req)).ok) {
+  const auth = await authorizeCronOrStaff(req);
+  if (!auth.ok) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), {
       status: 401,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -3006,6 +3006,9 @@ Deno.serve(async (req) => {
       { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   }
+  // Compras e recálculo são do MASTER (scanner lote 8): cron e service_role seguem, employee para aqui.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, "enviar pedido de compra ao fornecedor");
+  if (recusaMaster) return recusaMaster;
 
   const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
     auth: { persistSession: false, autoRefreshToken: false },

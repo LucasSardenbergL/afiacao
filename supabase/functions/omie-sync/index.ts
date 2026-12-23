@@ -649,7 +649,17 @@ function montarPayloadOS(
   }
 
   // Log do payload para debug
-  console.log("[Omie] Payload OS:", JSON.stringify(osParams, null, 2));
+  // LGPD: o payload leva a observação livre do cliente (`cObsOS`) e a descrição dos itens — no log vão
+  // só os identificadores e as contagens.
+  console.log("[Omie] Payload OS (resumo):", JSON.stringify({
+    cCodIntOS,
+    nCodCli: omieCodigoCliente,
+    nCodVend: cabecalho.nCodVend ?? null,
+    nQtdeParc,
+    servicos: servicosPrestados.length,
+    parcelas: Array.isArray(osParams.Parcelas) ? osParams.Parcelas.length : 0,
+    obs_chars: typeof order.notes === "string" ? order.notes.length : 0,
+  }));
   return osParams;
 }
 
@@ -1112,7 +1122,13 @@ async function alterarOrdemServicoOmie(
     },
   };
 
-  console.log("[Omie] Payload AlterarOS:", JSON.stringify(osParams, null, 2));
+  // LGPD: `cObsOS` é texto livre do cliente — no log vão só os identificadores e as contagens.
+  console.log("[Omie] Payload AlterarOS (resumo):", JSON.stringify({
+    nCodOS,
+    cEtapa: etapaOmie,
+    servicos: servicosPrestados.length,
+    obs_chars: typeof order.notes === "string" ? order.notes.length : 0,
+  }));
 
   try {
     const result = await callOmieApi(
@@ -1820,7 +1836,7 @@ Deno.serve(async (req) => {
 
           const contas = omieResult.ListarContasCorrentes || omieResult.conta_corrente_lista || [];
           console.log(`[Omie] ${contas.length} contas correntes encontradas`);
-          console.log("[Omie] Resposta completa:", JSON.stringify(omieResult, null, 2));
+          // A resposta completa (banco, agência, conta, saldo) NÃO vai ao log: a contagem acima basta.
 
           // Formatar para o app
           const contasFormatadas = contas.map((c) => ({

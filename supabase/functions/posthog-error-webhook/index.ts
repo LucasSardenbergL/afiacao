@@ -106,7 +106,11 @@ Deno.serve(async (req) => {
     return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   }
 
-  console.log('[posthog-error-webhook] payload:', rawText.slice(0, 2000)); // modo descoberta
+  // LGPD: o payload cru traz mensagem de erro, URL e identificadores do usuário — no log, só a forma.
+  console.log('[posthog-error-webhook] payload:', JSON.stringify({
+    bytes: rawText.length,
+    chaves: raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? Object.keys(raw).slice(0, 40) : null,
+  }));
 
   const info = parsePosthogIssuePayload(raw);
   const nowIso = new Date().toISOString();
