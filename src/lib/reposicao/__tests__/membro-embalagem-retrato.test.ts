@@ -57,8 +57,10 @@ describe('diagnosticarMembro — mesmo voto do motor', () => {
 describe('referenciaDoSync — o relógio adiantado não vira referência', () => {
   const agora = Date.parse('2026-12-23T12:00:00Z');
   it.each([
-    ['no futuro: vale agora', '2026-12-26T12:00:00Z', '2026-12-23T12:00:00.000Z'],
-    ['no passado: vale a própria data', '2026-12-23T09:00:00Z', '2026-12-23T09:00:00Z'],
-    ['sem sync: sem referência', null, null],
-  ])('%s', (_n, ultima, esperado) => { expect(referenciaDoSync(ultima, agora)).toBe(esperado); });
+    ['uma linha isolada no futuro: para em agora', '2026-12-26T12:00:00Z', { futuras: 1, recentes: 500 }, '2026-12-23T12:00:00.000Z'],
+    ['maioria no futuro (relógio do sync): vale a própria data', '2026-12-26T12:00:00Z', { futuras: 500, recentes: 510 }, '2026-12-26T12:00:00Z'],
+    ['metade exata: ainda é minoria, igual ao motor', '2026-12-26T12:00:00Z', { futuras: 5, recentes: 10 }, '2026-12-23T12:00:00.000Z'],
+    ['no passado: vale a própria data', '2026-12-23T09:00:00Z', { futuras: 0, recentes: 0 }, '2026-12-23T09:00:00Z'],
+    ['sem sync: sem referência', null, { futuras: 0, recentes: 0 }, null],
+  ])('%s', (_n, ultima, linhas, esperado) => { expect(referenciaDoSync(ultima, agora, linhas)).toBe(esperado); });
 });

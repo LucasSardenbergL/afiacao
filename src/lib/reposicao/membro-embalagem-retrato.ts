@@ -23,10 +23,15 @@ export interface DiagnosticoMembro {
   somaNoGrupo: number | null;
 }
 
-/** A referência nunca passa de agora: um relógio adiantado não faz o resto parecer velho (igual ao motor). */
-export function referenciaDoSync(ultimaSync: string | null, agoraMs: number): string | null {
-  if (ultimaSync == null) return null;
-  return Date.parse(ultimaSync) > agoraMs ? new Date(agoraMs).toISOString() : ultimaSync;
+/**
+ * Igual ao motor: data no futuro em minoria das linhas recentes é linha isolada, e a referência para em agora. Em maioria
+ * é o relógio (do sync, ou o deste navegador, atrasado): vale a própria data, porque o desvio é o mesmo para todas.
+ */
+export function referenciaDoSync(
+  ultimaSync: string | null, agoraMs: number, linhas: { futuras: number; recentes: number },
+): string | null {
+  if (ultimaSync == null || Date.parse(ultimaSync) <= agoraMs) return ultimaSync;
+  return 2 * linhas.futuras <= linhas.recentes ? new Date(agoraMs).toISOString() : ultimaSync;
 }
 
 /** Sem referência nada é velho; número sem data é de época desconhecida e vale como o mais velho (igual ao motor). */

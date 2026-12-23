@@ -112,7 +112,22 @@ export function useMembrosRetrato(empresa: string, enabled = true) {
       if (posicao.error) throw posicao.error;
       if (pedidos.error) throw pedidos.error;
 
-      const refSync = referenciaDoSync(ref.data?.[0]?.ultima_sincronizacao ?? null, Date.now());
+      const ultimaSync = ref.data?.[0]?.ultima_sincronizacao ?? null;
+      const agora = Date.now();
+      let porData = { futuras: 0, recentes: 0 };
+      if (ultimaSync != null && Date.parse(ultimaSync) > agora) {
+        const contar = async (desdeMs: number) => {
+          const { count, error } = await supabase.from('sku_estoque_atual')
+            .select('sku_codigo_omie', { count: 'exact', head: true }).eq('empresa', empMotor)
+            .like('fonte_sync', 'ListarPosEstoque%').gt('ultima_sincronizacao', new Date(desdeMs).toISOString());
+          if (error) throw error;
+          if (count == null) throw new Error('Contagem do estoque sem resposta');
+          return count;
+        };
+        const [futuras, recentes] = await Promise.all([contar(agora), contar(agora - 24 * 3_600_000)]);
+        porData = { futuras, recentes };
+      }
+      const refSync = referenciaDoSync(ultimaSync, agora, porData);
       const estoquePorSku = new Map((estoque.data ?? []).map((e) => [String(e.sku_codigo_omie), e]));
       const posicaoPorSku = new Map<string, { saldo: number | null; synced_at: string | null }>();
       for (const p of posicao.data ?? []) {

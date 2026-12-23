@@ -468,6 +468,10 @@ eq "T1 linha com data no futuro não suprime as outras" "$(log_com_futuro)" "$BA
 relogio_do_sync() { P -q -c "UPDATE sku_estoque_atual SET ultima_sincronizacao = ultima_sincronizacao $1 INTERVAL '3 days' WHERE ultima_sincronizacao > now() - INTERVAL '20 days';" >/dev/null; }
 velha_com_sync_adiantado() { relogio_do_sync +; roda; Pq -c "SELECT (SELECT count(*) FROM pedido_compra_item i JOIN pedido_compra_sugerido s ON s.id=i.pedido_id WHERE i.sku_codigo_omie='400001' AND $G) || '/' || (SELECT count(*) FROM reposicao_estoque_nao_confirmado_log WHERE sku_codigo_omie IN ('400001','710001'));"; relogio_do_sync -; }
 eq "T2 sync adiantado: a velha não compra e as 2 logam" "$(velha_com_sync_adiantado)" "0/2"
+# T3: o relógio adiantou em TODAS as linhas, e a velha só atrasou 2 dias: parar em agora a faria parecer fresca.
+adianta_todas() { P -q -c "UPDATE sku_estoque_atual SET ultima_sincronizacao = ultima_sincronizacao $1 INTERVAL '3 days'; UPDATE sku_estoque_atual SET ultima_sincronizacao = ultima_sincronizacao $2 INTERVAL '28 days' WHERE sku_codigo_omie::text IN ('400001','710001');" >/dev/null; }
+atraso_de_2_dias() { adianta_todas + +; roda; Pq -c "SELECT (SELECT count(*) FROM pedido_compra_item i JOIN pedido_compra_sugerido s ON s.id=i.pedido_id WHERE i.sku_codigo_omie='400001' AND $G) || '/' || (SELECT count(*) FROM reposicao_estoque_nao_confirmado_log WHERE sku_codigo_omie IN ('400001','710001'));"; adianta_todas - -; }
+eq "T3 todas adiantadas: 2 dias de atraso não compra e as 2 logam" "$(atraso_de_2_dias)" "0/2"
 # N1: empresa sem nenhum retrato = sem referência: o gate de retrato não morde, nem pela posição sem data do inativo (I9).
 log_sem_ref() { P -q -c "UPDATE sku_estoque_atual SET fonte_sync='x_'||fonte_sync WHERE fonte_sync='ListarPosEstoque';" >/dev/null; roda; log_conta 720009
   P -q -c "UPDATE sku_estoque_atual SET fonte_sync='ListarPosEstoque' WHERE fonte_sync='x_ListarPosEstoque';" >/dev/null; }
@@ -514,9 +518,10 @@ falsify_sem_pos "posicao-sem-data-sem-ref" 's/COALESCE\(inv\.synced_at, .-infini
 falsify_sem_pos "seed-linha-calado"        's/sea\.fonte_sync = .cold_start_seed. AND isl\.sku IS NULL, false\)\)/false, false))/' 'log_conta 740006' "1"
 falsify_sem_pos "seed-grupo-calado"        's/OR COALESCE\(CASE WHEN dw\.estoque_fonte = .estimado. THEN false ELSE ge\.grupo_nao_confirmado END,/OR COALESCE(false,/' 'log_conta 740007' "1"
 falsify_sem_pos "seed-fora-do-log"         's/COALESCE\(b\.linha_fonte_sync, ..\) = .cold_start_seed./false/' 'log_conta 740006' "1"
-falsify_sem_pos "futuro-vira-referencia"   's/CASE WHEN max\(ultima_sincronizacao\) > now\(\) THEN now\(\) ELSE max\(ultima_sincronizacao\) END/max(ultima_sincronizacao)/' 'log_com_futuro' "$BASE_LOG"
-falsify_sem_pos "futuro-descartado"        's/CASE WHEN max\(ultima_sincronizacao\) > now\(\) THEN now\(\) ELSE max\(ultima_sincronizacao\) END/max(ultima_sincronizacao) FILTER (WHERE ultima_sincronizacao <= now())/' 'velha_com_sync_adiantado' "0/2"
-falsify_sem_pos "sem-retrato-vira-agora"   's/CASE WHEN max\(ultima_sincronizacao\) > now\(\) THEN now\(\) ELSE max\(ultima_sincronizacao\) END/LEAST(max(ultima_sincronizacao), now())/' 'log_sem_ref' "0"
+falsify_sem_pos "futuro-vira-referencia"   's/THEN now\(\) ELSE max\(ultima_sincronizacao\) END/THEN max(ultima_sincronizacao) ELSE max(ultima_sincronizacao) END/' 'log_com_futuro' "$BASE_LOG"
+falsify_sem_pos "teto-sempre-em-agora"     's/AND 2 \* count\(\*\)/AND 0 * count(*)/' 'atraso_de_2_dias' "0/2"
+falsify_sem_pos "futuro-descartado"        's/ELSE max\(ultima_sincronizacao\) END/ELSE max(ultima_sincronizacao) FILTER (WHERE ultima_sincronizacao <= now()) END/' 'velha_com_sync_adiantado' "0/2"
+falsify_sem_pos "sem-retrato-vira-agora"   's/ELSE max\(ultima_sincronizacao\) END/ELSE COALESCE(max(ultima_sincronizacao), now()) END/' 'log_sem_ref' "0"
 
 # 2ª camada sozinha: com o gatilho aberto para todo mundo, quem está acima do ponto e não é suspeito continua sem comprar.
 if perl -0pe 's/DO \$pos_rva\$.*?\$pos_rva\$;//s; s/DO \$pos_rf\$.*?\$pos_rf\$;//s; s/DO \$pos_mc\$.*?\$pos_mc\$;//s; $n = s/(OR COALESCE\(CASE WHEN dw\.estoque_fonte = .estimado. THEN false ELSE ge\.grupo_retrato_fora_do_sync END)/OR true $1/; END { exit($n == 1 ? 0 : 3) }' "$MIG" > "$RODADA/aberto.sql"; then ok "2a camada: a abertura do gatilho casou"; else bad "2a camada: a abertura do gatilho não casou"; fi
@@ -535,7 +540,7 @@ run_ciclo
 eq "R6 sync parado: C2 segue comprando"   "$(conta '100002')" "1"
 eq "R6 sync parado: R1 segue suprimido"   "$(conta '400001')" "0"
 falsify_sem_pos "relogio-absoluto" \
-  's/SELECT CASE WHEN max\(ultima_sincronizacao\) > now\(\) THEN now\(\)/SELECT CASE WHEN true THEN now()/' \
+  's/ELSE max\(ultima_sincronizacao\) END/ELSE now() END/' \
   'conta 100002' "1"
 
 echo "──────────────────────────────"

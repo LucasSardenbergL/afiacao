@@ -51,7 +51,7 @@ export function PrecoEmbalagemDialog({
     },
     onSuccess: () => {
       toast.success('Preços atualizados');
-      // cobre os dois consumidores (tela avulsa + card do pedido)
+      // cobre a tela avulsa
       qc.invalidateQueries({ queryKey: ['embalagem-consulta'] });
       onOpenChange(false);
       setPrecos({});

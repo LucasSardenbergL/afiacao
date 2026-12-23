@@ -228,11 +228,13 @@ revisar (cota volta em 26/12 às 18:50); ele revisa junto o corpo da 20261222120
   que comprava quando o número era baixo. Linha ausente não muda.
 - **Sem referência** (empresa sem nenhum retrato) a posição sem data de um inativo deixa de votar.
 - **Seed alto** sem posição passa a ir ao log. Já não comprava.
-- **Relógio adiantado:** a referência é limitada a agora. A 1ª versão **descartava** as linhas do futuro; a revisão do Fable
-  reproduziu a regressão: se o sync inteiro adianta, sobra como referência o retrato velho, e o motor compra com ele.
+- **Relógio adiantado:** data no futuro em minoria das linhas recentes é linha isolada, e a referência para em agora; em
+  maioria é o relógio do sync, e vale o `max` cru. Duas versões caíram na revisão do Fable, as duas comprando com retrato
+  velho: **descartar** as linhas do futuro, e **parar sempre em agora** (com tudo adiantado, 2 dias de atraso parecem frescos).
 - **Prova:** `suprimidos_n` é comparado a uma contagem feita à mão, e a 2ª camada tem prova isolada.
 - **Mantido:** inativo velho zerado com pedido recente do app ainda trava o grupo, suprimido e logado; membro ativo com
   posição congelada mais alta ainda soma calado (limite aceito acima).
 - `diagnosticarMembro` e a referência da tela acompanham as duas regras.
+- **Resíduo:** sync parado há mais de 24 h somado a uma linha no futuro suprime em massa, com log (já era assim).
 - **Resíduos (0 caso em prod):** seed alto com posição divergente segue calado (já era assim); seed sem data e com posição
   passa a ser suprimido, com o motivo de retrato.
