@@ -1354,3 +1354,11 @@ O componente mix do IPF do vendedor (20% da nota) era a média de `farmer_client
 - **Escolher uma oferta cria um requisito novo:** só pode concorrer quem é elegível. A revisão do Fable achou que campanha com `permite_pedido_oportunidade = false` venceria a permitida, e que com aumento junto vencia a faixa cujo volume mínimo a compra não atinge.
 - **Como apareceu:** a prova da issue 4758 semeou 3 campanhas do mesmo fornecedor. As provas anteriores usavam uma só, e com uma o defeito é invisível.
 - **Alcance:** 0 pedidos de oportunidade em prod até a data. Prova: `db/test-oportunidade-item-unico.sh`.
+
+### Promoção com volume mínimo + aumento anunciado dava o desconto sem atingir o mínimo (2026-12-23, latente)
+
+- **Causa:** em `v_oportunidade_economica_hoje`, a quantidade do cenário `promo_e_aumento` vem só do aumento (demanda até o fim do mês seguinte à vigência), mas o desconto somava o da promoção sem conferir `volume_minimo`. Compra de 98 saía com o desconto da faixa de 600, na tela, em "comprar mais?" e no preço do pedido do ciclo.
+- **Correção na junção, não no desconto:** zerar só o desconto deixaria uma linha por faixa não atingida, todas iguais. Com a faixa fora da junção, o SKU fica com uma linha `aumento_apenas`, com prazo e evento do aumento.
+- **Aumento já em vigor (revisão do Fable):** `v_sku_aumento_vigente` mantém o aumento por 7 dias, e a view o contava como evitável. Com a regra nova, isso esconderia a oferta por volume legítima; agora só conta vigência futura.
+- **Decisão:** a compra não é inflada até o mínimo quando há aumento junto. Sem aumento, `promo_volume` continua sugerindo o mínimo.
+- **Alcance:** 0 campanhas ativas em prod até a data. Prova: `db/test-oportunidade-volume-minimo.sh`.
