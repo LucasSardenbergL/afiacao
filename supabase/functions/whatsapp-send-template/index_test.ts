@@ -250,3 +250,8 @@ for (const [nome, rotas, status] of [
     igual([r.status, r.corpo.nada_reservado], [status, undefined], "resposta");
   });
 }
+
+Deno.test("template inexistente (0 linhas) é ausência, não falha: 404 sem nada_reservado", async () => {
+  const r = await rodar({ rotas: { [TEMPLATE]: () => ({ corpo: [] }) } });
+  igual([r.status, r.corpo.error, r.corpo.nada_reservado, r.de(RESERVA).length], [404, "template não encontrado", undefined, 0], "resposta");
+});
