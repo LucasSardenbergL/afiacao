@@ -13,7 +13,8 @@ export const respostaSonda = criarRespostaSonda("whatsapp-status-pedido");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
 // v1.1 (2026-12-22) — 429 virada_do_dia da send-template (reserva, WT432) ⇒ motivo próprio, retentável.
-export const VERSAO = "v1.1-virada-do-dia-propria";
+// v1.2 (2026-12-23) — 500 com `nada_reservado` da send-template ⇒ libera para o próximo ciclo, em vez de desistir do aviso.
+export const VERSAO = "v1.2-nada-reservado";
 
 /** Nome do diretório da function — o `edge` que o ECO carrega. */
 export const EDGE = "whatsapp-status-pedido";

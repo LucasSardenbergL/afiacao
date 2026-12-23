@@ -57,6 +57,7 @@ export type EnviarPropostaResult =
 interface EdgeErrorBody {
   error?: string;
   detail?: string;
+  motivo?: string;
   existing?: { id?: string; status?: string; wa_message_id?: string | null };
 }
 
@@ -72,6 +73,26 @@ async function lerCorpoErroEdge(err: unknown): Promise<EdgeErrorBody | null> {
   } catch {
     return null; // corpo não-JSON — fallback genérico
   }
+}
+
+const DIA_VIROU = 'o prazo de entrega não vale mais para hoje — recarregue a página e recote';
+/** Recusas da reserva (`vaga_recusada`) que alcançam o envio manual. Motivo fora daqui aparece cru, nunca some. */
+const TEXTO_RECUSA: ReadonlyMap<string, string> = new Map([
+  ['prazo_divergente', DIA_VIROU],
+  ['data_divergente', DIA_VIROU],
+  ['proposta_incerta_em_voo', 'outra proposta a este cliente está sem confirmação de envio nas últimas 24 h — confira no WhatsApp dele antes de tentar de novo'],
+  ['conversa_sem_cliente', 'a conversa deste telefone não está ligada a nenhum cliente — avise a gestão'],
+  ['conversa_divergente', 'o telefone de destino não é o desta conversa — recarregue a página e recote'],
+  ['cliente_divergente', 'a conversa deste telefone está ligada a outro cliente — avise a gestão'],
+  ['destino_divergente', 'o telefone de destino não é um número brasileiro válido — confira o cadastro e recote'],
+]);
+
+function detalheDaRecusa(error: string, corpo: EdgeErrorBody): string {
+  if (error === 'vaga_recusada') {
+    const texto = corpo.detail ?? TEXTO_RECUSA.get(corpo.motivo ?? '');
+    return texto ?? `vaga_recusada${corpo.motivo ? ` (${corpo.motivo})` : ''}`;
+  }
+  return `${error}${corpo.detail ? ` — ${corpo.detail}` : ''}`;
 }
 
 /** Defesa em profundidade: revalida as invariantes money-path independentemente do avaliador. */
@@ -123,7 +144,7 @@ export async function enviarProposta(params: EnviarPropostaParams): Promise<Envi
       const statusSend = corpo.existing?.status ?? null;
       if (statusSend === 'queued') {
         // Outra aba/tentativa está COM o envio em voo agora — não é "já enviada".
-        return { ok: false, motivo: 'envio_em_andamento', detalhe: 'outro envio desta proposta está em andamento — aguarde alguns segundos e recote' };
+        return { ok: false, motivo: 'envio_em_andamento', detalhe: 'outro envio desta proposta está em andamento — aguarde alguns segundos e recote. Se continuar assim por mais de alguns minutos, avise a gestão: a reserva pode ter ficado presa' };
       }
       if (statusSend === 'failed' || statusSend === null) {
         // A edge só devolve 'duplicate' de um 'failed' quando o resultado foi INCERTO (rede caiu,
@@ -142,7 +163,7 @@ export async function enviarProposta(params: EnviarPropostaParams): Promise<Envi
       return { ok: true, conversationId, jaEnviada: true, orcamentoId: orc.id, orcamentoErro: orc.erro };
     }
     const detalhe = corpo?.error
-      ? `${corpo.error}${corpo.detail ? ` — ${corpo.detail}` : ''}`
+      ? detalheDaRecusa(corpo.error, corpo)
       : (error as { message?: string }).message ?? 'falha ao chamar a edge';
     return { ok: false, motivo: 'edge', detalhe };
   }

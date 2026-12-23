@@ -219,6 +219,24 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
     expect(calls.inserts).toHaveLength(0);
   });
 
+  it.each([
+    ['prazo_divergente', undefined, 'recarregue a página e recote'],
+    ['data_divergente', 'o dia virou durante o envio', 'o dia virou durante o envio'], // o detail da edge vence
+    ['conversa_sem_cliente', undefined, 'não está ligada a nenhum cliente'],
+    ['motivo_novo', undefined, 'vaga_recusada (motivo_novo)'], // desconhecido aparece cru, nunca some
+  ])('409 vaga_recusada/%s → diz o motivo e nada é gravado', async (motivo, detail, esperado) => {
+    const { sb, calls } = mkSb({
+      invoke: { data: null, error: edgeErrorCtx(409, { error: 'vaga_recusada', motivo, detail }) },
+    });
+    const r = await enviarProposta(baseParams(sb));
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.motivo).toBe('edge');
+      expect(r.detalhe).toContain(esperado);
+    }
+    expect(calls.inserts).toHaveLength(0);
+  });
+
   it('409 opt_out → erro claro, NADA gravado (LGPD enforced na edge)', async () => {
     const { sb, calls } = mkSb({
       invoke: { data: null, error: edgeErrorCtx(409, { error: 'opt_out', detail: 'cliente pediu PARAR' }) },

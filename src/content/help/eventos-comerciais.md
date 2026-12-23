@@ -248,7 +248,14 @@ Expand de cada linha abre drawer lateral com:
 
 Se quiser disparar o ciclo fora do dia agendado (ex: você vai estar ausente no dia previsto), botão "Gerar ciclo oportunidade" no topo direito. Confirma, sistema gera pedidos especiais agora.
 
-O ciclo não repete compra: se o SKU já está num pedido de oportunidade aprovado ou enviado, ele fica de fora enquanto aquela quantidade cobrir a demanda (no mínimo 7 dias). Pedido cancelado não conta. Pedido que ficou sem aprovação expira na manhã seguinte e também não conta.
+O ciclo não repete compra: ele calcula quanto ainda resta dos pedidos de oportunidade anteriores (o que foi comprado menos a demanda desde então) e pede só o que falta. Se nada falta, o SKU fica de fora. Detalhes:
+
+- No mesmo dia, o SKU que já está num pedido de oportunidade aprovado não volta, mesmo que você tenha reduzido a quantidade. Num dia de ciclo seguinte (outro corte ou véspera de aumento), o que você cortou pode ser sugerido de novo.
+- Pedido normal dos últimos 7 dias tira o SKU do ciclo de oportunidade.
+- Pedido cancelado não conta. Pedido que ficou sem aprovação expira na manhã seguinte e também não conta. Pedido com falha de envio conta: cancele-o se a compra não vai acontecer.
+- Se há aumento e o que falta não chega ao volume mínimo da promoção, o SKU entra só pelo aumento, sem o desconto da promoção.
+
+O preço do pedido é o custo atual que o sistema conhece para o SKU (em geral o custo médio do Omie), com o desconto da promoção quando houver. O aumento evitado aparece na economia estimada e não reduz o preço do pedido.
 
 ---
 

@@ -33,7 +33,10 @@ export const respostaSonda = criarRespostaSonda("whatsapp-send-template");
 // v1.9 (2026-12-23, revisão do Fable) — na virada do dia, a liberação da reserva é tentada 2× e a resposta diz se ela
 // ficou presa (reserva_liberada); falha ao ler a carteira ou reler a conversa ⇒ 500 antes de reservar (antes a conversa
 // nascia sem operador, em silêncio); falhas de vínculo, carteira e conversa vão para o log.
-export const VERSAO = "v1.9-reserva-presa-visivel";
+// v1.10 (2026-12-23, 2ª revisão do Fable) — falha nossa antes da reserva responde 500 com `nada_reservado: true` (motor e
+// status-pedido liberam o cliente em vez de tratar como "talvez saiu"); erro ao ler template/conversa deixa de sair como
+// 404; reserva presa só é declarada depois de reler a linha.
+export const VERSAO = "v1.10-nada-reservado";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
