@@ -341,9 +341,9 @@ const COMPRAS_MANIFEST: Array<{ nome: string; gate: string; arquivo: string; de:
   },
   {
     nome: 'converter_sugestao_em_campanha_flat',
-    gate: 'has_role',
-    arquivo: '20261001083000_converter_campanha_flat_colunas_reais.sql',
-    de: "IF auth.uid() IS NULL OR NOT (public.has_role(auth.uid(), 'employee'::app_role) OR public.has_role(auth.uid(), 'master'::app_role)) THEN",
+    gate: 'cap_compras_escrever',
+    arquivo: '20261223190000_seg_insumos_compras_so_master.sql',
+    de: 'IF auth.uid() IS NULL OR NOT (private.cap_compras_escrever(auth.uid())) THEN',
   },
   {
     nome: 'reposicao_pos_marcador',
