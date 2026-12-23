@@ -762,10 +762,9 @@ Deno.test("REDUNDANT na 1ª consulta → throttle 429, status intacto", async ()
 /** `nfe_recebimentos.id` da NF 000098588 (Mirka), escolhida pelo Lucas para o piloto. */
 const PILOTO = "423a35dc-2f80-4547-bd5c-ec8d1df08d8b";
 
-Deno.test("PR D produção: ARMAZENS_COM_ESCRITA é SÓ OB — nenhum outro armazém escreve no Omie", () => {
-  igual([...ARMAZENS_COM_ESCRITA], ["OB"], "lista de produção");
-  igual(escritaHabilitada("OB"), true, "OB ligado");
-  for (const outro of ["CC", "XX", "OBX", "O", "", null, undefined]) {
+Deno.test("DESLIGADO produção: ARMAZENS_COM_ESCRITA é VAZIA — nenhum armazém escreve no Omie", () => {
+  igual([...ARMAZENS_COM_ESCRITA], [], "lista de produção");
+  for (const outro of ["OB", "CC", "XX", "OBX", "O", "", null, undefined]) {
     igual(escritaHabilitada(outro), false, `${String(outro)} desligado`);
   }
 });
@@ -933,12 +932,12 @@ Deno.test("1.5 intenção anterior (sem Concluir) + recusa antes de escrever →
   igual(c.nfe.status, "efetivacao_parcial", "efeito anterior conta");
 });
 
-Deno.test("PR D PRODUÇÃO sem injeção (vale ARMAZENS_COM_ESCRITA): a NF do piloto escreve — SETs, depois UM Concluir", async () => {
+Deno.test("DESLIGADO PRODUÇÃO sem injeção: nem a NF do piloto escreve", async () => {
   const c = cenario({ escrita: "producao", nfe: { id: PILOTO } });
-  await ateOsSets(c);
   const r = await c.rodar();
-  igual(r.body.aguardando_confirmacao, true, "Concluir aceito aguarda confirmação");
-  igual(c.escritas(), ESCRITAS, "as três escritas, uma vez cada");
+  igual(r.body.modo, "escrita_desligada", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+  igual(c.nfe.status, "conferido", "status intacto");
 });
 
 Deno.test("PR D PRODUÇÃO sem injeção: CC → escrita_desligada, zero escritas (nem com o id do piloto)", async () => {
@@ -963,7 +962,7 @@ Deno.test("PR D PRODUÇÃO sem injeção: OUTRA NF do OB → escrita_desligada, 
   const c = cenario({ escrita: "producao", nfe: { numero_nfe: "000098588" } });
   const r = await c.rodar();
   igual(r.body.modo, "escrita_desligada", "marca do ramo");
-  contem(causa(r.body), "armazém OB (piloto restrito a outra NF)", "motivo");
+  contem(causa(r.body), "ainda desligada para o armazém OB —", "motivo");
   igual(c.escritas(), [], "zero escritas");
   igual(c.chamadas.filter((x) => x.metodo === "ConsultarProduto").length, 0, "nem consulta o cadastro");
   igual(c.nfe.status, "conferido", "status intacto");
