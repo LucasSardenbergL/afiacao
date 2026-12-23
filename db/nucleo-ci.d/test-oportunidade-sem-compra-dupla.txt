@@ -1,0 +1,3 @@
+# Ciclo de oportunidade não recompra o que outra compra de oportunidade ainda cobre; campanha sem permissão não
+# bloqueia a compra pelo aumento. Controle ANTES mostra o defeito; 6 sabotagens INLINE com o estado real ao fim.
+db/test-oportunidade-sem-compra-dupla.sh 22
