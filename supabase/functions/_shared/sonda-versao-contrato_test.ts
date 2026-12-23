@@ -90,6 +90,7 @@ import * as finIcReconcile from "../fin-ic-reconcile/versao.ts";
 import * as radarIngest from "../radar-ingest/versao.ts";
 import * as finPeriodOverride from "../fin-period-override/versao.ts";
 import * as posthogErrorWebhook from "../posthog-error-webhook/versao.ts";
+import * as claudeSpin from "../claude-spin-analyze/versao.ts";
 import * as melhoriaTriagem from "../melhoria-triagem/versao.ts";
 import * as cmcBackfill from "../cmc-snapshot-backfill/versao.ts";
 import * as whatsappSend from "../whatsapp-send/versao.ts";
@@ -296,6 +297,7 @@ const EDGES: Array<{ nome: string; mod: ModSonda }> = [
   { nome: "radar-ingest", mod: radarIngest },
   { nome: "fin-period-override", mod: finPeriodOverride },
   { nome: "posthog-error-webhook", mod: posthogErrorWebhook },
+  { nome: "claude-spin-analyze", mod: claudeSpin },
   { nome: "melhoria-triagem", mod: melhoriaTriagem },
   { nome: "cmc-snapshot-backfill", mod: cmcBackfill },
   // 11ª leva (#2170) — as 5 de efeito FORA do nosso banco. Elas ganharam `versao.ts` e entraram no

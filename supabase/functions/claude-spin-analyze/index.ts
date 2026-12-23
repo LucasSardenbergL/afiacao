@@ -1,5 +1,6 @@
 import Anthropic from "npm:@anthropic-ai/sdk@^0.93.0";
 import { authorizeCronOrStaff, corsHeaders } from "../_shared/auth.ts";
+import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 
 // System prompt INLINE (copiado de src/lib/spin/spin-prompts.ts pra evitar
 // dependência cross-package; manter sincronizado quando atualizar).
@@ -281,6 +282,20 @@ Deno.serve(async (req) => {
   if (!auth.ok) return auth.response;
 
   try {
+    const body = await req.json();
+
+    // Sonda de versão: depois da autenticação, antes de qualquer gasto de IA.
+    const sonda = classificarSonda(body);
+    if (sonda.tipo !== "disparo") {
+      const headers = { ...corsHeaders, "Content-Type": "application/json" };
+      return sonda.tipo === "sonda"
+        ? new Response(JSON.stringify(respostaSonda(VERSAO)), { status: 200, headers })
+        : new Response(
+          JSON.stringify({ versao: VERSAO, error: erroSondaAmbigua(sonda.valor, EFEITO) }),
+          { status: 400, headers },
+        );
+    }
+
     const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
     if (!apiKey) {
       return new Response(
@@ -289,7 +304,6 @@ Deno.serve(async (req) => {
       );
     }
 
-    const body = await req.json();
     const turns: TurnPayload[] = Array.isArray(body?.turns) ? body.turns : [];
 
     const client = new Anthropic({ apiKey });

@@ -23,6 +23,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "calculate-scores": "fbb4a0787145a4aa339c43eb70bff1919be493545e20d29245e65efbe9717740",
   "carteira-positivacao-snapshot": "29a243f5830de7fd5e9a8bb67c76b17663d635319690bcda80b662efbd7ae23a",
   "carteira-rebuild": "8d2589d04aa1188000c918f88967030ea0b26ff54aa7f642c4f50727986eb78a",
+  "claude-spin-analyze": "466be44c7cc3ce6039a2db7747186ff8f999204238f1fe2fefb1d891d11a7616",
   "cmc-snapshot-backfill": "82961388bec8a8d2a1e693046ae6fa4e7b20edd7e936c10ef0b0d49d0884407a",
   "conciliar-pedido-portal": "4782e83c3aede14f72d952c9f19592350b0a59fb9de46a7736eb117d4451b50c",
   "copilot-analyze": "5c06fb485d78db8b5d00cdf607b2e1e129f96acab5c02be6b0c0b8a6e3f8694d",

@@ -63,3 +63,19 @@ Deno.test("LGPD log: sem tool_use, o log leva a forma da resposta — não o tex
     if (!log.includes(e)) throw new Error(`controle: o log não traz ${e}\n${log}`);
   }
 });
+
+for (const [probe, status, marca] of [[true, 200, "v1.1-pii-fora-do-log"], ["sim", 400, "v1.1-pii-fora-do-log"]] as const) {
+  Deno.test(`sonda: probe=${JSON.stringify(probe)} responde ${status} com a versão e não chama a IA`, async () => {
+    ia.limpar();
+    const res = await h.handler()(
+      new Request(`${ENV_TESTE.SUPABASE_URL}/functions/v1/claude-spin-analyze`, {
+        method: "POST",
+        headers: { Authorization: "Bearer jwt-employee", "content-type": "application/json" },
+        body: JSON.stringify({ probe }),
+      }),
+    );
+    igual(res.status, status, "status da sonda");
+    igual((await res.json()).versao, marca, "versão servida");
+    igual(ia.chamadas.length, 0, "a sonda gastou uma chamada de IA");
+  });
+}
