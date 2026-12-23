@@ -756,10 +756,12 @@ Deno.test("REDUNDANT na 1ª consulta → throttle 429, status intacto", async ()
 
 // ── PR 1.5 — lote não bloqueante: a POLÍTICA do cadastro decide; escrita desligada por armazém ──
 
-Deno.test("1.5 produção: ARMAZENS_COM_ESCRITA é VAZIA — nenhum armazém escreve no Omie", () => {
-  igual([...ARMAZENS_COM_ESCRITA], [], "lista de produção");
-  igual(escritaHabilitada("OB"), false, "OB desligado");
-  igual(escritaHabilitada("CC"), false, "CC desligado");
+Deno.test("PR D produção: ARMAZENS_COM_ESCRITA é SÓ OB — nenhum outro armazém escreve no Omie", () => {
+  igual([...ARMAZENS_COM_ESCRITA], ["OB"], "lista de produção");
+  igual(escritaHabilitada("OB"), true, "OB ligado");
+  for (const outro of ["CC", "XX", "OBX", "O", "", null, undefined]) {
+    igual(escritaHabilitada(outro), false, `${String(outro)} desligado`);
+  }
 });
 
 Deno.test("1.5 escrita desligada: efetivar responde escrita_desligada — zero escritas, zero cadastro, status intacto", async () => {
@@ -925,17 +927,49 @@ Deno.test("1.5 intenção anterior (sem Concluir) + recusa antes de escrever →
   igual(c.nfe.status, "efetivacao_parcial", "efeito anterior conta");
 });
 
-Deno.test("1.5 PRODUÇÃO sem injeção (vale ARMAZENS_COM_ESCRITA): efetivar → escrita_desligada, zero escritas", async () => {
+Deno.test("PR D PRODUÇÃO sem injeção (vale ARMAZENS_COM_ESCRITA): OB escreve — SETs, depois UM Concluir", async () => {
   const c = cenario({ escrita: "producao" });
+  await ateOsSets(c);
+  const r = await c.rodar();
+  igual(r.body.aguardando_confirmacao, true, "Concluir aceito aguarda confirmação");
+  igual(c.escritas(), ESCRITAS, "as três escritas, uma vez cada");
+});
+
+Deno.test("PR D PRODUÇÃO sem injeção: CC → escrita_desligada, zero escritas", async () => {
+  const c = cenario({ escrita: "producao", nfe: { armazem: "CC" } });
   const r = await c.rodar();
   igual(r.body.modo, "escrita_desligada", "marca do ramo");
+  contem(causa(r.body), "ainda desligada para o armazém CC", "motivo");
   igual(c.escritas(), [], "zero escritas");
   igual(c.nfe.status, "conferido", "status intacto");
 });
 
+Deno.test("PR D desligar ENTRE os SETs e o Concluir → o Concluir não sai, a NF fica em retomada suspensa", async () => {
+  const lista = ["OB"];
+  const c = cenario({ escrita: lista });
+  await ateOsSets(c);
+  lista.length = 0; // deploy com a lista vazia
+  const r = await c.rodar();
+  contem(r.body.erro, "suspensa neste armazém", "marca do ramo");
+  igual(c.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "nada além dos SETs já feitos");
+  igual(c.nfe.status, "efetivacao_parcial", "o efeito dos SETs continua contando");
+});
+
+Deno.test("PR D desligar DEPOIS do Concluir aceito → a confirmação por consulta continua, sem nova escrita", async () => {
+  const lista = ["OB"];
+  const c = cenario({ escrita: lista });
+  await ateOsSets(c);
+  await c.rodar();
+  lista.length = 0;
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "reconciliado", "marca do ramo");
+  igual(c.nfe.status, "efetivado", "fecha com o que o Omie mostra");
+  igual(c.escritas(), ESCRITAS, "nenhuma escrita depois de desligar");
+});
+
 Deno.test("1.5 escrita desligada COM intenção anterior → parcial, não o status limpo (Codex código P2.1)", async () => {
   const c = cenario({
-    escrita: "producao",
+    escrita: [],
     ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE, itens: [] } }],
   });
   const r = await c.rodar();

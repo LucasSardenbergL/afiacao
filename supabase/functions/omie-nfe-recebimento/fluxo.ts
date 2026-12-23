@@ -287,7 +287,7 @@ export interface DepsEfetivacao {
   execucaoId?: string;
   /** Instante (ms) da ENTRADA da requisição — os prazos contam daqui, não do lock. Padrão: agora. */
   inicio?: number;
-  /** SÓ para teste: a produção (index.ts) não passa e vale `ARMAZENS_COM_ESCRITA` (vazia no 1.5). */
+  /** SÓ para teste: a produção (index.ts) não passa e vale `ARMAZENS_COM_ESCRITA` (só OB desde a v2.9). */
   armazensComEscrita?: readonly string[];
   /** Quem chama é master? Ausente = não (fail-closed): sem isto não há aceite de divergência. */
   autorMaster?: boolean;
@@ -1119,7 +1119,7 @@ async function efetivarComLock(acao: Acao, nfeId: string, posse: Posse, inicio: 
   const recusarAntesDeEscrever = async (operacao: string, erro: string, modo?: string): Promise<RespostaFluxo> =>
     houveIntencao ? await parar(flags, [{ operacao, erro }], true) : await recusar(operacao, erro, modo);
 
-  // Escrita no Omie desligada por armazém (1.5: lista VAZIA até os pré-requisitos fecharem). Recusa
+  // Escrita no Omie desligada por armazém (`ARMAZENS_COM_ESCRITA`: só OB escreve). Recusa
   // antes de ler itens. Sem intenção anterior o status não muda (a NF segue conferida, e "Já recebida
   // no Omie?" reconcilia); com intenção, vira parcial como toda recusa (Codex código 1.5 P2.1).
   if (!escritaHabilitada(nfe.armazem, deps.armazensComEscrita ?? ARMAZENS_COM_ESCRITA)) {

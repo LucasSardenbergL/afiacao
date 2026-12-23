@@ -637,13 +637,14 @@ export function mesmaIdentidadeDaIntencao(detalhe: unknown, atual: { conta: stri
 }
 
 /**
- * Armazéns em que o app PODE escrever no Omie. VAZIO no 1.5 (Codex challenge 2026-12-15, REPROVADO):
- * o lote deixa de travar a conferência, mas a escrita só liga — por PR, deploy e sonda — quando os
- * pré-requisitos que faltam estiverem fechados (conferência congelada durante a efetivação, posse
- * operacional da NF no Omie, confirmação durável). Ver docs/historico/recebimento-1-5-lote-nao-bloqueante.md.
- * Reconciliação ("Já recebida no Omie?") e diagnóstico não escrevem e seguem ligados.
+ * Armazéns em que o app PODE escrever no Omie. Só OB desde o PR D (v2.9); ficou VAZIA do 1.5 ao C2b-ii,
+ * até os pré-requisitos fecharem. Ligar outro armazém é PR próprio, com medição e piloto (CC não tem).
+ * ⚠️ Vale para TODA NF do armazém, e a tela de conferência chama `efetivar` ao finalizar: não há trava por NF.
+ * Desligar = voltar a `[]` e deployar de novo; não desfaz nada no Omie. Pré-requisitos e runbook:
+ * docs/historico/recebimento-ligar-escrita-ob.md.
+ * Reconciliação ("Já recebida no Omie?") e diagnóstico não escrevem e valem em todos os armazéns.
  */
-export const ARMAZENS_COM_ESCRITA: readonly string[] = [];
+export const ARMAZENS_COM_ESCRITA: readonly string[] = ["OB"];
 export function escritaHabilitada(armazem: string | null | undefined, lista: readonly string[] = ARMAZENS_COM_ESCRITA): boolean {
   return lista.includes((armazem ?? "").trim().toUpperCase());
 }
