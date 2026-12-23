@@ -1005,3 +1005,7 @@ CREATE OR REPLACE VIEW public.v_caca_compradores WITH (security_invoker = on) AS
      LEFT JOIN cid ON cid.user_id = cd.user_id;
 
 GRANT SELECT ON public.v_caca_candidatos, public.v_caca_compradores TO authenticated, service_role;
+
+-- ACL de get_data_health medido em prod (2026-12-22: anon não executa); o snapshot é --no-privileges.
+REVOKE ALL ON FUNCTION public.get_data_health() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_data_health() TO authenticated, service_role;

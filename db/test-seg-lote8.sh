@@ -17,6 +17,7 @@ trap cleanup EXIT
 "$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres prova
 P() { "$PGBIN/psql" -X -p "$PORT" -h /tmp -U postgres -d prova -v ON_ERROR_STOP=1 "$@"; }
 MIG="$REPO_ROOT/supabase/migrations/20261222233000_seg_scanner_lote8.sql"
+MIG_DH="$REPO_ROOT/supabase/migrations/20261222233100_seg_data_health_basis_so_diagnostico.sql"
 
 sed -E 's/^(CREATE SCHEMA public;)/-- \1/' "$REPO_ROOT/supabase/schema-snapshot.sql" | grep -vE '^\\(un)?restrict ' > "$RODADA/snap.sql"
 P -q -f "$REPO_ROOT/db/stubs-supabase.sql" >/dev/null
@@ -131,7 +132,7 @@ suite() {
   eq "master com erro cru do cron"              "$(como $M authenticated "$CS" | grep -c private.segredo || true)" 1
   eq "views de cron fora da API"                "$(P -qAt -c "SELECT bool_or(has_table_privilege(r, v, 'SELECT')) FROM unnest(ARRAY['anon','authenticated']) r, unnest(ARRAY['public.v_cron_jobs_status','public.v_cron_jobs_falhas']) v")" f
 }
-aplica() { P -q --single-transaction -f "$MIG" >/dev/null 2>"$RODADA/mig.err" || { cat "$RODADA/mig.err"; return 1; }; }
+aplica() { P -q --single-transaction -f "$MIG" -f "$MIG_DH" >/dev/null 2>"$RODADA/mig.err" || { cat "$RODADA/mig.err"; return 1; }; }
 
 echo "── ANTES: o furo existe"
 eq "ANTES employee aprova por UPDATE"  "$(como $F authenticated "$UPD")" 1

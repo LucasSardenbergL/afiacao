@@ -13,11 +13,12 @@
 --      segue (cost-compute e omie-analytics-sync leem v_caca_compradores).
 --   4. pedidos_programados_config: staff lê, master escreve.
 --   5. standard_processes: employee só insere rascunho ou em revisão, em nome próprio e sem revisor (idem no UPDATE).
---   6. get_data_health.freshness_basis e get_carteira_saude.last_error só para quem vê o diagnóstico completo.
+--   6. get_carteira_saude.last_error só para quem vê o diagnóstico completo.
 --   7. v_cron_jobs_status / v_cron_jobs_falhas: sem grant de API (nada no app lê).
 --
 -- SEM envelope BEGIN/COMMIT: a transação é do `bun run db:aplicar`.
--- get_data_health parte do corpo da 20261222231500 (PR #4771), que tem de estar aplicada antes: a PRE cobra.
+-- A irmã do data-health (freshness_basis) vai na 20261222233100: as provas do trio aplicam toda migration que
+-- recria aquela função, e não montam o schema de compras.
 -- Nada é dropado.
 -- ============================================================================
 
@@ -34,9 +35,6 @@ BEGIN
   END IF;
   IF to_regprocedure('public.sayerlack_aceitar_portal(bigint,bigint,text)') IS NOT NULL THEN
     ALTER FUNCTION public.sayerlack_aceitar_portal(bigint,bigint,text) VOLATILE;
-  END IF;
-  IF to_regprocedure('public.get_data_health()') IS NOT NULL THEN
-    ALTER FUNCTION public.get_data_health() STABLE;
   END IF;
   IF to_regprocedure('public.get_carteira_saude()') IS NOT NULL THEN
     ALTER FUNCTION public.get_carteira_saude() VOLATILE;
@@ -67,9 +65,6 @@ BEGIN
         ('sayerlack_aceitar_portal(bigint,bigint,text)',
          (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.sayerlack_aceitar_portal(bigint,bigint,text)')),
          'bab7a30ecad9ab71301925422125c039', '0e5d1bbd9598a203b1423a99105c91e0'),
-        ('get_data_health()',
-         (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.get_data_health()')),
-         '22b0b93af5c087b313fff94ded4da88f', '3ff3203a52883e26d1e9af956efbd742'),
         ('get_carteira_saude()',
          (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.get_carteira_saude()')),
          '06739db517fc7efaa19018605b66fe69', '49cf7f107e58400892b95996e47765ff'),
@@ -989,44 +984,6 @@ ALTER POLICY standard_processes_update_owner_or_master ON public.standard_proces
 REVOKE ALL ON public.standard_processes FROM anon;
 
 -- ─── 6. Nomes internos e erro cru só no diagnóstico completo ───
-CREATE OR REPLACE FUNCTION public.get_data_health()
- RETURNS TABLE(source text, domain text, status text, age_seconds bigint, expected_max_age_seconds bigint, freshness_basis text, message text, last_error text, probable_cause text, how_to_fix text, severity text)
- LANGUAGE plpgsql
- STABLE SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-DECLARE v_full boolean;
-BEGIN
-  IF auth.uid() IS NULL THEN
-    RAISE EXCEPTION 'Acesso negado: não autenticado' USING ERRCODE = '42501';
-  END IF;
-  -- Saude de dados e do STAFF: todo consumidor do app ja e de staff (useDataHealth; o badge ainda filtra
-  -- master/gestor). Sem este gate, qualquer sessao logada, cliente inclusive, lia via /rpc a message dos
-  -- 31 checks, e a de vendas_empurradas_sem_gemeo traz conta e valor (achado Codex C1, 2026-10-05).
-  IF NOT (public.has_role(auth.uid(), 'employee'::public.app_role)
-          OR public.has_role(auth.uid(), 'master'::public.app_role)) THEN
-    RAISE EXCEPTION 'Acesso negado: requer perfil staff' USING ERRCODE = '42501';
-  END IF;
-  v_full := COALESCE(public.pode_ver_carteira_completa(auth.uid()), false);
-  RETURN QUERY
-  SELECT c.source, c.domain, c.status,
-    c.age_seconds, c.expected_max_age_seconds,
-    CASE WHEN v_full THEN c.freshness_basis ELSE NULL END,
-    -- Produto sem familia: a message ganha a lista do e-mail do watchdog, numa linha e sem o cabecalho nem o
-    -- "veja no painel" (o painel e este). Lista NULL (nada a classificar) deixa a message intacta.
-    CASE WHEN c.source = 'vendas_familia_ausente' AND c.status <> 'ok' THEN
-      c.message || COALESCE(': ' || replace(regexp_replace(regexp_replace(
-        public._vendas_familia_ausente_lista_email(10),
-        '^[^\n]*\n', ''), '(\n… e mais [0-9]+ produto\(s\)).*$', '\1'), E'\n', ' '), '')
-    ELSE c.message END,
-    CASE WHEN v_full THEN c.last_error ELSE NULL END,
-    CASE WHEN v_full THEN c.probable_cause ELSE NULL END,
-    CASE WHEN v_full THEN c.how_to_fix ELSE NULL END,
-    c.severity
-  FROM public._data_health_compute() c;
-END;
-$function$;
-
 CREATE OR REPLACE FUNCTION public.get_carteira_saude()
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -1128,9 +1085,6 @@ BEGIN
         ('sayerlack_aceitar_portal(bigint,bigint,text)',
          (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.sayerlack_aceitar_portal(bigint,bigint,text)')),
          '0e5d1bbd9598a203b1423a99105c91e0'),
-        ('get_data_health()',
-         (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.get_data_health()')),
-         '3ff3203a52883e26d1e9af956efbd742'),
         ('get_carteira_saude()',
          (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.get_carteira_saude()')),
          '49cf7f107e58400892b95996e47765ff'),
