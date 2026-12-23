@@ -8,7 +8,7 @@ Fecha os dois riscos que o [lote 8 do scanner](scanner-lovable-rescan-lote8.md) 
 |---|---|
 | `20261223190000` | 18 tabelas: INSERT/UPDATE/DELETE por `private.cap_compras_escrever`; leitura de staff igual. `sku_leadtime_history` e `purchase_orders_tracking` tinham uma policy ALL que também dava a leitura: ganharam uma de SELECT. 4 RPCs `SECURITY DEFINER` (`consolidar_demanda_sku`, `converter_sugestao_em_campanha_flat`, `promover_candidato_primeira_compra`, `reposicao_sincronizar_embalagem_wp`) trocam o gate de staff por master |
 | `20261223190100` | Bucket `portal_screenshots`: gravar, trocar e apagar só master. As edges gravam como `service_role` |
-| Telas | Toda gravação nessas tabelas começa por `exigirEscritaCompras`, e 7 telas avisam o funcionário de que ali ele só consulta |
+| Telas | Toda gravação nessas tabelas começa por `exigirEscritaCompras`, e 8 telas avisam o funcionário de que ali ele só consulta |
 
 A trava na tela não é enfeite: **UPDATE barrado por RLS não devolve erro**, altera 0 linhas, e o `onSuccess` anunciaria "salvo".
 
@@ -27,4 +27,11 @@ Lição do harness: o stub de `auth.role()` devolve `NULL`, e `NOT (NULL OR fals
 - **`tint_corantes` e `tint_embalagens`** seguem de staff: são o trabalho do tintométrico. O vínculo corante → produto entra no giro de corante que o motor lê.
 - **`sales_orders`**: venda digitada por funcionário é demanda legítima.
 - **`raio_x_decidir`** segue por `private.cap_custo_ler` (master ou funcionário com papel estratégico). Hoje nenhum funcionário tem esse papel.
-- **Negociação paralela**: abrir e fechar uma negociação segue de staff; só virar campanha é do master.
+- **Syncs do Omie disparados por funcionário** (estoque, pedidos, NF-e, CT-e, status): ele aciona e escolhe a janela, mas o valor gravado vem do Omie.
+
+## O que a revisão adversarial pegou
+
+Codex sem cota até 2026-12-26 18:50; rodou um revisor em contexto separado. Nenhum furo na trava. Entraram:
+
+- **Negociação Paralela** já era só do master no banco (`sugestao_negociacao_paralela`), mas a tela não sabia: o funcionário encerrava uma negociação, a RLS alterava 0 linhas e o toast dizia "encerrada". Defeito anterior a este lote. Os três handlers agora travam e a página avisa.
+- O teste das telas conferia **por arquivo** e ignorava as RPCs. Agora confere cada gravação dentro da própria mutação.

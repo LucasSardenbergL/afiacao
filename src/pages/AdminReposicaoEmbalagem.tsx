@@ -9,7 +9,7 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
-import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
+import { exigirEscritaCompras, usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -219,6 +219,7 @@ export default function AdminReposicaoEmbalagem() {
 
   const sincronizar = useMutation({
     mutationFn: async () => {
+      exigirEscritaCompras(podeEscrever);
       //: a RPC ainda não está nos tipos gerados do Supabase (regenerados pós-deploy).
       const { data, error } = await supabase.rpc('reposicao_sincronizar_embalagem_wp', {
         p_empresa: EMPRESA,
@@ -344,7 +345,9 @@ export default function AdminReposicaoEmbalagem() {
           tone="operational"
           icon={Package}
           title="Nenhum grupo de embalagem cadastrado"
-          description="Clique em Sincronizar cadastro para detectar os pares QT+GL ativos no Omie, ou confira se os produtos estão ativos lá."
+          description={podeEscrever
+            ? 'Clique em Sincronizar cadastro para detectar os pares QT+GL ativos no Omie, ou confira se os produtos estão ativos lá.'
+            : 'O master cadastra os pares em Sincronizar cadastro.'}
         />
       ) : (
         <div className="space-y-3">

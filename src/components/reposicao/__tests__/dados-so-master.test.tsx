@@ -68,19 +68,34 @@ describe('dados do motor de compras: só o master grava', () => {
   });
 });
 
-// Toda gravação direta destas tabelas numa tela passa pela trava — é o que impede o "salvo" mentiroso de voltar.
-describe('nenhuma tela grava nessas tabelas sem a trava', () => {
+// Toda gravação nestas tabelas (direta ou pelas RPCs de compras) passa pela trava, NA MESMA mutação: é o que impede o
+// "salvo" mentiroso de voltar. Por arquivo não bastaria — um hook com 4 mutações passaria com a trava numa só.
+describe('nenhuma tela grava nesses dados sem a trava', () => {
   const fontes = import.meta.glob(['/src/**/*.{ts,tsx}', '!/src/**/*.test.*', '!/src/integrations/**'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
-  const TABELAS = 'empresa_configuracao_custos|fornecedor_(?:cadeia_logistica|calendario_operacao|condicao_pagamento_padrao|grupo_producao|habilitado_reposicao|promocao)|familia_nao_comprada|sku_(?:embalagem_equivalencia|estoque_atual|fornecedor_externo|grupo_producao|leadtime_history|parametros|preco_fornecedor_capturado|status_omie|substituicao)|purchase_orders_tracking';
-  const GRAVA = new RegExp(`\\.from\\(\\s*['"](?:${TABELAS})['"]\\s*\\)\\s*\\.(?:insert|update|upsert|delete)\\(`);
-  const gravam = Object.entries(fontes).filter(([, s]) => GRAVA.test(s)).map(([p]) => p);
+  const TABELAS = 'empresa_configuracao_custos|fornecedor_(?:cadeia_logistica|calendario_operacao|condicao_pagamento_padrao|grupo_producao|habilitado_reposicao|promocao)|familia_nao_comprada|sku_(?:embalagem_equivalencia|estoque_atual|fornecedor_externo|grupo_producao|leadtime_history|parametros|preco_fornecedor_capturado|status_omie|substituicao)|purchase_orders_tracking|sugestao_negociacao_paralela';
+  const RPCS = 'consolidar_demanda_sku|converter_sugestao_em_campanha_flat|promover_candidato_primeira_compra|reposicao_sincronizar_embalagem_wp';
+  const GRAVA = new RegExp(`['"](?:${TABELAS})['"][^)]*\\)\\s*\\.(?:insert|update|upsert|delete)\\(|['"](?:${RPCS})['"]`, 'g');
+  const INICIO = /mutationFn:|const handle\w+ = async/g;
   // api.ts é função pura chamada por duas mutações que já exigem; useDetalhesModal trava pela remoção do item, no servidor.
   const PELO_CHAMADOR = ['/src/components/reposicao/alertas/api.ts', '/src/components/reposicao/pedidos/useDetalhesModal.ts'];
 
+  const semTrava = (s: string) =>
+    [...s.matchAll(GRAVA)].filter((m) => {
+      const antes = s.slice(0, m.index);
+      const inicio = [...antes.matchAll(INICIO)].at(-1)?.index ?? 0;
+      return !antes.slice(inicio).includes('exigirEscritaCompras(');
+    }).map((m) => m[0]);
+  const gravam = Object.entries(fontes).filter(([, s]) => s.match(GRAVA));
+
   it('acha as telas que gravam (senão a regra passa sem olhar nada)', () => {
-    expect(gravam.length).toBeGreaterThanOrEqual(9);
+    expect(gravam.length).toBeGreaterThanOrEqual(11);
   });
-  it('cada uma chama exigirEscritaCompras', () => {
-    expect(gravam.filter((p) => !PELO_CHAMADOR.includes(p) && !fontes[p].includes('exigirEscritaCompras('))).toEqual([]);
+  it('cada gravação vem depois de exigirEscritaCompras na mesma mutação', () => {
+    expect(gravam.filter(([p]) => !PELO_CHAMADOR.includes(p)).flatMap(([p, s]) => semTrava(s).map((g) => `${p}: ${g}`))).toEqual([]);
+  });
+  it('tirar a trava de UMA mutação de um hook com várias é acusado', () => {
+    const s = fontes['/src/components/reposicao/baixoGiro/useBaixoGiro.ts'];
+    expect(semTrava(s)).toEqual([]);
+    expect(semTrava(s.replace('exigirEscritaCompras(podeEscrever);', '')).length).toBeGreaterThan(0);
   });
 });

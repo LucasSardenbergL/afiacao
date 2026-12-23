@@ -13,6 +13,7 @@ import { addDias, hojeSP } from "@/lib/time/sp-day";
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { extrairCodigoSayerlack } from "./helpers";
 import { invalidarMercado } from "../mercado/invalidar";
+import { exigirEscritaCompras, MOTIVO_DADOS_SO_MASTER, usePodeEscreverCompras } from "../escrita-compras";
 import { estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
 
 const TOP_N = 3;
@@ -20,6 +21,7 @@ const TOP_N = 3;
 export function useNegociacaoParalela() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const podeEscrever = usePodeEscreverCompras();
 
   // desconto pedido por SKU (controle do card); default 8%.
   const [descontoPorSku, setDescontoPorSku] = useState<Record<string, number>>({});
@@ -120,6 +122,7 @@ export function useNegociacaoParalela() {
   // "Vou negociar este" → cria sugestão acao_tomada (puxa da fila pro acompanhamento).
   const handleVouNegociar = async (c: CandidatoNegociacao) => {
     try {
+      exigirEscritaCompras(podeEscrever);
       const { error } = await supabase.from("sugestao_negociacao_paralela").insert({
         empresa: EMPRESA,
         sku_codigo_omie: c.sku_codigo_omie,
@@ -159,6 +162,7 @@ export function useNegociacaoParalela() {
     if (convertForm.volume_minimo <= 0) { toast.error("Volume mínimo deve ser maior que zero."); return; }
     setConvertSubmitting(true);
     try {
+      exigirEscritaCompras(podeEscrever);
       const { data, error } = await supabase.rpc("converter_sugestao_em_campanha_flat", {
         p_sugestao_id: convertTarget.id,
         p_desconto_perc: convertForm.desconto_perc,
@@ -185,6 +189,8 @@ export function useNegociacaoParalela() {
 
   const handleFecharSemAcordoConfirm = async () => {
     if (!fecharSemAcordoTarget) return;
+    // Sem isto o UPDATE barrado por RLS altera 0 linhas sem erro, e o toast anunciaria "encerrada".
+    try { exigirEscritaCompras(podeEscrever); } catch (err) { toast.error(mensagemDeErro(err) ?? MOTIVO_DADOS_SO_MASTER); return; }
     const { error } = await supabase.from("sugestao_negociacao_paralela")
       .update({ status: "fechada_sem_acordo", observacoes: fecharObs || null, data_acao: new Date().toISOString() })
       .eq("id", fecharSemAcordoTarget.id);

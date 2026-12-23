@@ -129,12 +129,12 @@ BEGIN
   FOR a IN SELECT * FROM (VALUES
     ('consolidar_demanda_sku','SELECT public.consolidar_demanda_sku(''OBEN'',''x'',''y'')','ERR:ZR003'),
     ('converter_sugestao_em_campanha_flat','SELECT public.converter_sugestao_em_campanha_flat(1::bigint,1::numeric,1::numeric,''GL'',''2099-01-01''::date,'''',''r'',''c'',''o'')','ERR:22023'),
-    ('promover_candidato_primeira_compra','SELECT public.promover_candidato_primeira_compra(''OBEN'',1::bigint)',NULL),
+    ('promover_candidato_primeira_compra','SELECT public.promover_candidato_primeira_compra(''OBEN'',1::bigint)','1'),
     ('reposicao_sincronizar_embalagem_wp','SELECT public.reposicao_sincronizar_embalagem_wp(''oben'')','1')) v(fn,cmd,passa) LOOP
     RETURN QUERY SELECT a.fn||' employee', prova.como(f,'authenticated',a.cmd), 'ERR:42501'::text;
     u := prova.como(m,'authenticated',a.cmd);
     -- controle: o master passa do gate (o que vier depois é validação do corpo)
-    RETURN QUERY SELECT a.fn||' master', u, coalesce(a.passa, CASE WHEN u='ERR:42501' THEN 'passar do gate' ELSE u END);
+    RETURN QUERY SELECT a.fn||' master', u, a.passa;
   END LOOP;
   RETURN QUERY SELECT 'consolidar_demanda_sku service_role'::text, prova.como('','service_role','SELECT public.consolidar_demanda_sku(''OBEN'',''x'',''y'')'), 'ERR:ZR003'::text;
   RETURN QUERY SELECT 'reposicao_sincronizar_embalagem_wp cron'::text, prova.como('','postgres','SELECT public.reposicao_sincronizar_embalagem_wp(''oben'')'), '1'::text;
