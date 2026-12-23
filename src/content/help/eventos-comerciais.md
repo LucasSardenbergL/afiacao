@@ -149,7 +149,7 @@ O desconto efetivo é aditivo: promoção 20% + extra 8% = 28%. Tooltip na tabel
 
 Na tela da campanha, `data_corte_pedido` é o campo "Último dia para pedir". Quando ele é igual à data fim, acompanha a mudança da data fim.
 
-Você pode esticar `data_corte_pedido` e `data_corte_faturamento` quando negociar com Sayerlack, desde que Sayerlack confirme.
+Você pode esticar `data_corte_pedido` e `data_corte_faturamento` quando negociar com Sayerlack, desde que Sayerlack confirme. O último dia para pedir não passa da data fim: para aceitar pedidos depois dela, prorrogue também a data fim.
 
 ---
 
@@ -246,7 +246,7 @@ Expand de cada linha abre drawer lateral com:
 
 ### Gerar ciclo manualmente
 
-Se quiser disparar o ciclo fora do dia agendado (ex: você vai estar ausente no dia previsto), botão "Gerar ciclo oportunidade" no topo direito. Confirma, sistema gera pedidos especiais agora.
+O botão "Gerar ciclo oportunidade", no topo direito, aparece nos dias em que há ciclo (veja "Quando roda"). Use para gerar de novo depois de corrigir um cadastro. Os pedidos de oportunidade ainda pendentes do dia são refeitos, e ajustes não aprovados neles se perdem. Fora desses dias o ciclo não roda.
 
 O ciclo não repete compra: ele calcula quanto ainda resta dos pedidos de oportunidade anteriores (o que foi comprado menos a demanda desde então) e pede só o que falta. Se nada falta, o SKU fica de fora. Detalhes:
 
@@ -265,12 +265,16 @@ O preço do pedido é o custo atual que o sistema conhece para o SKU (em geral o
 
 Automaticamente pelo cron diário, quando:
 
-- `data_corte_pedido` de alguma campanha ativa bate com hoje, OU
-- `data_vigencia` de algum aumento bate com amanhã (hoje é a véspera)
+- é o último dia para pedir de alguma campanha ativa que permite pedido de oportunidade (sem `data_corte_pedido`, vale a data fim), OU
+- é a véspera da `data_vigencia` de algum aumento
+
+Se esse dia cai em fim de semana, feriado nacional ou dia em que o fornecedor não trabalha, o ciclo roda já no último dia útil antes dele e repete até o prazo. O pedido não aprovado expira na manhã seguinte.
 
 Horário fixo: 08:00 BRT.
 
 ### O que gera
+
+Ficam de fora os SKUs que o ciclo normal também não compra: com "Segurar compra" ativo, fora da reposição automática, sem fornecedor, de família não comprada ou inativos. No fornecedor com portal, o SKU sem código do portal também fica fora, porque um só item assim faz o portal recusar o pedido inteiro. O alerta do ciclo diz quantos ficaram fora e por quê. Eles continuam aparecendo na lista de Oportunidades.
 
 Pedidos de compra com `tipo_ciclo = 'oportunidade_promo'` ou `oportunidade_aumento`, separados do ciclo normal. Aparecem em `/admin/reposicao/pedidos` com badge específico.
 

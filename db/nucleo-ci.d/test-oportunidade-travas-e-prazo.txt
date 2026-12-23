@@ -1,0 +1,4 @@
+# O ciclo de oportunidade respeita as travas do ciclo normal, sai na embalagem do portal, não perde o último dia útil e
+# não duplica em execuções simultâneas; cobre os ramos da função VIGENTE que as provas irmãs só exercitam em corpos já
+# substituídos. Controle ANTES mostra o defeito; 36 sabotagens INLINE com o estado real ao fim.
+db/test-oportunidade-travas-e-prazo.sh 56

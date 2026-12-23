@@ -179,7 +179,7 @@ export function DetalhesTab({
                 aria-describedby="promo-corte-pedido-ajuda"
               />
               <p id="promo-corte-pedido-ajuda" className="mt-1 text-xs text-muted-foreground">
-                Depois desse dia a promoção sai das oportunidades e do preço dos pedidos. Vazio: vale até a data fim.
+                Depois desse dia a promoção sai das oportunidades e do preço dos pedidos. Vazio: vale até a data fim. Não pode passar dela.
               </p>
             </div>
           </div>

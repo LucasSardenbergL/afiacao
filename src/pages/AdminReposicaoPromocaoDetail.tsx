@@ -171,6 +171,10 @@ export default function AdminReposicaoPromocaoDetail() {
       if (formCorte && formCorte < formInicio) {
         throw new Error("O último dia para pedir deve ser maior ou igual à data início");
       }
+      // A promoção sai das oportunidades e do preço na data fim: um corte depois dela prometia dias que não existem.
+      if (formCorte && formCorte > formFim) {
+        throw new Error("O último dia para pedir não pode passar da data fim. Para estender a promoção, mude a data fim");
+      }
       if (!formNome.trim()) throw new Error("Nome obrigatório");
 
       if (isNew) {

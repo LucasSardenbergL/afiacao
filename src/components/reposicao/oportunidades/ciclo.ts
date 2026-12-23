@@ -51,3 +51,15 @@ export function descreverMotivo(motivo: string | null): string {
   if (!motivo) return "motivo não informado";
   return MOTIVOS[motivo] ?? motivo;
 }
+
+/**
+ * Eventos (campanhas + aumentos) que pedem o ciclo hoje, da RPC `ciclo_oportunidade_eventos` (lista de 1 linha).
+ * Forma inesperada LANÇA: virar 0 diria "Sem ciclo hoje" no último dia para comprar.
+ */
+export function contarEventosDoCiclo(data: unknown): number {
+  const linha = Array.isArray(data) && data.length === 1 ? (data[0] as Record<string, unknown> | null) : null;
+  const campanhas = numOuNull(linha?.campanhas);
+  const aumentos = numOuNull(linha?.aumentos);
+  if (campanhas == null || aumentos == null) throw new Error("ciclo_oportunidade_eventos respondeu num formato inesperado");
+  return campanhas + aumentos;
+}
