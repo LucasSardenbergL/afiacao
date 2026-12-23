@@ -4,7 +4,7 @@
  * método que escreva no Omie nem que faça UPDATE em `nfe_recebimentos` — a garantia é do tipo.
  */
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
-import { impressaoDaLeitura, IMPRESSAO_VERSAO, leituraConclusiva } from "./aceite.ts";
+import { impressaoDaEvidencia } from "./aceite.ts";
 import { LOCK_TTL_MIN, TETO_SINCRONO_MS, type LinhaLedger, type OmieCallResult, type Posse, type RespostaFluxo } from "./fluxo.ts";
 import { type LeituraJuiz, leituraParaJuiz, type ResultadoJuiz } from "./juiz.ts";
 import { classificarRespostaOmie, type Credenciais, decidirAcaoRecebimento, ehRedundante, extrairEstadoConsulta, validarIdentidade } from "./regras.ts";
@@ -132,11 +132,7 @@ export async function confirmarNfe(pedido: PedidoCron, deps: DepsConfirmacao): P
     let evidenciaPerdida = false;
     if (est.cRecebido === "S" && ident.ok) {
       try {
-        const itens = leituraConclusiva(est);
-        await registrar("omie_recebida_vista", {
-          origem: "cron", etapa: est.cEtapa,
-          ...(itens ? { impressao: await impressaoDaLeitura(itens), impressao_versao: IMPRESSAO_VERSAO } : {}),
-        });
+        await registrar("omie_recebida_vista", { origem: "cron", etapa: est.cEtapa, ...(await impressaoDaEvidencia(est, cls.sucesso)) });
       } catch (e) {
         console.error("[omie-nfe-recebimento] cron: evidência de recebida não gravou:", msgErro(e));
         evidenciaPerdida = true;
@@ -153,6 +149,16 @@ export async function confirmarNfe(pedido: PedidoCron, deps: DepsConfirmacao): P
     if (!ident.ok) return await fechar("sem_verificacao", ident.erro ?? "identidade não confere");
 
     const situacao = decidirAcaoRecebimento(est);
+    // A saída de NF cancelada conta quanto tempo o Omie a mostra assim SEM leitura diferente no meio
+    // (`nfe_leitura_omie_desde`): a cancelada deixa a evidência, e a que não é cancelada nem recebida deixa `consultar`.
+    if (situacao !== "recebida") {
+      try {
+        if (situacao === "cancelada") await registrar("omie_cancelada_vista", { origem: "cron", chave: reserva.chaveAcesso, nIdReceb, recebido: est.cRecebido, etapa: est.cEtapa });
+        else await registrar("consultar", { origem: "cron", situacao });
+      } catch (e) {
+        return await fechar("sem_verificacao", `o app não registrou o que o Omie mostrou (${msgErro(e)})`);
+      }
+    }
     if (situacao === "cancelada") return await fechar("cancelada", "NF cancelada no Omie");
     if (situacao !== "recebida") return await fechar("nao_recebida", `o Omie ainda não mostra recebida (${situacao})`);
     try {

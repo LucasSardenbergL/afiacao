@@ -331,7 +331,7 @@ function criarRepo(
       const { data, error } = await supabase.rpc("aceitar_divergencia_recebimento_nfe", {
         p_nfe_id: nfeId, p_lock_ts: posse.lockTs, p_epoca: posse.epoca, p_execucao_id: execucao.execucaoId, p_tentativa: tentativa,
         p_justificativa: pedido.justificativa, p_impressao: pedido.impressao, p_impressao_versao: pedido.impressaoVersao,
-        p_lido: pedido.lido, p_executado_por: execucao.executadoPor, p_versao: VERSAO,
+        p_lido: pedido.lido, p_executado_por: execucao.executadoPor, p_versao: VERSAO, p_ciente_incompleta: pedido.cienteIncompleta,
       });
       if (error) {
         // Só o código do banco prova a recusa. Qualquer outra falha pode ter gravado: lança, e a tela consulta de novo.
@@ -343,6 +343,27 @@ function criarRepo(
       const r = objeto(data);
       if (!r || r.status !== "efetivado" || typeof r.concluir_sem_desfecho !== "boolean") throw new Error("aceitar_divergencia_recebimento_nfe: resposta fora do contrato");
       return { tipo: "aceito", concluirSemDesfecho: r.concluir_sem_desfecho };
+    },
+    async encerrarCancelada(posse, tentativa, justificativa) {
+      const { data, error } = await supabase.rpc("encerrar_nfe_cancelada_omie", {
+        p_nfe_id: nfeId, p_lock_ts: posse.lockTs, p_epoca: posse.epoca, p_execucao_id: execucao.execucaoId, p_tentativa: tentativa,
+        p_justificativa: justificativa, p_executado_por: execucao.executadoPor, p_versao: VERSAO,
+      });
+      if (error) {
+        // Como no aceite: só o código do banco prova a recusa.
+        const codigo = (error as { code?: string }).code ?? "";
+        if (/^RCB[0-9]{2}$/.test(codigo) || codigo === "22023") return { tipo: "recusado", codigo, erro: error.message };
+        throw new Error(`encerrar_nfe_cancelada_omie: ${error.message}`);
+      }
+      if (data === null) return null;
+      if (objeto(data)?.status !== "descartado") throw new Error("encerrar_nfe_cancelada_omie: resposta fora do contrato");
+      return { tipo: "encerrada" };
+    },
+    async leituraDesde(situacao) {
+      const { data, error } = await supabase.rpc("nfe_leitura_omie_desde", { p_nfe_id: nfeId, p_situacao: situacao });
+      if (error) throw new Error(`nfe_leitura_omie_desde: ${error.message}`);
+      if (data !== null && typeof data !== "string") throw new Error("nfe_leitura_omie_desde: resposta fora do contrato");
+      return data;
     },
     ...criarTregua(supabase, execucao.execucaoId),
     async lerNfe() {

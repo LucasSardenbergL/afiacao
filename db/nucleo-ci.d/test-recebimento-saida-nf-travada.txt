@@ -1,0 +1,4 @@
+# Recebimento — saída para NF travada (db/2026-12-24-recebimento-saida-nf-travada.sql): encerramento de NF cancelada no
+# Omie e aceite de leitura incompleta. Só master, com leitura desta execução e 60 min de repetição sem leitura
+# diferente no meio (RCB34); marca, estado final e ledger só pela RPC; ACL por allowlist; PRE exige o corante antes.
+db/test-recebimento-saida-nf-travada.sh 94 falsificar=44
