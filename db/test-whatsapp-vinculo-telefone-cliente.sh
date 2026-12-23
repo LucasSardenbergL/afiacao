@@ -78,72 +78,72 @@ cli() { q "SELECT COALESCE(public.whatsapp_cliente_do_telefone(${1})::text, 'NUL
 
 cenarios() {
   limpa; perfil "$C1" '(37) 99999-0001'
-  eq "$1 B1 celular único no cadastro ⇒ o titular" "$(cli "'37999990001'")" "$C1"
-  eq "$1 B2 chave sem o 9 (variante simétrica) ⇒ o mesmo titular" "$(cli "'3799990001'")" "$C1"
+  eq "B1 $1 celular único no cadastro ⇒ o titular" "$(cli "'37999990001'")" "$C1"
+  eq "B2 $1 chave sem o 9 (variante simétrica) ⇒ o mesmo titular" "$(cli "'3799990001'")" "$C1"
   limpa; perfil "$C1" '(37) 9999-0001'
-  eq "$1 B3 cadastro antigo sem o 9, chave com o 9 ⇒ o titular" "$(cli "'37999990001'")" "$C1"
+  eq "B3 $1 cadastro antigo sem o 9, chave com o 9 ⇒ o titular" "$(cli "'37999990001'")" "$C1"
   # Codex P1 (falso positivo 1): estrangeiro nunca vira o BR de DDD igual ao DDI
   limpa; perfil "$C2" '+33 9 87 65 43 21'
-  eq "$1 B4 cadastro +33 9 87 65 43 21 NÃO casa (33) 98765-4321" "$(cli "'33987654321'")" "NULO"
+  eq "B4 $1 cadastro +33 9 87 65 43 21 NÃO casa (33) 98765-4321" "$(cli "'33987654321'")" "NULO"
   # Codex P1 (falso positivo 2): fixo nunca casa celular
   limpa; perfil "$C2" '(37) 3222-0001'
-  eq "$1 B5 cadastro fixo (37) 3222-0001 NÃO casa o celular (37) 93222-0001" "$(cli "'37932220001'")" "NULO"
-  eq "$1 B6 fixo casa o PRÓPRIO fixo" "$(cli "'3732220001'")" "$C2"
+  eq "B5 $1 cadastro fixo (37) 3222-0001 NÃO casa o celular (37) 93222-0001" "$(cli "'37932220001'")" "NULO"
+  eq "B6 $1 fixo casa o PRÓPRIO fixo" "$(cli "'3732220001'")" "$C2"
   # cadastro duplicado (aliases fiscais do grupo): ambíguo ⇒ sem vínculo
   limpa; perfil "$C1" '(37) 99999-0001'; perfil "$C2" '37 99999-0001'
-  eq "$1 B7 dois cadastros com o mesmo celular ⇒ sem vínculo" "$(cli "'37999990001'")" "NULO"
+  eq "B7 $1 dois cadastros com o mesmo celular ⇒ sem vínculo" "$(cli "'37999990001'")" "NULO"
   limpa; perfil "$C1" '(37) 99999-0001'; perfil "$C2" '(37) 9999-0001'
-  eq "$1 B8 dois cadastros nas variantes do 9 ⇒ sem vínculo" "$(cli "'37999990001'")" "NULO"
+  eq "B8 $1 dois cadastros nas variantes do 9 ⇒ sem vínculo" "$(cli "'37999990001'")" "NULO"
   # vínculos LARGOS só vetam
   limpa; perfil "$C1" '(37) 99999-0001'; q "INSERT INTO public.customer_contacts (customer_user_id, phone) VALUES ('$C2', '37999990001')" >/dev/null
-  eq "$1 B9 comprador de OUTRO cliente na linha ⇒ sem vínculo" "$(cli "'37999990001'")" "NULO"
+  eq "B9 $1 comprador de OUTRO cliente na linha ⇒ sem vínculo" "$(cli "'37999990001'")" "NULO"
   limpa; perfil "$C1" '(37) 99999-0001'; perfil "$C2" '55 37 99999 0001'
-  eq "$1 B10 outro cadastro em formato largo (DDI sem +) ⇒ sem vínculo" "$(cli "'37999990001'")" "NULO"
+  eq "B10 $1 outro cadastro em formato largo (DDI sem +) ⇒ sem vínculo" "$(cli "'37999990001'")" "NULO"
   limpa; perfil "$C1" '(37) 99999-0001'; q "INSERT INTO public.customer_contacts (customer_user_id, phone) VALUES ('$C1', '(37) 99999-0001')" >/dev/null
-  eq "$1 B11 comprador do PRÓPRIO cliente não veta" "$(cli "'37999990001'")" "$C1"
+  eq "B11 $1 comprador do PRÓPRIO cliente não veta" "$(cli "'37999990001'")" "$C1"
   limpa; perfil "$C1" '(37) 99999-0001'
   q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id) VALUES ('3799990001', '$C2')" >/dev/null
-  eq "$1 B12 conversa da variante ligada a OUTRO cliente ⇒ sem vínculo" "$(cli "'37999990001'")" "NULO"
+  eq "B12 $1 conversa da variante ligada a OUTRO cliente ⇒ sem vínculo" "$(cli "'37999990001'")" "NULO"
   # chave fora do contrato
   limpa; perfil "$C1" '(37) 99999-0001'
-  eq "$1 B13 chave estrangeira ⇒ NULL" "$(cli "'+33987654321'")" "NULO"
-  eq "$1 B14 chave NULL ⇒ NULL" "$(cli "NULL")" "NULO"
-  eq "$1 B15 chave não canônica (com máscara) ⇒ NULL" "$(cli "'(37) 99999-0001'")" "NULO"
+  eq "B13 $1 chave estrangeira ⇒ NULL" "$(cli "'+33987654321'")" "NULO"
+  eq "B14 $1 chave NULL ⇒ NULL" "$(cli "NULL")" "NULO"
+  eq "B15 $1 chave não canônica (com máscara) ⇒ NULL" "$(cli "'(37) 99999-0001'")" "NULO"
   limpa; perfil "$C1" '(20) 99999-0001'
-  eq "$1 B16 DDD inexistente ⇒ NULL" "$(cli "'20999990001'")" "NULO"
+  eq "B16 $1 DDD inexistente ⇒ NULL" "$(cli "'20999990001'")" "NULO"
   # série 6: o número curto pode ser fixo de outra pessoa ⇒ só a chave exata prova
   limpa; perfil "$C2" '(37) 6123-4567'
-  eq "$1 B17 cadastro (37) 6123-4567 NÃO casa o celular (37) 96123-4567" "$(cli "'37961234567'")" "NULO"
-  eq "$1 B18 série 6 casa o PRÓPRIO número" "$(cli "'3761234567'")" "$C2"
+  eq "B17 $1 cadastro (37) 6123-4567 NÃO casa o celular (37) 96123-4567" "$(cli "'37961234567'")" "NULO"
+  eq "B18 $1 série 6 casa o PRÓPRIO número" "$(cli "'3761234567'")" "$C2"
   limpa; perfil "$C1" '(37) 96123-4567'
-  eq "$1 B19 celular 96… casa a própria chave" "$(cli "'37961234567'")" "$C1"
-  eq "$1 B20 celular 96… NÃO casa a chave curta (37) 6123-4567" "$(cli "'3761234567'")" "NULO"
+  eq "B19 $1 celular 96… casa a própria chave" "$(cli "'37961234567'")" "$C1"
+  eq "B20 $1 celular 96… NÃO casa a chave curta (37) 6123-4567" "$(cli "'3761234567'")" "NULO"
   limpa; perfil "$C1" '(37) 96123-4567'; perfil "$C2" '(37) 6123-4567'
-  eq "$1 B21 os dois cadastrados: a série 6 ainda VETA ⇒ sem vínculo" "$(cli "'37961234567'")" "NULO"
+  eq "B21 $1 os dois cadastrados: a série 6 ainda VETA ⇒ sem vínculo" "$(cli "'37961234567'")" "NULO"
   limpa; perfil "$C1" '(37) 7123-4567'
-  eq "$1 B22 série 7 sem o 9 segue provando o celular (vizinho da fronteira)" "$(cli "'37971234567'")" "$C1"
+  eq "B22 $1 série 7 sem o 9 segue provando o celular (vizinho da fronteira)" "$(cli "'37971234567'")" "$C1"
 
   echo "  ── inbound (whatsapp_inbound_registrar cria a conversa com o vínculo da RPC)"
   limpa; perfil "$C1" '(37) 99999-0001'
   q "INSERT INTO public.carteira_assignments (customer_user_id, owner_user_id) VALUES ('$C1', '$S')" >/dev/null
   q "SELECT 1 FROM public.whatsapp_inbound_registrar('w1', '5537999990001', 'text', 'oi', NULL, NULL, 'Fulano', true)" >/dev/null
-  eq "$1 C1 inbound: titular único ⇒ cliente + operador da carteira" \
+  eq "C1 $1 inbound: titular único ⇒ cliente + operador da carteira" \
      "$(q "SELECT COALESCE(customer_user_id::text,'NULO') || '|' || COALESCE(assigned_operator_id::text,'NULO') FROM public.whatsapp_conversations WHERE phone_key = '37999990001'")" "$C1|$S"
   limpa; perfil "$C1" '(37) 99999-0001'; perfil "$C2" '(37) 99999-0001'
   q "SELECT 1 FROM public.whatsapp_inbound_registrar('w2', '5537999990001', 'text', 'oi', NULL, NULL, 'Fulano', true)" >/dev/null
-  eq "$1 C2 inbound: cadastro duplicado ⇒ conversa sem cliente" \
+  eq "C2 $1 inbound: cadastro duplicado ⇒ conversa sem cliente" \
      "$(q "SELECT COALESCE(customer_user_id::text,'NULO') FROM public.whatsapp_conversations WHERE phone_key = '37999990001'")" "NULO"
   limpa; perfil "$C2" '(37) 3222-0001'
   q "SELECT 1 FROM public.whatsapp_inbound_registrar('w3', '5537932220001', 'text', 'oi', NULL, NULL, 'Fulano', true)" >/dev/null
-  eq "$1 C3 inbound: fixo cadastrado não vira dono do celular" \
+  eq "C3 $1 inbound: fixo cadastrado não vira dono do celular" \
      "$(q "SELECT COALESCE(customer_user_id::text,'NULO') FROM public.whatsapp_conversations WHERE phone_key = '37932220001'")" "NULO"
   limpa; perfil "$C2" '+33 9 87 65 43 21'
   q "SELECT 1 FROM public.whatsapp_inbound_registrar('w4', '5533987654321', 'text', 'oi', NULL, NULL, 'Fulano', true)" >/dev/null
-  eq "$1 C4 inbound: cadastro francês não vira dono do (33) 98765-4321" \
+  eq "C4 $1 inbound: cadastro francês não vira dono do (33) 98765-4321" \
      "$(q "SELECT COALESCE(customer_user_id::text,'NULO') FROM public.whatsapp_conversations WHERE phone_key = '33987654321'")" "NULO"
   limpa; perfil "$C2" '(37) 6123-4567'
   q "SELECT 1 FROM public.whatsapp_inbound_registrar('w5', '5537961234567', 'text', 'oi', NULL, NULL, 'Fulano', true)" >/dev/null
-  eq "$1 C5 inbound: fixo da série 6 não vira dono do celular 96…" \
+  eq "C5 $1 inbound: fixo da série 6 não vira dono do celular 96…" \
      "$(q "SELECT COALESCE(customer_user_id::text,'NULO') FROM public.whatsapp_conversations WHERE phone_key = '37961234567'")" "NULO"
 }
 echo "── ZONA B/C — vínculo estrito e único"
@@ -154,47 +154,60 @@ q "SELECT pg_get_functiondef('$CLI'::regprocedure)" > "$SAB/cli.sql"
 q "SELECT pg_get_functiondef('$REG'::regprocedure)" > "$SAB/reg.sql"
 restaura() { P -q -f "$SAB/cli.sql" >/dev/null; P -q -f "$SAB/reg.sql" >/dev/null
   eq "  restaurado ($1)" "$(md5de "$REG")|$(md5de "$CLI")" "$MD5_REG|$MD5_CLI"; }
-sabota() { # <rótulo> → roda os cenários em silêncio e exige ≥1 vermelho
+# Roda os cenários em silêncio e devolve em ROSTO os rótulos vermelhos (1ª palavra de cada assert, juntada por bad())
+roda_quieto() {
   # shellcheck disable=SC2034  # QUIETO é lido por ok()/bad(), definidos no setup carregado por "."
-  QUIETO=1; local p0=$PASS f0=$FAIL; cenarios "SAB"; local falhas=$((FAIL - f0)); PASS=$p0; FAIL=$f0
+  QUIETO=1; local p0=$PASS f0=$FAIL; VERMELHOS=""; cenarios "$1"; ROSTO="${VERMELHOS#|}"; PASS=$p0; FAIL=$f0
   # shellcheck disable=SC2034
   QUIETO=0
-  if [ "$falhas" -gt 0 ]; then ok "$1 fica VERMELHO ($falhas falha(s))"; else bad "$1 passou — a prova não discrimina"; fi
 }
+# Exige EXATAMENTE os vermelhos declarados: a menos = camada que não discrimina; a mais = caiu por outro motivo
+# (função quebrada, por exemplo). "Algum vermelho" aprovava os dois.
+sabota() { # <rótulo> <cenários esperados, separados por |>
+  roda_quieto "SAB"
+  if [ "$ROSTO" = "$2" ]; then ok "$1 fica VERMELHO exatamente em $2"
+  else bad "$1 — vermelhos esperados [$2], vieram [${ROSTO:-nenhum}]"; fi
+}
+# controle ANTES da 1ª sabotagem, pelo MESMO caminho (corpos regravados por restaura): sem ele, um cenário já vermelho
+# contaria como mérito da sabotagem
+restaura "controle"
+roda_quieto "CTL0"
+[ -z "$ROSTO" ] || { echo "❌ controle vermelho em $ROSTO: a falsificação não roda"; exit 1; }
+ok "D0 controle: sem sabotagem, nenhum cenário vermelho"
 # D1: a regra antiga (variantes LARGAS, primeiro casamento)
 q "CREATE OR REPLACE FUNCTION public.whatsapp_cliente_do_telefone(p_chave text) RETURNS uuid
    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS \$f\$
    SELECT pr.user_id FROM public.profiles pr WHERE pr.phone IS NOT NULL
       AND public.whatsapp_phone_candidates(pr.phone) && public.whatsapp_phone_candidates(p_chave)
     ORDER BY pr.user_id LIMIT 1 \$f\$" >/dev/null
-sabota "D1 primeiro casamento largo (regra antiga)"; restaura D1
+sabota "D1 primeiro casamento largo (regra antiga)" "B4|B5|B7|B8|B9|B10|B12|B15|B16|B17|B20|B21|C2|C3|C4|C5"; restaura D1
 # D2: titular pela variante LARGA (whatsapp_phone_candidates) em vez da chave estrita
 alheio "$CLI" 'private.whatsapp_consentimento_chave(pr.phone) = ANY (v.var)' 'public.whatsapp_phone_candidates(pr.phone) && public.whatsapp_phone_candidates(p_chave)'
-sabota "D2 titular por variante larga"; restaura D2
+sabota "D2 titular por variante larga" "B4|B5|C3|C4"; restaura D2
 # D3: sem o veto dos vínculos largos
 alheio "$CLI" 'AND NOT EXISTS (SELECT 1 FROM largo l WHERE l.u <> (SELECT t.u FROM titular t))' ''
-sabota "D3 sem veto dos vínculos largos"; restaura D3
+sabota "D3 sem veto dos vínculos largos" "B9|B10|B12|B21"; restaura D3
 # D4: sem exigir titular único (pega o menor)
 alheio "$CLI" 'WHEN (SELECT count(*) FROM titular) = 1' 'WHEN (SELECT count(*) FROM titular) >= 1'
 alheio "$CLI" 'THEN (SELECT t.u FROM titular t)' 'THEN (SELECT min(t.u::text)::uuid FROM titular t)'
 alheio "$CLI" 'WHERE l.u <> (SELECT t.u FROM titular t)' 'WHERE l.u NOT IN (SELECT t.u FROM titular t)'
-sabota "D4 sem unicidade do titular"; restaura D4
+sabota "D4 sem unicidade do titular" "B7|B8|C2"; restaura D4
 # D5: só a chave exata (sem a variante simétrica do 9) — recall legítimo
 alheio "$CLI" '= ANY (v.var)' '= p_chave'
-sabota "D5 sem a variante simétrica do 9"; restaura D5
+sabota "D5 sem a variante simétrica do 9" "B2|B3|B22"; restaura D5
 # D6: o registrar com o SELECT antigo (a RPC certa, mas o inbound não a usa)
 alheio "$REG" 'v_cliente := public.whatsapp_cliente_do_telefone(v_chave);' 'SELECT pr.user_id INTO v_cliente FROM public.profiles pr WHERE pr.phone IS NOT NULL AND public.whatsapp_phone_candidates(pr.phone) && public.whatsapp_phone_candidates(v_chave) ORDER BY pr.user_id LIMIT 1;'
-sabota "D6 inbound com o primeiro casamento"; restaura D6
+sabota "D6 inbound com o primeiro casamento" "C2|C3|C4|C5"; restaura D6
 # D9: sem a guarda da série 6. Exige o valor ERRADO exato, não "algum vermelho" (função quebrada também daria vermelho)
 alheio "$CLI" "OR left(right(p_chave, 8), 1) <> '6')" 'OR true)'
 limpa; perfil "$C2" '(37) 6123-4567'
 eq "D9 sem a guarda, o fixo da série 6 volta a casar o celular" "$(cli "'37961234567'")" "$C2"
-sabota "D9b sem a guarda da série 6"; restaura D9
+sabota "D9b sem a guarda da série 6" "B17|B20|C5"; restaura D9
 # D10: a guarda larga demais (nenhuma variante prova) mata o recall legítimo da série 7-9
 alheio "$CLI" "<> '6')" "NOT IN ('6','7','8','9'))"
 limpa; perfil "$C1" '(37) 7123-4567'
 eq "D10 guarda larga demais perde a série 7" "$(cli "'37971234567'")" "NULO"
-sabota "D10b guarda larga demais"; restaura D10
+sabota "D10b guarda larga demais" "B2|B3|B22"; restaura D10
 cenarios "CTL"   # controle verde na mesma invocação
 # D7: a PÓS pega um corpo errado (espelho da migration, nunca supabase/migrations/)
 python3 - "$SERIE6" "$SAB/sab.sql" <<'PY'

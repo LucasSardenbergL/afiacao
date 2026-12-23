@@ -6,9 +6,9 @@ function assertEquals(a: unknown, b: unknown) {
 
 const U = "c1000000-0000-0000-0000-000000000001";
 const fixo = (data: unknown, error: unknown = null) => {
-  const chamadas: number[] = [];
-  const rpc = () => {
-    chamadas.push(1);
+  const chamadas: string[] = [];
+  const rpc = (chave: string) => {
+    chamadas.push(chave);
     return Promise.resolve({ data, error });
   };
   return { rpc, chamadas };
@@ -17,7 +17,7 @@ const fixo = (data: unknown, error: unknown = null) => {
 Deno.test("titular único ⇒ o cliente, com UMA leitura", async () => {
   const { rpc, chamadas } = fixo(U);
   assertEquals(await clienteDoTelefone(rpc, "37999990001"), { cliente: U });
-  assertEquals(chamadas.length, 1);
+  assertEquals(chamadas, ["37999990001"]); // a chave conferida no guard é a entregue à leitura
 });
 
 Deno.test("RPC devolve NULL (ambíguo/sem titular) ⇒ sem vínculo", async () => {
@@ -32,7 +32,7 @@ Deno.test("chave estrangeira nem consulta o banco", async () => {
 
 Deno.test("erro da RPC ⇒ erro (nunca 'sem cliente')", async () => {
   const r = await clienteDoTelefone(fixo(null, { message: "timeout" }).rpc, "37999990001");
-  assertEquals("erro" in r && r.erro, "vínculo: falha ao ler whatsapp_cliente_do_telefone");
+  assertEquals("erro" in r && r.erro, "vínculo: falha ao ler whatsapp_cliente_do_telefone (?)");
 });
 
 Deno.test("exceção da RPC ⇒ erro", async () => {

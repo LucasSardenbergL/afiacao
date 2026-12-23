@@ -15,7 +15,9 @@ export const respostaSonda = criarRespostaSonda("whatsapp-disparo-rota");
 // (data_divergente): conferida a cada cliente e de novo antes de reservar; a recusa da reserva também encerra.
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
 // v1.4 (2026-12-22) — 429 virada_do_dia da send-template ⇒ pulado/virada_do_dia e o lote para (nunca incerto).
-export const VERSAO = "v1.4-virada-do-dia-propria";
+// v1.5 (2026-12-23, revisão do Fable) — data_divergente e prazo_divergente na reserva final param o lote na hora; reserva
+// presa na virada do dia aparece no motivo do ledger (…:reserva_presa).
+export const VERSAO = "v1.5-virada-para-o-lote";
 
 /** O que um disparo (não-sonda) faz — citado no erro de sonda ambígua. */
 export const EFEITO =

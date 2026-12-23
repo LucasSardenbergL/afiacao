@@ -169,6 +169,18 @@ Deno.test("resposta do envio: recusa da reserva comum (vaga) pula — chave/temp
   assertEquals([ch.decisao, ch.motivo, ch.parar], ["pulado", "vaga_recusada:chave_desligada", true]);
   const pi = classificarRespostaEnvio(409, { error: "vaga_recusada", motivo: "fora_do_piloto" });
   assertEquals([pi.decisao, pi.parar], ["pulado", false]);
+  // o dia/prazo é do LOTE (dataRota e prazo únicos por execução): o próximo cliente recusaria igual
+  for (const m of ["data_divergente", "prazo_divergente"]) {
+    const d = classificarRespostaEnvio(409, { error: "vaga_recusada", motivo: m, reserva_liberada: true });
+    assertEquals([d.decisao, d.motivo, d.parar], ["pulado", `vaga_recusada:${m}`, true]);
+  }
+  // recusas de UM cliente não param o lote
+  for (const m of ["cliente_divergente", "conversa_sem_cliente", "conversa_divergente", "destino_divergente", "proposta_incerta_em_voo"]) {
+    assertEquals(classificarRespostaEnvio(409, { error: "vaga_recusada", motivo: m }).parar, false);
+  }
+  // reserva não liberada: nada saiu (pulado, nunca enviado nem incerto), mas o ledger diz que ficou presa
+  const presa = classificarRespostaEnvio(409, { error: "vaga_recusada", motivo: "data_divergente", reserva_liberada: false });
+  assertEquals([presa.decisao, presa.motivo, presa.parar], ["pulado", "vaga_recusada:data_divergente:reserva_presa", true]);
   const cap = classificarRespostaEnvio(429, { error: "cap_meta" });
   assertEquals([cap.decisao, cap.motivo, cap.parar], ["pulado", "cap_meta", true]);
 });
