@@ -100,6 +100,10 @@ CV_FUNCOES=(classificar_clientes_fornecedores aplicar_exclusao_fornecedores reve
 cv_antes_da_cadeia() {
   cv_predecessora_view db/fixtures/universo-pedidos-predecessoras-prod-20261001.sql public.v_grupo_comercial \
     73de52bd7737a62d2828589f97661e9a
+  # A 20261223230000 entra pela farmer_client_scores e lê, em private.perfil_proprio_editavel, a tabela que
+  # a 20261127120000 (fora da cadeia: não toca objeto guardado) criou. Só a coluna que ela lê.
+  P -v ON_ERROR_STOP=1 -q -c 'CREATE TABLE public.funcionario_desligamentos (user_id uuid NOT NULL)' \
+    -c 'ALTER TABLE public.funcionario_desligamentos ENABLE ROW LEVEL SECURITY'
 }
 # shellcheck disable=SC2034  # consumida pelo db/lib/corpo-vivo.sh, que o shellcheck sem -x não segue
 CV_TABELAS=(cliente_classificacao fornecedor_excecao carteira_assignments sales_orders customer_visit_scores
