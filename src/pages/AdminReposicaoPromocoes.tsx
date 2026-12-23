@@ -10,6 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { EMPRESA, ALL, ESTADOS, type CampanhaComContagem } from "@/components/reposicao/promocoes/types";
 import { useUploadPromocoes } from "@/components/reposicao/promocoes/useUploadPromocoes";
+import { AvisoSoMaster } from "@/components/reposicao/AvisoSoMaster";
+import { MOTIVO_SO_MASTER } from "@/components/reposicao/escrita-compras";
 import { CampanhasFiltros } from "@/components/reposicao/promocoes/CampanhasFiltros";
 import { CampanhasTable } from "@/components/reposicao/promocoes/CampanhasTable";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
@@ -136,6 +138,14 @@ export default function AdminReposicaoPromocoes() {
 
   // ============ UPLOAD MULTIPLO ============
   const upload = useUploadPromocoes(() => void invalidarMercado(qc));
+  // Upload por imagem é só do master: quem não é vê a lista, e o atalho do estado vazio explica em vez de abrir.
+  const abrirUpload = () => {
+    if (!upload.podeEnviar) {
+      toast.error(`${MOTIVO_SO_MASTER}.`);
+      return;
+    }
+    setUploadOpen(true);
+  };
 
   const fecharModal = () => {
     if (upload.processando) return;
@@ -169,7 +179,8 @@ export default function AdminReposicaoPromocoes() {
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={() => setUploadOpen(true)}>
+          {!upload.podeEnviar && <AvisoSoMaster />}
+          <Button size="sm" onClick={abrirUpload} disabled={!upload.podeEnviar}>
             <Upload className="h-4 w-4" /> Upload PDF/imagem
           </Button>
           <Button
@@ -261,7 +272,7 @@ export default function AdminReposicaoPromocoes() {
             grupos={grupos}
             isCollapsed={isCollapsed}
             toggleMes={toggleMes}
-            onOpenUpload={() => setUploadOpen(true)}
+            onOpenUpload={abrirUpload}
             onNavigate={(id) => navigate(`/admin/reposicao/promocoes/${id}`)}
           />
           </ListaEmBusca>

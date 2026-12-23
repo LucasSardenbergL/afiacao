@@ -5,7 +5,10 @@ import { useNavigate } from "react-router-dom";
 import { TrendingUp, Upload, FilePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { toast } from "sonner";
 import { useAumentos } from "@/components/reposicao/aumentos/useAumentos";
+import { AvisoSoMaster } from "@/components/reposicao/AvisoSoMaster";
+import { MOTIVO_SO_MASTER } from "@/components/reposicao/escrita-compras";
 import { AtivosAguardandoBanner } from "@/components/reposicao/aumentos/AtivosAguardandoBanner";
 import { AumentosFiltros } from "@/components/reposicao/aumentos/AumentosFiltros";
 import { AumentosGrupos } from "@/components/reposicao/aumentos/AumentosGrupos";
@@ -35,6 +38,7 @@ export default function AdminReposicaoAumentos() {
     filtroEstado,
     setFiltroEstado,
     campoBusca,
+    podeEnviar,
     uploadOpen,
     setUploadOpen,
     arquivo,
@@ -44,6 +48,14 @@ export default function AdminReposicaoAumentos() {
     resetUpload,
     handleExtrair,
   } = useAumentos();
+  // Upload por imagem é só do master: quem não é vê a lista, e o atalho do estado vazio explica em vez de abrir.
+  const abrirUpload = () => {
+    if (!podeEnviar) {
+      toast.error(`${MOTIVO_SO_MASTER}.`);
+      return;
+    }
+    setUploadOpen(true);
+  };
 
   return (
     <div className={embutido ? "space-y-4" : "container mx-auto p-4 sm:p-6 space-y-6 max-w-7xl"}>
@@ -60,7 +72,8 @@ export default function AdminReposicaoAumentos() {
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={() => setUploadOpen(true)}>
+          {!podeEnviar && <AvisoSoMaster />}
+          <Button size="sm" onClick={abrirUpload} disabled={!podeEnviar}>
             <Upload className="h-4 w-4" /> Upload PDF
           </Button>
           <Button
@@ -119,7 +132,7 @@ export default function AdminReposicaoAumentos() {
               grupos={grupos}
               isCollapsed={isCollapsed}
               onToggleMes={toggleMes}
-              onUploadClick={() => setUploadOpen(true)}
+              onUploadClick={abrirUpload}
               onRowClick={(id) => navigate(`/admin/reposicao/aumentos/${id}`)}
             />
             </ListaEmBusca>

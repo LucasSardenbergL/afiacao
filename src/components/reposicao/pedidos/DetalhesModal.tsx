@@ -17,6 +17,7 @@ import { HistoricoAcoesPanel } from './HistoricoAcoesPanel';
 import { CondicaoPagamentoPanel } from './CondicaoPagamentoPanel';
 import { ItensTable } from './ItensTable';
 import { EmbalagemPanel } from './EmbalagemPanel';
+import { AvisoSoMaster } from '@/components/reposicao/AvisoSoMaster';
 import { RemoverItemDialog, DescontinuarItemDialog, RemoverItensLoteDialog } from './ConfirmacaoDialogs';
 
 /* ─── Detalhes Modal ─── */
@@ -59,6 +60,7 @@ export function DetalhesModal({
     aprovarMutation,
     removerItemMutation,
     descontinuarMutation,
+    somenteLeitura,
     podeEditar,
     podeEditarCondicao,
     podeEditarPreco,
@@ -219,6 +221,7 @@ export function DetalhesModal({
             {motivoBloqueioAprov}
           </p>
         )}
+        {somenteLeitura && <AvisoSoMaster className="justify-end" />}
         <DialogFooter className="gap-2">
           <Button variant="outline" onClick={() => onOpenChange(false)}>Fechar</Button>
           {(podeEditar || podeEditarPreco) && (

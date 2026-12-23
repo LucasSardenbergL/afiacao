@@ -231,6 +231,23 @@ const MAX_TOKENS = 8000;
 const MAX_TOKENS_TRANSCRICAO = 4000;
 
 /**
+ * Erro para o LOG sem a mensagem: classe, código/status e o ponto do `throw` (arquivo:linha do stack).
+ * A mensagem fica de fora porque carrega dado pessoal em mais de um caminho — a falha de rede do Deno
+ * cita a URL (com o termo de busca = nome de cliente), o `SyntaxError` do JSON cita um trecho do body e
+ * as validações de documento citam o documento.
+ */
+function erroSemDado(e: unknown): string {
+  if (!(e instanceof Error)) return `não-Error (${typeof e})`;
+  const extra = e as { code?: unknown; status?: unknown };
+  const partes = [e.name];
+  if (typeof extra.code === "string" || typeof extra.code === "number") partes.push(`code=${extra.code}`);
+  if (typeof extra.status === "number") partes.push(`status=${extra.status}`);
+  const onde = (e.stack ?? "").split("\n").map((l) => l.trim()).filter((l) => l.startsWith("at ")).slice(0, 2);
+  if (onde.length > 0) partes.push(onde.join(" < "));
+  return partes.join(" ");
+}
+
+/**
  * Erro da API da Anthropic → resposta ao vendedor. Compartilhado pelos DOIS passos do modo
  * só-imagem (transcrição e análise): o mesmo status tem o mesmo significado nos dois.
  */
@@ -576,10 +593,12 @@ Deno.serve(async (req) => {
           .select("user_id, name, document")
           .or(ilikeOr(term, "name"))
           .limit(20);
-        if (error) console.error(`Error searching profiles for "${term}":`, error.message);
+        // LGPD: o termo é nome de cliente, e a mensagem do PostgREST ecoa o filtro (PGRST100) — só o código.
+        if (error) console.error(`[analyze-unified-order] busca de perfil falhou (termo de ${term.length} chars):`, error.code || "sem código");
         return (profiles ?? []) as LinhaPerfil[];
       } catch (e) {
-        console.error(`Error searching profiles for "${term}":`, e);
+        // A mensagem de falha de rede do Deno traz a URL, e a URL traz o termo: vai só a classe do erro.
+        console.error(`[analyze-unified-order] busca de perfil lançou (termo de ${term.length} chars):`, erroSemDado(e));
         return [];
       }
     };
@@ -1109,7 +1128,8 @@ Deno.serve(async (req) => {
         validProducts.push(ap);
         continue;
       }
-      console.log(`[analyze-unified-order] Product ID not valid: ${ap.product_id}, trying rescue by codigo="${ap.codigo}" descricao="${ap.descricao}"`);
+      // LGPD: a descrição é texto livre do pedido (devolvido pela IA) — no log fica só o código.
+      console.log(`[analyze-unified-order] Product ID not valid: ${ap.product_id}, trying rescue by codigo="${ap.codigo}"`);
 
       // 1. Código EXATO (igualdade, nunca substring). Se ele não está no pedido do VENDEDOR, quem barra é
       //    `exigirCodigoExato`, adiante: o resgatado vira sugestão como qualquer item sem código exato.
@@ -1151,7 +1171,7 @@ Deno.serve(async (req) => {
 
       if (desfecho.tipo === "ambiguo") {
         itensAmbiguos += 1;
-        console.log(`[analyze-unified-order] Rescue sem código exato para ${ap.codigo}/${ap.descricao}: ${desfecho.candidatos.length} candidato(s) — fica para o vendedor`);
+        console.log(`[analyze-unified-order] Rescue sem código exato para ${ap.codigo}: ${desfecho.candidatos.length} candidato(s) — fica para o vendedor`);
         const n = desfecho.candidatos.length;
         const corte = n > MAX_CANDIDATOS_AMBIGUOS
           ? ` (${MAX_CANDIDATOS_AMBIGUOS} de ${n}: se o certo não está aqui, busque pelo código)`
@@ -1166,7 +1186,7 @@ Deno.serve(async (req) => {
         ));
       } else {
         // 3. Sem candidato: vira sugestão sem product_id, com o motivo.
-        console.log(`[analyze-unified-order] Could not rescue product, moving to suggestions: ${ap.descricao}`);
+        console.log(`[analyze-unified-order] Could not rescue product (codigo="${ap.codigo}"), moving to suggestions`);
         result.suggestions.push({
           type: 'product',
           product_id: '',
@@ -1348,7 +1368,7 @@ Deno.serve(async (req) => {
     // #4413: a IA leu um documento que não dá para ler sem adivinhar — nenhum cliente sai, e a mensagem diz.
     let documentoIlegivel = false;
     if (searchCustomer && result.customer) {
-      console.log(`[analyze-unified-order] AI returned customer: "${result.customer.nome_fantasia}", candidates: ${customerCandidates.length}`);
+      console.log(`[analyze-unified-order] AI returned customer: ${result.customer.nome_fantasia ? "com nome" : "sem nome"}, candidates: ${customerCandidates.length}`);
       
       // Helper: check if two names share significant words
       // IMPORTANT: ignore common business suffixes that would cause false positives
@@ -1452,7 +1472,7 @@ Deno.serve(async (req) => {
       });
 
       if (matchedCandidate) {
-        console.log(`[analyze-unified-order] Customer matched: "${matchedCandidate.nome_fantasia || matchedCandidate.nome}" (user_id: ${matchedCandidate.user_id})`);
+        console.log(`[analyze-unified-order] Customer matched (user_id: ${matchedCandidate.user_id}, codigo_cliente: ${matchedCandidate.codigo_cliente ?? "—"})`);
         validCustomer = {
           nome_fantasia: matchedCandidate.nome_fantasia || matchedCandidate.nome || result.customer.nome_fantasia || "",
           razao_social: matchedCandidate.razao_social || matchedCandidate.nome || "",
@@ -1464,12 +1484,8 @@ Deno.serve(async (req) => {
           user_id: matchedCandidate.user_id || null,
         };
       } else if (!semIdentidadeConfiavel && result.customer.nome_fantasia) {
-        console.log(`[analyze-unified-order] No direct match, trying broader search for: "${result.customer.nome_fantasia}"`);
-        // Log all candidates for debugging
-        for (const c of customerCandidates.slice(0, 10)) {
-          const cn = c.nome_fantasia || c.nome || 'N/A';
-          console.log(`[analyze-unified-order] Candidate: "${cn}"`);
-        }
+        // LGPD: nem o nome que a IA leu nem os nomes dos candidatos vão ao log — só a contagem.
+        console.log(`[analyze-unified-order] No direct match, trying broader search among ${customerCandidates.length} candidate(s)`);
         
         const bestMatch = customerCandidates.find((c) => {
           if (docConflita(c)) return false;
@@ -1480,7 +1496,7 @@ Deno.serve(async (req) => {
         });
         
         if (bestMatch) {
-          console.log(`[analyze-unified-order] Broader match found: "${bestMatch.nome_fantasia || bestMatch.nome}"`);
+          console.log(`[analyze-unified-order] Broader match found (user_id: ${bestMatch.user_id ?? "—"}, codigo_cliente: ${bestMatch.codigo_cliente ?? "—"})`);
           validCustomer = {
             nome_fantasia: bestMatch.nome_fantasia || bestMatch.nome || "",
             razao_social: bestMatch.razao_social || bestMatch.nome || "",
@@ -1563,7 +1579,9 @@ Deno.serve(async (req) => {
     });
 
   } catch (error) {
-    console.error("analyze-unified-order error:", error);
+    // O objeto inteiro levava a mensagem, e a mensagem pode trazer dado (URL com o termo, trecho do body
+    // num SyntaxError, documento num erro de validação). A classe e o ponto do `throw` bastam para achar.
+    console.error("analyze-unified-order error:", erroSemDado(error));
     return new Response(JSON.stringify({ error: "Erro ao processar solicitação" }), {
       status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
     });

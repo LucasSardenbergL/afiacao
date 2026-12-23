@@ -10,6 +10,7 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { authorizeCronOrStaff, corsHeaders } from '../_shared/auth.ts';
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { exigirLeitura, FalhaLeituraCritica } from '../_shared/leitura-critica.ts';
 import { STATUS_NAO_VENDA_POSTGREST } from '../_shared/universo-pedidos.ts';
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
@@ -540,6 +541,9 @@ Deno.serve(async (req) => {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   }
+  // Compras e recálculo são do MASTER (scanner lote 8): cron e service_role seguem, employee para aqui.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, "recalcular score de visita");
+  if (recusaMaster) return recusaMaster;
 
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,

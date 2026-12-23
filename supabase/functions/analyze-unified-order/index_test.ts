@@ -68,6 +68,8 @@ let respostaAnalise: Record<string, unknown> = { products: [], services: [], sug
 let perfisBanco: unknown[] = [PERFIL];
 /** `null` = o Omie responde sem corpo (o caso "não sei"); lista = `clientes_cadastro`. */
 let omieClientes: unknown[] | null = null;
+/** `true` = a busca de perfil responde o 400 do PostgREST (LGPD log). */
+let falhaPerfis = false;
 
 h.responderForaDoGate((r) => {
   const url = new URL(r.url);
@@ -79,6 +81,13 @@ h.responderForaDoGate((r) => {
     case "/rest/v1/omie_products":
       return json(catalogoBanco);
     case "/rest/v1/profiles":
+      // O PGRST100 de verdade ecoa o filtro recebido — e o filtro é o nome do cliente.
+      if (falhaPerfis) {
+        return new Response(
+          JSON.stringify({ code: "PGRST100", message: `failed to parse logic tree (${busca})`, details: null, hint: null }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
       return json(perfisBanco);
     case "/api/v1/geral/clientes/":
       return omieClientes === null ? json([]) : json({ clientes_cadastro: omieClientes, total_de_paginas: 1 });
@@ -1120,4 +1129,108 @@ Deno.test("r1: a observação da linha chega na sugestão de saída (distingue d
     // Cada linha no seu grupo, com o irmão (L5) — a observação vai em todas as opções da linha.
     igual(corpo.suggestions.map((s) => s.notes), ["etiqueta azul", "etiqueta azul", "etiqueta verde", "etiqueta verde"], "a cor não chegou ao painel");
   } finally { restaurar(); }
+});
+
+// ─────────────── LGPD: dado pessoal fora do log (scanner Lovable, "private data end up in logs") ───────────────
+// O canário é um nome de cliente que não existe em lugar nenhum do código: está no pedido do vendedor,
+// no nome que a IA "leu", nos candidatos que o banco devolve e no texto livre dos itens. O handler roda
+// de verdade com o console capturado; o nome não pode aparecer em NENHUMA linha de log.
+
+const CANARIO_LOG = "ZUQUEVALDO";
+/** O nome que a IA "leu" quando NÃO casa com o candidato (sem palavra em comum com o de cima). */
+const CANARIO_LOG_IA = "QOPRILDA";
+
+/** Roda `fn` com os quatro métodos do console capturados e devolve tudo que foi logado, numa string. */
+async function capturarConsole(fn: () => Promise<void>): Promise<string> {
+  const metodos = ["log", "info", "warn", "error"] as const;
+  const originais = metodos.map((m) => console[m]);
+  const linhas: string[] = [];
+  for (const m of metodos) {
+    console[m] = (...args: unknown[]) => {
+      linhas.push(args.map((a) => a instanceof Error ? `${a.stack ?? a.message}` : typeof a === "string" ? a : JSON.stringify(a)).join(" "));
+    };
+  }
+  try {
+    await fn();
+  } finally {
+    metodos.forEach((m, i) => { console[m] = originais[i]; });
+  }
+  return linhas.join("\n");
+}
+
+function exigirSemCanario(log: string, exigidos: string[]) {
+  const vazou = log.split("\n").filter((l) => l.includes(CANARIO_LOG) || l.includes(CANARIO_LOG_IA));
+  if (vazou.length > 0) throw new Error(`dado pessoal no log (${vazou.length} linha(s)):\n${vazou.join("\n")}`);
+  // Controle: o caminho que loga FOI percorrido — sem isto, "não achei o canário" passaria com o log vazio.
+  for (const e of exigidos) {
+    if (!log.includes(e)) throw new Error(`controle: o log não passou por "${e}" — o teste não exercitou o caminho\n${log}`);
+  }
+}
+
+Deno.test("LGPD log: cliente casado e item sem resgate — nome e texto livre do pedido não vão ao log", async () => {
+  perfisBanco = [{ user_id: "u-canario", name: `${CANARIO_LOG} MOVEIS`, document: "11222333000181", email: null, phone: null }];
+  respostaAnalise = {
+    products: [
+      // Sem id válido e sem número: não resgata (ramo "Could not rescue").
+      { product_id: "inexistente-1", codigo: "XX.ZZ", descricao: `verniz que o ${CANARIO_LOG} pediu por telefone`, quantity: 1 },
+      // Sem id válido, com o número do catálogo: vira ambíguo (ramo "Rescue sem código exato").
+      { product_id: "inexistente-2", codigo: "QQ", descricao: `thinner 4403 do ${CANARIO_LOG}`, quantity: 1 },
+    ],
+    services: [], suggestions: [], message: "ok",
+    customer: { nome_fantasia: `${CANARIO_LOG} MOVEIS`, razao_social: "", cnpj_cpf: "", confidence: "high" },
+  };
+  try {
+    ia.limpar();
+    let status = 0;
+    const log = await capturarConsole(async () => {
+      const res = await pedir({ ...BASE, searchCustomer: CANARIO_LOG, text: `02 thinner 4403 para ${CANARIO_LOG}` });
+      status = res.status;
+      await res.body?.cancel();
+    });
+    igual(status, 200, "o handler não chegou ao fim");
+    exigirSemCanario(log, ["AI returned customer", "Customer matched", "Product ID not valid", "Could not rescue product", "Rescue sem código exato"]);
+  } finally {
+    perfisBanco = [PERFIL];
+    respostaAnalise = { products: [], services: [], suggestions: [], message: "ok", customer: null };
+  }
+});
+
+Deno.test("LGPD log: sem casamento direto — nem o nome lido pela IA nem os candidatos vão ao log", async () => {
+  perfisBanco = [{ user_id: "u-canario", name: `${CANARIO_LOG} MOVEIS`, document: "11222333000181", email: null, phone: null }];
+  respostaAnalise = {
+    products: [], services: [], suggestions: [], message: "ok",
+    // Nome sem palavra em comum com o candidato: cai na busca ampla, que listava os candidatos no log.
+    customer: { nome_fantasia: `${CANARIO_LOG_IA} Importadora`, razao_social: "", cnpj_cpf: "", confidence: "low" },
+  };
+  try {
+    ia.limpar();
+    let status = 0;
+    const log = await capturarConsole(async () => {
+      const res = await pedir({ ...BASE, searchCustomer: CANARIO_LOG, text: `02 thinner 4403 para ${CANARIO_LOG}` });
+      status = res.status;
+      await res.body?.cancel();
+    });
+    igual(status, 200, "o handler não chegou ao fim");
+    exigirSemCanario(log, ["AI returned customer", "No direct match", "No customer match found at all"]);
+  } finally {
+    perfisBanco = [PERFIL];
+    respostaAnalise = { products: [], services: [], suggestions: [], message: "ok", customer: null };
+  }
+});
+
+Deno.test("LGPD log: a busca de perfil falha e o PostgREST ecoa o filtro — o termo (nome do cliente) não vai ao log", async () => {
+  falhaPerfis = true;
+  try {
+    ia.limpar();
+    let status = 0;
+    const log = await capturarConsole(async () => {
+      const res = await pedir({ ...BASE, searchCustomer: CANARIO_LOG, text: `02 thinner 4403 para ${CANARIO_LOG}` });
+      status = res.status;
+      await res.body?.cancel();
+    });
+    igual(status, 200, "a falha da busca de perfil derrubou o handler");
+    exigirSemCanario(log, ["busca de perfil falhou", "PGRST100"]);
+  } finally {
+    falhaPerfis = false;
+  }
 });

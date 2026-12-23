@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { rejeitarPedidos } from './rejeitar-pedido';
 import { useAuth } from '@/contexts/AuthContext';
+import { AvisoSoMaster } from '@/components/reposicao/AvisoSoMaster';
+import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
@@ -23,6 +25,7 @@ export function CancelarModal({
   onCancelado?: () => void;
 }) {
   const { user } = useAuth();
+  const podeEscrever = usePodeEscreverCompras();
   const queryClient = useQueryClient();
   const [justificativa, setJustificativa] = useState('');
 
@@ -70,11 +73,12 @@ export function CancelarModal({
             rows={4}
           />
         </div>
+        {!podeEscrever && <AvisoSoMaster />}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Voltar</Button>
           <Button
             variant="destructive"
-            disabled={!justificativa.trim() || cancelarMutation.isPending}
+            disabled={!podeEscrever || !justificativa.trim() || cancelarMutation.isPending}
             onClick={() => cancelarMutation.mutate()}
           >
             {cancelarMutation.isPending && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}

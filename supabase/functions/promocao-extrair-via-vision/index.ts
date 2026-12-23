@@ -30,6 +30,7 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 // falhava em resolver no boot do edge runtime → RUNTIME_ERROR sem linha/stack.
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { consumirCota, headersDeCota } from "../_shared/ia-cota.ts";
 import {
   anotarRejeicoes,
@@ -454,6 +455,9 @@ Deno.serve(async (req: Request) => {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   }
+  // Compras e recálculo são do MASTER (scanner lote 8): cron e service_role seguem, employee para aqui.
+  const recusaMaster = await recusarHumanoNaoMaster(req, __auth, "importar promoção ou aumento de fornecedor");
+  if (recusaMaster) return recusaMaster;
 
   const supabase = createClient(
     Deno.env.get("SUPABASE_URL")!,

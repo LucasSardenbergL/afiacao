@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import { useAuth } from '@/contexts/AuthContext';
+import { AvisoSoMaster } from '@/components/reposicao/AvisoSoMaster';
+import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -33,6 +34,7 @@ import { AlertTriangle, Ban, CheckCircle2, Loader2, RotateCw } from 'lucide-reac
 import { PedidoSugerido, StatusEnvioPortal } from './types';
 import { portalStatusMeta, decidirAcaoPortal, podeCancelarPorRecusaDefinitiva, mensagemOmieSemProva, conciliacaoOmieConfirmada } from './shared';
 import { CancelarModal } from './CancelarModal';
+import { PortalScreenshot } from './PortalScreenshot';
 
 const PROTOCOLO_RE = /^\d{3,12}$/;
 
@@ -46,7 +48,8 @@ export function PortalDrawer({
   onOpenChange: (v: boolean) => void;
 }) {
   const queryClient = useQueryClient();
-  const { isAdmin } = useAuth();
+  // Conciliar, cancelar e forçar reenvio são escrita em compras: só o master (o servidor recusa o resto).
+  const podeEscrever = usePodeEscreverCompras();
   const [confirmReenvio, setConfirmReenvio] = useState(false);
   const [cancelarOpen, setCancelarOpen] = useState(false);
   const [conciliarOpen, setConciliarOpen] = useState(false);
@@ -142,7 +145,10 @@ export function PortalDrawer({
   // (`mapeamento_ambiguo`, `fator_conversao_invalido`) corrigir o de-para conserta o pedido pendente e
   // reenviar funciona — o pedido não congela o `sku_portal`. Não há coluna com o motivo da recusa
   // (o #2187 propõe `portal_recusa_motivo`), então a tela oferece as DUAS saídas em vez de adivinhar qual serve.
-  const podeCancelar = podeCancelarPorRecusaDefinitiva(pedido);
+  const podeCancelar = podeEscrever && podeCancelarPorRecusaDefinitiva(pedido);
+  // Havia uma ação a oferecer neste estado e ela é do master → dizer isso, em vez de sumir com o botão em silêncio.
+  const acaoSoDoMaster =
+    !podeEscrever && (acao.kind === 'conciliar' || acao.kind === 'reenviar' || podeCancelarPorRecusaDefinitiva(pedido));
   const protocoloValido = PROTOCOLO_RE.test(conciliarProtocolo.trim());
   const tentativas = pedido.portal_tentativas ?? 0;
   const tentativasColor =
@@ -216,18 +222,7 @@ export function PortalDrawer({
             </Alert>
           )}
 
-          {pedido.portal_screenshot_url && (
-            <div>
-              <div className="text-muted-foreground text-xs mb-1">Screenshot do portal</div>
-              <a href={pedido.portal_screenshot_url} target="_blank" rel="noreferrer">
-                <img
-                  src={pedido.portal_screenshot_url}
-                  alt="Confirmação do portal"
-                  className="rounded border max-h-72 w-auto"
-                />
-              </a>
-            </div>
-          )}
+          <PortalScreenshot valor={pedido.portal_screenshot_url} ativo={open} />
 
           {pedido.portal_erro && (
             <Alert variant="destructive">
@@ -247,11 +242,12 @@ export function PortalDrawer({
           )}
         </div>
 
+        {acaoSoDoMaster && <AvisoSoMaster className="pb-2" />}
         <SheetFooter className="gap-2 flex-col sm:flex-row">
           <Button variant="outline" onClick={() => onOpenChange(false)}>Fechar</Button>
 
           {/* Estado de conciliação → Conciliar (NUNCA reenvio cego: risco de PO duplo). */}
-          {acao.kind === 'conciliar' && (
+          {acao.kind === 'conciliar' && podeEscrever && (
             <Button
               variant="default"
               className="bg-status-warning-bold hover:bg-status-warning-bold/90"
@@ -273,8 +269,8 @@ export function PortalDrawer({
             </Button>
           )}
 
-          {/* Erro genuíno sem PO criado → reenvio é seguro (somente admin). */}
-          {acao.kind === 'reenviar' && isAdmin && (
+          {/* Erro genuíno sem PO criado → reenvio é seguro (somente master). */}
+          {acao.kind === 'reenviar' && podeEscrever && (
             <Button
               variant="secondary"
               onClick={() => setConfirmReenvio(true)}

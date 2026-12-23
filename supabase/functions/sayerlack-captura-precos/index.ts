@@ -19,6 +19,7 @@
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff, corsHeaders } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 import {
   decidirLeituraEmbalagem,
@@ -783,15 +784,14 @@ function jsonResponse(status: number, body: Record<string, unknown>): Response {
 }
 
 // Screenshots do fluxo são SEMPRE jpeg (Codex P2: bytes jpeg com extensão png
-// confundem visualizador). Persistimos o PATH durável no run (signed URL expira
-// em 30d — quem exibe gera sob demanda); a resposta HTTP leva uma signed URL
-// de conveniência.
+// confundem visualizador). Só o PATH sai daqui, no run e na resposta HTTP: quem
+// exibe assina sob demanda. Até o lote 8 a resposta levava uma URL de 30 dias, que ninguém lia.
 async function uploadEvidencia(
   supabase: SupabaseClient,
   runId: string,
   base64: string | null | undefined,
-): Promise<{ path: string | null; signedUrl: string | null }> {
-  if (!base64) return { path: null, signedUrl: null };
+): Promise<{ path: string | null }> {
+  if (!base64) return { path: null };
   try {
     let cleaned = base64;
     if (cleaned.startsWith("data:")) {
@@ -805,15 +805,12 @@ async function uploadEvidencia(
       .upload(path, bytes, { contentType: "image/jpeg", upsert: false });
     if (upErr) {
       console.error(`[captura-precos] run ${runId}: falha upload screenshot:`, upErr.message);
-      return { path: null, signedUrl: null };
+      return { path: null };
     }
-    const { data: signed } = await supabase.storage
-      .from("portal_screenshots")
-      .createSignedUrl(path, 60 * 60 * 24 * 30);
-    return { path, signedUrl: signed?.signedUrl ?? null };
+    return { path };
   } catch (e) {
     console.error(`[captura-precos] run ${runId}: exceção upload screenshot:`, mensagemDeErro(e) ?? "erro sem mensagem");
-    return { path: null, signedUrl: null };
+    return { path: null };
   }
 }
 
@@ -853,6 +850,9 @@ Deno.serve(async (req) => {
       { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   }
+  // Compras é do MASTER (scanner lote 8): cron e service_role seguem, employee para aqui.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, "capturar preços no portal");
+  if (recusaMaster) return recusaMaster;
 
   const modo: "spike" | "full" = body.modo === "spike" ? "spike" : "full";
   // Disparo: o job AGENDADO não manda 'disparo' no body → via cron-secret sem body
@@ -1232,7 +1232,7 @@ Deno.serve(async (req) => {
       total_falha: resumo.total_falha,
       precos_gravados: precosGravados,
       linhas_finais_portal: envelope.linhas_finais ?? null,
-      evidencia_url: evidencia.signedUrl ?? evidencia.path,
+      evidencia_url: evidencia.path,
       erro: erroFinal,
     });
   } catch (e) {

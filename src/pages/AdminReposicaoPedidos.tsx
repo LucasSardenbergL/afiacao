@@ -57,6 +57,8 @@ import { useDecisaoPoABaixar } from '@/components/reposicao/pedidos/useDecisaoPo
 import { PedidosPortalCard } from '@/components/reposicao/pedidos/PedidosPortalCard';
 import { ehAcessoNegado, frescorDoDetector, normalizarCandidatos, normalizarMarcador, ordenarCandidatos, type Frescor, type MarcadorPos, type PoCandidato } from '@/components/reposicao/pedidos/po-sumido';
 import { useAuth } from '@/contexts/AuthContext';
+import { AvisoSoMaster } from '@/components/reposicao/AvisoSoMaster';
+import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import { track } from '@/lib/analytics';
 import { createLeadingTrailingThrottle } from '@/lib/leading-trailing-throttle';
 import { afetadaPorEventoDePedido, intervaloDeContingencia } from '@/components/reposicao/pedidos/cadencia';
@@ -188,7 +190,10 @@ export default function AdminReposicaoPedidos() {
   // Override do mínimo de faturamento é privilegiado: só gestor comercial/master. A tela é
   // RequireStaff (employee|master), então gateamos o botão aqui (o edge reforça no servidor).
   const { isMaster, isGestorComercial, user } = useAuth();
-  const podeOverride = isMaster || isGestorComercial;
+  // Escrita em compras é só do master (o servidor recusa o resto). Funcionário vê a fila, sem os botões.
+  const podeEscrever = usePodeEscreverCompras();
+  // O override do mínimo passa pela mesma edge de disparo → sem escrita, não há override a oferecer.
+  const podeOverride = podeEscrever && (isMaster || isGestorComercial);
   const [searchParams, setSearchParams] = useSearchParams();
   // Card do portal recolhido por padrão (a fila de compras cabe no 1º viewport); ?portal=1 abre e sobrevive ao F5.
   const [urlPortal, setUrlPortal] = useUrlState<{ portal: boolean }>({ portal: false });
@@ -918,6 +923,9 @@ export default function AdminReposicaoPedidos() {
     : motorRunLido || ultimoRunMotor !== undefined ? { estado: 'ok', valor: ultimoRunMotor?.criado_em ?? null }
     : { estado: 'carregando' };
 
+  // Sem escrita, a linha de atenção fica só com "Detalhes" (cancelar/disparar seriam recusados).
+  const acaoDaLinhaAtencao = (p: PedidoSugerido) => (podeEscrever ? acaoLinhaAtencao(p, podeOverride) : null);
+
   return (
     <div className="container mx-auto py-6 space-y-6 max-w-7xl">
       <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
@@ -941,8 +949,10 @@ export default function AdminReposicaoPedidos() {
             <AlertDialogTrigger asChild>
               <Button
                 variant="outline"
-                disabled={syncRecalcMutation.isPending}
-                title="Puxa do Omie o saldo E o status ativo/inativo dos produtos (~1–2 min) e recalcula as sugestões de hoje."
+                disabled={!podeEscrever || syncRecalcMutation.isPending}
+                title={podeEscrever
+                  ? 'Puxa do Omie o saldo E o status ativo/inativo dos produtos (~1–2 min) e recalcula as sugestões de hoje.'
+                  : 'Só o master recalcula o ciclo de compras.'}
               >
                 {syncRecalcMutation.isPending ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <CloudDownload className="w-4 h-4 mr-1" />}
                 {syncRecalcMutation.isPending ? 'Sincronizando…' : 'Sincronizar e recalcular'}
@@ -971,6 +981,10 @@ export default function AdminReposicaoPedidos() {
           </AlertDialog>
         </div>
       </div>
+
+      {!podeEscrever && (
+        <AvisoSoMaster complemento="Você acompanha os pedidos; as ações ficam com o master." />
+      )}
 
       {/* Portal Sayerlack: importar pelo número, o que a varredura importou e o que ficou pendente. */}
       <PedidosPortalCard aberto={urlPortal.portal} onAbertoChange={(v) => setUrlPortal({ portal: v })} />
@@ -1063,13 +1077,13 @@ export default function AdminReposicaoPedidos() {
                           <Button size="sm" variant="ghost" onClick={() => abrirDetalhes(p, 'atencao')}>
                             <Eye className="w-4 h-4 mr-1" />Detalhes
                           </Button>
-                          {acaoLinhaAtencao(p, podeOverride) === 'cancelar' ? (
+                          {acaoDaLinhaAtencao(p) === 'cancelar' ? (
                             // Recusa definitiva do portal: a saída é cancelar (o ciclo regrava). NUNCA
                             // "Disparar" aqui — ver acaoLinhaAtencao (#3169).
                             <Button size="sm" variant="outline" onClick={() => setCancelarPedido(p)}>
                               <XCircle className="w-4 h-4 mr-1" />Cancelar
                             </Button>
-                          ) : acaoLinhaAtencao(p, podeOverride) === 'override' ? (
+                          ) : acaoDaLinhaAtencao(p) === 'override' ? (
                             // Preso pelo gate de mínimo de faturamento → "Disparar mesmo assim"
                             // no lugar do "Re-disparar" (que só re-bateria no gate).
                             <OverrideMinimoButton
@@ -1078,7 +1092,7 @@ export default function AdminReposicaoPedidos() {
                               onConfirm={() => dispararOverrideMutation.mutate(p.id)}
                               disabled={disparandoLinha(p.id) || p.status_envio_portal === 'enviando_portal'}
                             />
-                          ) : acaoLinhaAtencao(p, podeOverride) === 'disparar' ? (
+                          ) : acaoDaLinhaAtencao(p) === 'disparar' ? (
                             <Button
                               size="sm"
                               variant={p.status === 'falha_envio' ? 'outline' : 'default'}
@@ -1185,6 +1199,7 @@ export default function AdminReposicaoPedidos() {
                         onDisparar={disparar}
                         onDispararIgnorandoMinimo={podeOverride ? dispararIgnorandoMinimo : undefined}
                         disparando={disparandoLinha(p.id)}
+                        somenteLeitura={!podeEscrever}
                         expandido={itensAbertos.has(p.id)}
                         onAlternarItens={alternarItens}
                         colunas={7}
@@ -1240,6 +1255,7 @@ export default function AdminReposicaoPedidos() {
                             onDisparar={disparar}
                             onDispararIgnorandoMinimo={podeOverride ? dispararIgnorandoMinimo : undefined}
                             disparando={disparandoLinha(p.id)}
+                            somenteLeitura={!podeEscrever}
                           />
                         ))}
                       </TableBody>

@@ -52,7 +52,7 @@ describe('itemVisivelParaSalesOnly', () => {
     ['Reposição', '/admin/reposicao/pedidos'],
     ['Financeiro', '/financeiro/cockpit'],
     ['Estoque', '/admin/estoque/picking'],
-    ['Documentação', '/docs'],
+    ['Documentação', '/admin/ajuda'],
   ])('seção %s segue invisível pra sales-only', (secao, path) => {
     expect(itemVisivelParaSalesOnly(secao, path)).toBe(false);
   });

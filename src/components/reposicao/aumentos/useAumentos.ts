@@ -6,6 +6,7 @@ import { useState, useRef, useMemo, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { MOTIVO_SO_MASTER, usePodeEscreverCompras } from "@/components/reposicao/escrita-compras";
 import { toast } from "sonner";
 import { agruparPorMes, chavesUltimosNMeses } from "@/lib/agruparPorMes";
 import { fetchAllPages, ilikeContainsPattern } from "@/lib/postgrest";
@@ -34,6 +35,8 @@ export function useAumentos() {
   };
 
   // Upload modal
+  // Extrair aumento por imagem grava tabela de preço de compra: só o master (a edge recusa o resto).
+  const podeEnviar = usePodeEscreverCompras();
   const [uploadOpen, setUploadOpen] = useState(false);
   const [arquivo, setArquivo] = useState<File | null>(null);
   const [extraindo, setExtraindo] = useState(false);
@@ -158,6 +161,10 @@ export function useAumentos() {
 
   const handleExtrair = async () => {
     if (!arquivo) return;
+    if (!podeEnviar) {
+      toast.error(`${MOTIVO_SO_MASTER}.`);
+      return;
+    }
     setExtraindo(true);
     try {
       const base64 = await new Promise<string>((resolve, reject) => {
@@ -233,6 +240,7 @@ export function useAumentos() {
     filtroEstado,
     setFiltroEstado,
     campoBusca,
+    podeEnviar,
     uploadOpen,
     setUploadOpen,
     arquivo,

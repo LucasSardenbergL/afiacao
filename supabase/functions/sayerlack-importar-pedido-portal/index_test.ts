@@ -120,7 +120,7 @@ function montar(c: Cenario) {
 async function importar(corpo: Record<string, unknown> = { protocolo: PROTOCOLO }) {
   const resp = await handler(new Request("https://edge.invalid/", {
     method: "POST",
-    headers: { Authorization: "Bearer jwt-employee", "Content-Type": "application/json" },
+    headers: { Authorization: "Bearer jwt-master", "Content-Type": "application/json" },
     body: JSON.stringify(corpo),
   }));
   return { status: resp.status, corpo: await resp.json() as Record<string, unknown> };
@@ -240,7 +240,7 @@ Deno.test("7.1: PO manual que casa é VINCULADO pela RPC — sem portal, sem dis
   const r = await importar();
   igual([r.corpo.ok, r.corpo.motivo, r.corpo.omie_numero, r.corpo.status, r.corpo.contrato_composto], [true, "po_manual_vinculado", "PO-77", "disparado", true], "resposta");
   const args = falso.de("rpc:sayerlack_vincular_po_manual")[0]?.corpo as Record<string, unknown>;
-  igual([args?.p_pedido_id, args?.p_ator, args?.p_origem], [501, "u-employee", "importar"], "RPC com o pedido, o operador e a origem");
+  igual([args?.p_pedido_id, args?.p_ator, args?.p_origem], [501, "u-master", "importar"], "RPC com o pedido, o operador e a origem");
   igual(falso.de(BROWSERLESS).length + falso.de(DISPARO).length, 0, "zero portal e zero disparo");
   igual(falso.de("rest:sayerlack_varredura_falha", "PATCH").length, 1, "pendência da varredura resolvida");
 });

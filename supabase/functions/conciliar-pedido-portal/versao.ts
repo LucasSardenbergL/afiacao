@@ -12,7 +12,7 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 export const respostaSonda = criarRespostaSonda("conciliar-pedido-portal");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.1-veredito-omie-pelo-corpo";
+export const VERSAO = "v1.2-so-master-concilia";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

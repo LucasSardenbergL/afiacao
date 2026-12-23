@@ -21,6 +21,7 @@ export const PedidoRow = memo(function PedidoRow({
   onDisparar,
   onDispararIgnorandoMinimo,
   disparando,
+  somenteLeitura = false,
   expandido = false,
   onAlternarItens,
   colunas = 7,
@@ -36,6 +37,8 @@ export const PedidoRow = memo(function PedidoRow({
   // mesmo assim" nem aparece (não-gestor cai no "Re-disparar" normal, que re-bate no gate).
   onDispararIgnorandoMinimo?: (p: PedidoSugerido) => void;
   disparando: boolean;
+  /** Quem não escreve em compras (não-master) vê a linha sem Aprovar/Disparar/Cancelar — o servidor recusaria. */
+  somenteLeitura?: boolean;
   /** Prévia dos itens aberta na própria linha (só-leitura). Sem `onAlternarItens`, não há chevron. */
   expandido?: boolean;
   onAlternarItens?: (id: number) => void;
@@ -45,11 +48,11 @@ export const PedidoRow = memo(function PedidoRow({
   cicloDeHoje?: string;
 }) {
   const verDetalhes = () => onVerDetalhes(p);
-  const podeAprovar = p.status === 'pendente_aprovacao' || p.status === 'bloqueado_guardrail';
-  const podeCancelar = podeCancelarPeloHumano(p.status);
+  const podeAprovar = !somenteLeitura && (p.status === 'pendente_aprovacao' || p.status === 'bloqueado_guardrail');
+  const podeCancelar = !somenteLeitura && podeCancelarPeloHumano(p.status);
   // Pedido preso ESPECIFICAMENTE pelo gate de mínimo de faturamento + caller pode overridar
   // → oferece "Disparar mesmo assim" NO LUGAR do "Re-disparar" (que só re-bateria no gate).
-  const mostrarOverride = ehGateMinimoFaturamento(p) && !!onDispararIgnorandoMinimo;
+  const mostrarOverride = !somenteLeitura && ehGateMinimoFaturamento(p) && !!onDispararIgnorandoMinimo;
   // Re-disparo: a edge disparar-pedidos-aprovados aceita pedido em falha_envio via
   // pedido_id (index.ts:1005). Sem isso, falha_envio só tinha "Detalhes" — não havia
   // como re-disparar pela UI (precisava flip de status no banco). Suprimido quando o
@@ -58,7 +61,7 @@ export const PedidoRow = memo(function PedidoRow({
   // Recusa DEFINITIVA do portal (#3169): disparar de novo repete a recusa ou reenvia itens que o
   // ciclo seguinte já recomprou. Saída = Cancelar (aqui) ou "Forçar reenvio" no drawer (admin).
   const recusaDefinitiva = p.status_envio_portal === 'erro_nao_retentavel';
-  const podeDisparar = !recusaDefinitiva && (p.status === 'aprovado_aguardando_disparo' || podeReDisparar);
+  const podeDisparar = !somenteLeitura && !recusaDefinitiva && (p.status === 'aprovado_aguardando_disparo' || podeReDisparar);
   // Guard de concorrência: enquanto o envio ao portal está em voo (após "aprovar e
   // disparar" ou um disparo manual), trava o botão pra não abrir uma 2ª sessão no
   // Browserless e gerar PO duplicado no fornecedor.

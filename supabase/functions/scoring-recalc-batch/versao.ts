@@ -21,7 +21,7 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 export const respostaSonda = criarRespostaSonda("scoring-recalc-batch");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.0-sensor-inicial";
+export const VERSAO = "v1.1-so-master-recalcula";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

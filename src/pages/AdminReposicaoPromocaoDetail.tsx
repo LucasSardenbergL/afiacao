@@ -4,6 +4,7 @@ import { useState, useMemo, useEffect } from "react";
 import { useNavigate, useParams, useSearchParams, Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { abrirArquivoAssinado } from "@/lib/reposicao/abrirArquivoAssinado";
 import type { TablesUpdate } from "@/integrations/supabase/types";
 import { format } from "date-fns";
 import { hojeSP } from "@/lib/time/sp-day";
@@ -136,7 +137,6 @@ export default function AdminReposicaoPromocaoDetail() {
     setCorteDigitado(v);
   };
   const [formObs, setFormObs] = useState("");
-  const [signedUrl, setSignedUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (campanha) {
@@ -157,23 +157,10 @@ export default function AdminReposicaoPromocaoDetail() {
     }
   }, [campanha, isNew]);
 
-  // Signed URL pro arquivo original
-  useEffect(() => {
-    let cancelled = false;
-    if (campanha?.origem_arquivo_url) {
-      supabase.storage
-        .from("promocoes")
-        .createSignedUrl(campanha.origem_arquivo_url, 3600)
-        .then(({ data }) => {
-          if (!cancelled) setSignedUrl(data?.signedUrl || null);
-        });
-    } else {
-      setSignedUrl(null);
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [campanha?.origem_arquivo_url]);
+  // Arquivo original: o link é assinado NO CLIQUE e vale 60s (não fica um link de 1h na tela).
+  const openOriginalFile = () => {
+    void abrirArquivoAssinado({ bucket: "promocoes", path: campanha?.origem_arquivo_url });
+  };
 
   // ============ MUTATIONS ============
   const saveCampanhaMut = useMutation({
@@ -491,7 +478,7 @@ export default function AdminReposicaoPromocaoDetail() {
             {/* ========== TAB DETALHES ========== */}
             <DetalhesTab
               campanha={campanha}
-              signedUrl={signedUrl}
+              onOpenOriginalFile={openOriginalFile}
               formNome={formNome}
               setFormNome={setFormNome}
               formInicio={formInicio}

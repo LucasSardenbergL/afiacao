@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from "react";
 import { useNavigate, useParams, Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { abrirArquivoAssinado } from "@/lib/reposicao/abrirArquivoAssinado";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { ArrowLeft, Loader2, TrendingUp } from "lucide-react";
@@ -260,17 +261,8 @@ export default function AdminReposicaoAumentoDetail() {
   });
 
   // ============ ARQUIVO ORIGINAL ============
-  const openOriginalFile = async () => {
-    if (!form.origem_arquivo_url) return;
-    try {
-      const { data, error } = await supabase.storage
-        .from("promocoes")
-        .createSignedUrl(form.origem_arquivo_url, 600);
-      if (error) throw error;
-      window.open(data.signedUrl, "_blank");
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Falha ao abrir arquivo");
-    }
+  const openOriginalFile = () => {
+    void abrirArquivoAssinado({ bucket: "promocoes", path: form.origem_arquivo_url });
   };
 
   if (!isNew && loadingAumento) {

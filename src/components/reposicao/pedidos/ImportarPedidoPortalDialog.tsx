@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { mensagemDoErroEdge } from '@/lib/invoke-function';
 import { track } from '@/lib/analytics';
 import { formatBRL } from '@/components/reposicao/pedidos/shared';
+import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import {
   corpoDoErroEdge, interpretarErroEdge, interpretarRespostaImportacao, lerNumerosPortal, linkDoPedido, MAX_NUMEROS_POR_VEZ,
   respostaIndeterminada, statusDoErroEdge, type ResultadoTela,
@@ -64,6 +65,7 @@ export function ImportarPedidoPortalDialog({
   protocoloInicial?: string;
 } = {}) {
   const queryClient = useQueryClient();
+  const podeEscrever = usePodeEscreverCompras();
   const controlado = openExterno !== undefined;
   const [openInterno, setOpenInterno] = useState(false);
   const open = controlado ? openExterno : openInterno;
@@ -127,6 +129,9 @@ export function ImportarPedidoPortalDialog({
     void executar(lidos.validos);
   };
   const feitos = fila.filter((it) => it.estado === 'feito').length;
+
+  // Importar do portal cria pedido de compra: só o master (o servidor recusa o resto). Sem botão nem diálogo.
+  if (!podeEscrever) return null;
 
   return (
     <Dialog open={open} onOpenChange={mudarAberto}>

@@ -392,7 +392,7 @@ ${JSON.stringify(historicalObjections || [], null, 2)}`;
     const extraido = extrairToolUseUnico(resposta.content);
     if (!extraido.ok) {
       console.error(
-        `[generate-tactical-plan] tool_use ${extraido.motivo} (${extraido.quantidade} blocos): ${extraido.texto}`,
+        `[generate-tactical-plan] tool_use ${extraido.motivo} (${extraido.quantidade} blocos); texto do modelo: ${extraido.texto.length} chars`,
       );
       return new Response(
         JSON.stringify({ error: 'A IA não devolveu um plano utilizável.' }),
@@ -449,7 +449,7 @@ ${JSON.stringify(historicalObjections || [], null, 2)}`;
       );
       if (sobrescrito) {
         console.warn(
-          `[generate-tactical-plan] objetivo "${plan.strategic_objective}" do modelo descartado: cliente ${body.customerId} é sem_historico (servidor: ativacao)`,
+          `[generate-tactical-plan] objetivo ${objetivoValido(plan.strategic_objective) ?? 'fora da lista'} do modelo descartado: cliente ${body.customerId} é sem_historico (servidor: ativacao)`,
         );
       }
 

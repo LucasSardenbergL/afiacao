@@ -9,6 +9,7 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 import { hojeSP } from "../_shared/hoje-sp.ts";
 import { digestSuprimidoNoDia } from "./digest-dia.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { blocoRaioXHtml, lerResumoRaioX, type ResumoRaioX } from "./raio-x-email.ts";
 
 const corsHeaders = {
@@ -213,7 +214,8 @@ Deno.serve(async (req: Request) => {
     return new Response("ok", { headers: corsHeaders });
   }
 
-  if (!(await authorizeCronOrStaff(req)).ok) {
+  const auth = await authorizeCronOrStaff(req);
+  if (!auth.ok) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), {
       status: 401,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -240,6 +242,9 @@ Deno.serve(async (req: Request) => {
       { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   }
+  // Compras e recálculo são do MASTER (scanner lote 8): cron e service_role seguem, employee para aqui.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, "gerar o ciclo de compras");
+  if (recusaMaster) return recusaMaster;
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;

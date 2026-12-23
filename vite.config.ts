@@ -188,7 +188,6 @@ export default defineConfig(({ mode }) => ({
           "**/AdminRoutePlanner-*.js", // ~188KB — Leaflet; tiles do mapa exigem rede
           "**/AdminRoutePlanner-*.css", // CSS do Leaflet (único ignorado com CSS próprio)
           "**/vendor-posthog-*.js", // ~186KB — posthog-js core (analytics; lazy via analytics.ts)
-          "**/TechnicalDocs-*.js", // ~74KB — documentação interna de dev
           "**/DesignSystem-*.js", // docs internas de design
           "**/DesignPreview-*.js",
           // ⚠️ Case EXATO do chunk (UXRules.tsx): glob é case-insensitive no

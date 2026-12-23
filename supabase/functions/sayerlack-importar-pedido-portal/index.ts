@@ -15,6 +15,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff, corsHeaders } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { classificarPosLogin } from "../_shared/sayerlack-pos-login.ts";
 import { ABRIR_CONSULTA_PEDIDOS } from "../_shared/sayerlack-portal-navegador.ts";
 import {
@@ -419,6 +420,9 @@ async function atender(req: Request, evid: Evidencia): Promise<Response> {
   if (decisaoSonda.tipo === "ambiguo") {
     return json({ ok: false, versao: VERSAO, error: erroSondaAmbigua(decisaoSonda.valor, EFEITO) }, 400);
   }
+  // Compras e recálculo são do MASTER (scanner lote 8): cron e service_role seguem, employee para aqui.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, "importar pedido do portal");
+  if (recusaMaster) return recusaMaster;
   // Importar é ação de PESSOA: cron não importa pedido de ninguém.
   if (auth.via === "cron") return json({ ok: false, mensagem: "Importação de pedido do portal é só para staff." }, 403);
   const operador = auth.userId ?? null;
