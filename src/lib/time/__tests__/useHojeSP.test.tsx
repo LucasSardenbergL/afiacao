@@ -21,6 +21,25 @@ describe('useHojeSP', () => {
     expect(result.current).toBe('2026-12-22');
   });
 
+  // Uma conferência só (o timer que não se reagenda) passaria no caso acima: aqui a virada vem DEPOIS de várias.
+  it('segue conferindo a cada minuto: várias conferências sem virada, e a virada ainda é percebida', () => {
+    let renders = 0;
+    const { result } = renderHook(() => { renders += 1; return useHojeSP(); });
+    for (let minuto = 1; minuto <= 5; minuto += 1) {
+      act(() => { vi.advanceTimersByTime(60_000); });
+      expect([minuto, result.current, vi.getTimerCount()]).toEqual([minuto, '2026-12-21', 1]);
+    }
+    expect(renders).toBe(1); // conferir sem virada não renderiza
+    vi.setSystemTime(MANHA);
+    act(() => { vi.advanceTimersByTime(59_999); });
+    expect(result.current).toBe('2026-12-21');
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(result.current).toBe('2026-12-22');
+    vi.setSystemTime(new Date('2026-12-23T11:00:00Z')); // e segue depois da 1ª virada
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(result.current).toBe('2026-12-23');
+  });
+
   it.each(['focus', 'pageshow'])('%s ⇒ percebe na hora', (evento) => {
     const { result } = renderHook(() => useHojeSP());
     vi.setSystemTime(MANHA);

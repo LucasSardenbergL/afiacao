@@ -16,6 +16,7 @@ const VIROU = new Date('2026-12-22T03:02:00Z'); // 22/12 00:02 em SP
 const enviarProposta = vi.hoisted(() => vi.fn());
 const diasPedidos = vi.hoisted(() => [] as string[]);
 const warning = vi.hoisted(() => vi.fn());
+const erro = vi.hoisted(() => vi.fn());
 
 const CORPO = 'Olá, {{1}}! Entrega de {{2}}: {{3}}.';
 
@@ -86,7 +87,7 @@ vi.mock('@/queries/useRouteContactList', () => ({
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));
 vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: false }) }));
 vi.mock('@/lib/analytics', () => ({ track: vi.fn(), captureException: vi.fn() }));
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning, message: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: erro, success: vi.fn(), warning, message: vi.fn() } }));
 
 import RotaPropostas from '../RotaPropostas';
 
@@ -109,6 +110,7 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     vi.setSystemTime(VESPERA);
     enviarProposta.mockReset().mockResolvedValue({ ok: true, conversationId: 'cv', jaEnviada: false, orcamentoId: 'o', orcamentoErro: null });
     warning.mockReset();
+    erro.mockReset();
     diasPedidos.length = 0;
   });
   afterEach(() => { vi.useRealTimers(); });
@@ -118,6 +120,17 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     await act(async () => { fireEvent.click(botao); });
     expect(enviarProposta).toHaveBeenCalledTimes(1);
     expect(enviarProposta.mock.calls[0][0].prazo).toEqual({ iso: '2026-12-22', label: 'amanhã (22/12)' });
+  });
+
+  it.each([
+    ['edge', 'o WhatsApp recusou', erro, 'Envio recusado: o WhatsApp recusou'],
+    ['incerto', 'a proposta pode ter saído', warning, 'Envio sem confirmação: a proposta pode ter saído'],
+  ])('falha com motivo "%s" ⇒ o aviso só diz "recusado" quando é recusa', async (motivo, detalhe, canal, texto) => {
+    enviarProposta.mockResolvedValue({ ok: false, motivo, detalhe });
+    const botao = await cotarNaVespera();
+    await act(async () => { fireEvent.click(botao); });
+    expect(canal.mock.calls).toEqual([[texto]]);
+    expect(erro.mock.calls.length + warning.mock.calls.length).toBe(1);
   });
 
   it('clique depois da meia-noite, antes de a tela perceber ⇒ nada é enviado e a revisão some', async () => {

@@ -286,6 +286,8 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
         track('whatsapp.proposta_enviada', { jaEnviada: r.jaEnviada, comOrcamento: !!r.orcamentoId });
       } else if (r.motivo === 'envio_em_andamento') {
         toast.warning(r.detalhe);
+      } else if (r.motivo === 'incerto') {
+        toast.warning('Envio sem confirmação: ' + r.detalhe); // pode ter saído: nunca "recusado"
       } else {
         toast.error(r.motivo === 'travada' ? 'Proposta travada: ' + r.detalhe : 'Envio recusado: ' + r.detalhe);
       }
