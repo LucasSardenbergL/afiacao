@@ -13,7 +13,7 @@ BEGIN
   SELECT count(*) INTO v_n FROM public.calendario_operacao_fornecedor
    WHERE fornecedor_nome = 'RENNER SAYERLACK S/A' AND empresa IN ('OBEN', 'COLACOR')
      AND data IN ('2026-12-24', '2026-12-25', '2026-12-31', '2027-01-01');
-  IF v_n <> 8 THEN
+  IF v_n IS DISTINCT FROM 8 THEN
     RAISE EXCEPTION 'A1 FALHOU: % de 8 dias parados da Sayerlack no fim de 2026', v_n;
   END IF;
   -- O cálculo de prazo enxerga os dias: 1 dia útil depois de 23/12 é 28/12.
