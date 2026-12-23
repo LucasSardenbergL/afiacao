@@ -1,6 +1,6 @@
 // Vínculo conversa→cliente pela chave do telefone. A regra mora no banco — public.whatsapp_cliente_do_telefone
 // (migration 20261221170000), a MESMA do inbound: titular ÚNICO, provado pela chave estrita do cadastro (só as
-// variantes simétricas do 9), sem outro cliente nos vínculos largos, numa única consulta (um snapshot).
+// variantes simétricas do 9; na série 6, que é de fixo, só a chave EXATA — migration 20261222130000), sem outro cliente nos vínculos largos, numa única consulta (um snapshot).
 // Ambíguo/sem titular ⇒ { cliente: null } (sem vínculo: a proposta não sai). Falha de leitura ⇒ { erro } — quem
 // chama devolve 500 ANTES de qualquer reserva ou POST; nunca vira "sem cliente".
 export type ResultadoVinculo = { cliente: string | null } | { erro: string };

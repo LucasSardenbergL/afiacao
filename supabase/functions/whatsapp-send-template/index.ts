@@ -23,6 +23,12 @@ const corsHeaders = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
+// Falha nossa ANTES de chamar a reserva: 500 com `nada_reservado`, a PROVA de que nada foi reservado nem postado. Sem
+// a marca, o motor lê 5xx como "talvez saiu" (cliente fora da cadência por 14 dias) e o status-pedido desiste do aviso.
+// NUNCA use depois de chamar whatsapp_template_reservar: com a resposta perdida, a reserva pode ter sido gravada.
+const falhaAntesDaReserva = (error: string, detail?: string) =>
+  json({ error, nada_reservado: true, ...(detail === undefined ? {} : { detail }) }, 500);
+
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const D360_BASE = Deno.env.get("D360_BASE_URL")!;
@@ -72,7 +78,11 @@ async function resolveConversa(
   if (opts.conversationId) {
     const { data, error } = await supabase.from("whatsapp_conversations")
       .select("id, phone_key, opt_in_status").eq("id", opts.conversationId).maybeSingle();
-    if (error || !data) return { erro: "conversa não encontrada", status: 404 };
+    if (error) {
+      console.error("[whatsapp-send-template] conversa não lida — nada reservado", error.code ?? "?");
+      return { erro: "falha ao ler conversa", status: 500 };
+    }
+    if (!data) return { erro: "conversa não encontrada", status: 404 };
     const c = data as { id: string; phone_key: string; opt_in_status: string };
     const dest = destinoDaChave(c.phone_key);
     if (!dest) return { erro: "telefone da conversa ilegível", status: 400 };
@@ -84,7 +94,10 @@ async function resolveConversa(
   if (!phoneKey || !dest) return { erro: "telefone inválido", status: 400 };
   const { data: existing, error: exErr } = await supabase.from("whatsapp_conversations")
     .select("id, phone_key, opt_in_status").eq("phone_key", phoneKey).maybeSingle();
-  if (exErr) return { erro: "falha ao ler conversa", status: 500 };
+  if (exErr) {
+    console.error("[whatsapp-send-template] conversa não lida — nada reservado", exErr.code ?? "?");
+    return { erro: "falha ao ler conversa", status: 500 };
+  }
   if (existing) return { ...(existing as { id: string; phone_key: string; opt_in_status: string }), ...dest };
   // número estrangeiro nunca casa cadastro BR
   // vínculo só com titular ÚNICO (RPC do banco, a mesma do inbound); falha de leitura ⇒ 500 antes de reservar
@@ -166,7 +179,11 @@ Deno.serve(async (req) => {
   const { data: tpl, error: tErr } = await supabase.from("whatsapp_templates")
     .select("nome, categoria, idioma, corpo_referencia, num_body_params, ativo")
     .eq("nome", templateNome).maybeSingle();
-  if (tErr || !tpl) return json({ error: "template não encontrado" }, 404);
+  if (tErr) {
+    console.error("[whatsapp-send-template] template não lido — nada reservado", tErr.code ?? "?");
+    return falhaAntesDaReserva("falha ao ler template");
+  }
+  if (!tpl) return json({ error: "template não encontrado" }, 404);
   const t = tpl as { nome: string; idioma: string; corpo_referencia: string; num_body_params: number; ativo: boolean };
   if (!t.ativo) return json({ error: "template inativo (aguardando aprovação Meta?)" }, 409);
 
@@ -174,7 +191,7 @@ Deno.serve(async (req) => {
   if (vErr) return json({ error: vErr }, 400);
 
   const conv = await resolveConversa(supabase, { conversationId, phoneE164 });
-  if ("erro" in conv) return json({ error: conv.erro }, conv.status);
+  if ("erro" in conv) return conv.status === 500 ? falhaAntesDaReserva(conv.erro) : json({ error: conv.erro }, conv.status);
   // LGPD: opt_out NUNCA recebe proativo — nem template pago. O consentimento é do TELEFONE, não
   // da linha: confere toda conversa com qualquer variante do número (com/sem o 9, com/sem 55).
   if (conv.opt_in_status === "opt_out") return json({ error: "opt_out", detail: "cliente pediu PARAR" }, 409);
@@ -182,7 +199,7 @@ Deno.serve(async (req) => {
   if (variantes.length === 0) return json({ error: "telefone inválido" }, 400);
   const { data: bloqueios, error: bErr } = await supabase.from("whatsapp_conversations")
     .select("id").in("phone_key", variantes).eq("opt_in_status", "opt_out").limit(1);
-  if (bErr) return json({ error: "falha ao conferir opt-out", detail: bErr.message }, 500); // fail-closed
+  if (bErr) return falhaAntesDaReserva("falha ao conferir opt-out", bErr.message); // fail-closed
   if ((bloqueios ?? []).length > 0) return json({ error: "opt_out", detail: "cliente pediu PARAR" }, 409);
   // O que vai na reserva é EXATAMENTE o que vai no POST (já sanitizado).
   const paramsEnviados = bodyParams.map(sanitizeTemplateParam);
@@ -198,7 +215,8 @@ Deno.serve(async (req) => {
     p_phone_e164: conv.e164, p_body_params: paramsEnviados, p_origem: origem,
     p_disparado_por: auth.via === "staff" ? auth.userId : null,
   });
-  // Erro de RPC (inclusive teto mal configurado) = nada sai (fail-closed).
+  // Erro de RPC (inclusive teto mal configurado) = nada sai (fail-closed). SEM `nada_reservado`: se só a resposta se
+  // perdeu, a reserva pode ter sido gravada.
   if (resvErr) return json({ error: "falha ao reservar envio", detail: resvErr.message }, 500);
   const linhas = (Array.isArray(resv) ? resv : []) as Array<{
     resultado: string; send_id: string | null; status_existente: string | null; claim_token: string | null;
@@ -245,19 +263,30 @@ Deno.serve(async (req) => {
     return ok;
   };
 
+  // As duas finalizações falharam, mas a 1ª pode ter GRAVADO e só a resposta se perdido: relê a linha antes de dizer
+  // que ficou presa. Outro token = outra tentativa já a reivindicou, o que só acontece com linha liberada.
+  const jaLiberada = async (): Promise<boolean> => {
+    const { data, error } = await supabase.from("whatsapp_template_sends")
+      .select("status, retry_seguro, tentativa_id").eq("id", sendId).maybeSingle();
+    if (error || !data) return false;
+    const l = data as { status: string; retry_seguro: boolean | null; tentativa_id: string | null };
+    return (l.tentativa_id !== null && l.tentativa_id !== token) || (l.status === "failed" && l.retry_seguro === true);
+  };
+
   // A reserva reconferiu o dia DENTRO da transação, mas a resposta pode chegar depois da meia-noite de SP.
   // Nada foi postado: recusa PROVADA (retry_seguro). O motor lê `vaga_recusada` como "nada saiu".
   if (viradaAntesDoPost(diaAutorizado)) {
-    // Linha que segue 'queued' bloqueia propostas a este cliente por 24h (proposta_incerta_em_voo): tenta liberar 2×
-    // (é compare-and-set, repetir não faz mal). Se não confirmar, continua recusa PROVADA — nada saiu —, mas quem
+    // Linha que segue 'queued' não se solta sozinha: ESTA proposta (dedupe_key) fica em `duplicate/queued` até alguém
+    // liberar, outras ao cliente são recusadas por 24h (proposta_incerta_em_voo) e o motor a conta na cadência. Tenta
+    // liberar 2× (é compare-and-set, repetir não faz mal). Se não confirmar, continua recusa PROVADA — nada saiu —, mas quem
     // chama fica sabendo que a reserva pode ter ficado presa. A unidade do teto diário já foi gasta e não volta.
     const naoEnviado = { status: "failed", retry_seguro: true, erro: "nao_enviado: virada do dia SP entre a reserva e o POST" };
-    const liberada = await finalizar(naoEnviado) || await finalizar(naoEnviado);
+    const liberada = await finalizar(naoEnviado) || await finalizar(naoEnviado) || await jaLiberada();
     if (!liberada) console.error("[whatsapp-send-template] reserva presa em 'queued' sem POST (virada do dia)", sendId);
     return json({ error: "vaga_recusada", motivo: "data_divergente", reserva_liberada: liberada,
       detail: liberada
         ? "o dia virou durante o envio — nada foi enviado; recote para a rota de hoje"
-        : "o dia virou durante o envio — nada foi enviado, mas a reserva não foi liberada: novas propostas a este cliente podem ser recusadas por até 24 h" }, 409);
+        : "o dia virou durante o envio — nada foi enviado, mas a reserva ficou presa: avise a gestão, porque esta proposta não pode ser reenviada até alguém liberar, e outras a este cliente são recusadas por pelo menos 24 h" }, 409);
   }
   const to = conv.e164.replace(/\D/g, "");
   const payload = buildTemplatePayload({ to, templateName: t.nome, languageCode: t.idioma, bodyParams: paramsEnviados });

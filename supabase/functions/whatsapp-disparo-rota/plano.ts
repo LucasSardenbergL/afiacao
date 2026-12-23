@@ -106,12 +106,13 @@ const VAGA_RECUSADA_PARA_TUDO = new Set([
  * Resposta da edge whatsapp-send-template → desfecho do ledger. Incerto (rede, 5xx, 408, 2xx sem id,
  * `duplicate` de um envio anterior incerto, status desconhecido) PARA a execução e RETÉM a vaga:
  * 360dialog instável não pode virar cascata, e um incerto nunca é reenviado (pode ter saído).
- * Só o que PROVA que nada saiu (recusa da reserva, 400/401/403/404, recusa do provedor) libera a vaga.
+ * Só o que PROVA que nada saiu (recusa da reserva, 400/401/403/404, 500 com `nada_reservado`, recusa do provedor)
+ * libera a vaga.
  */
 export function classificarRespostaEnvio(status: number, corpo: unknown): DesfechoEnvio {
   const b = (typeof corpo === "object" && corpo !== null ? corpo : {}) as {
     ok?: unknown; conversationId?: unknown; wa_message_id?: unknown; persisted?: unknown; error?: unknown; motivo?: unknown;
-    reserva_liberada?: unknown;
+    reserva_liberada?: unknown; nada_reservado?: unknown;
     existing?: { status?: unknown } | null;
   };
   if (status >= 200 && status < 300) {
@@ -139,7 +140,8 @@ export function classificarRespostaEnvio(status: number, corpo: unknown): Desfec
     // Nada saiu. Quase sempre a reserva comum recusou e desfez tudo (chave/piloto/consentimento/destino mudaram).
     // Exceção: data_divergente vem da EDGE, com a reserva JÁ commitada — a linha volta a 'failed' com retry_seguro, mas
     // a unidade do teto diário de templates fica gasta (1 por lote, porque o lote para aqui). Se a edge não conseguiu
-    // liberar a linha (reserva_liberada: false), o ledger diz: o cliente fica até 24 h em proposta_incerta_em_voo.
+    // liberar a linha (reserva_liberada: false), o ledger diz: outras propostas são recusadas por 24 h
+    // (proposta_incerta_em_voo), a linha conta na cadência e só se solta à mão (docs/historico/programa-canal-whatsapp.md).
     const m = typeof b.motivo === "string" && b.motivo !== "" ? b.motivo : "?";
     const presa = b.reserva_liberada === false ? ":reserva_presa" : "";
     return { decisao: "pulado", motivo: `vaga_recusada:${m}`.slice(0, 100) + presa, conversationId: null, parar: VAGA_RECUSADA_PARA_TUDO.has(m) };
@@ -164,6 +166,11 @@ export function classificarRespostaEnvio(status: number, corpo: unknown): Desfec
   if (status === 502 && erro === "send_failed") {
     // recusa PROVADA do provedor: não saiu, mas costuma ser sistêmica (número/template) — para.
     return { decisao: "falhou", motivo: "recusa_do_provedor", conversationId: null, parar: true };
+  }
+  // a edge falhou ANTES de chamar a reserva e disse isso: não saiu. Mesma regra da falha de leitura do próprio motor
+  // (index.ts, "leitura: …"): libera o cliente para a próxima execução e para o lote, porque costuma ser sistêmica.
+  if (status === 500 && b.nada_reservado === true) {
+    return { decisao: "falhou", motivo: `antes_da_reserva:${erro || "?"}`.slice(0, 120), conversationId: null, parar: true };
   }
   // 5xx, 408 (timeout) e qualquer status fora do contrato: pode ter saído ⇒ incerto, vaga retida
   return { decisao: "incerto", motivo: `envio_incerto:${status}`, conversationId: null, parar: true };
