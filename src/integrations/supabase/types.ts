@@ -31378,6 +31378,13 @@ export type Database = {
           skus_incluidos: number
         }[]
       }
+      ciclo_oportunidade_eventos: {
+        Args: { p_data_ciclo?: string; p_empresa?: string }
+        Returns: {
+          aumentos: number
+          campanhas: number
+        }[]
+      }
       ciente_do_anterior: {
         Args: { p_chave_comando: string; p_titular: string }
         Returns: number
@@ -33294,6 +33301,10 @@ export type Database = {
       omie_sync_identity_snapshot: {
         Args: { p_account: string }
         Returns: Json
+      }
+      oportunidade_sku_bloqueio: {
+        Args: { p_empresa: string; p_fornecedor: string; p_sku: number }
+        Returns: string
       }
       order_feed_do_vendedor: {
         Args: { p_vendedor: string }
