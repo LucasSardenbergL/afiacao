@@ -20,7 +20,6 @@ vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: 
 vi.mock('@/lib/analytics', () => ({ track: vi.fn() }));
 vi.mock('../aprovar-disparar', () => ({ aprovarEDisparar: vi.fn() }));
 // Painéis vizinhos com leituras próprias — fora do que este teste prova.
-vi.mock('../EmbalagemPanel', () => ({ EmbalagemPanel: () => null }));
 vi.mock('../PortalStatusPanel', () => ({ PortalStatusPanel: () => null }));
 vi.mock('../HistoricoAcoesPanel', () => ({ HistoricoAcoesPanel: () => null }));
 
