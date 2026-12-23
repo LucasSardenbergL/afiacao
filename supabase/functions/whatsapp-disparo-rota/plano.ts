@@ -86,9 +86,21 @@ export function reservaParaTudo(resultado: string): boolean {
   return RESERVA_PARA_TUDO.has(resultado);
 }
 
+/** Falhas PROVADAS (nada saiu) seguidas que encerram a execução. Uma só pode ser do cliente (nome que o provedor recusa,
+ * conversa que não cria): parar nela deixava o MESMO cliente, 1º da fila, adiar todos os outros em toda execução. */
+export const FALHAS_SEGUIDAS_PARAM = 3;
+
+/** `se_repetir` = nada saiu e a causa pode ser só deste cliente: segue, e para se virar FALHAS_SEGUIDAS_PARAM seguidas. */
+export type Parar = boolean | "se_repetir";
+
+/** Quem já falhou nesta rota vai para o fim, na mesma ordem relativa: a execução seguinte começa por quem falta. */
+export function falhosPorUltimo<T extends { customerUserId: string }>(fila: readonly T[], falharam: ReadonlySet<string>): T[] {
+  return [...fila.filter((c) => !falharam.has(c.customerUserId)), ...fila.filter((c) => falharam.has(c.customerUserId))];
+}
+
 export type DesfechoEnvio =
   | { decisao: "enviado"; motivo: "enviado"; conversationId: string | null; waMessageId: string; persistido: boolean; parar: false }
-  | { decisao: "pulado" | "falhou" | "incerto"; motivo: string; conversationId: null; parar: boolean };
+  | { decisao: "pulado" | "falhou" | "incerto"; motivo: string; conversationId: null; parar: Parar };
 
 /** Recusas da reserva final (vaga do motor) que valem para o LOTE inteiro (config/agenda/dia), não só para o cliente:
  * seguir só gastaria cotações. */
@@ -164,13 +176,13 @@ export function classificarRespostaEnvio(status: number, corpo: unknown): Desfec
     return { decisao: "falhou", motivo: `edge_envio_http_${status}`, conversationId: null, parar: true };
   }
   if (status === 502 && erro === "send_failed") {
-    // recusa PROVADA do provedor: não saiu, mas costuma ser sistêmica (número/template) — para.
-    return { decisao: "falhou", motivo: "recusa_do_provedor", conversationId: null, parar: true };
+    // recusa PROVADA do provedor: não saiu. Pode ser do cliente (parâmetro, número) ou geral (conta, template)
+    return { decisao: "falhou", motivo: "recusa_do_provedor", conversationId: null, parar: "se_repetir" };
   }
   // a edge falhou ANTES de chamar a reserva e disse isso: não saiu. Mesma regra da falha de leitura do próprio motor
-  // (index.ts, "leitura: …"): libera o cliente para a próxima execução e para o lote, porque costuma ser sistêmica.
+  // (index.ts, "leitura: …"): libera o cliente para a próxima execução, e o lote só para se a falha se repetir.
   if (status === 500 && b.nada_reservado === true) {
-    return { decisao: "falhou", motivo: `antes_da_reserva:${erro || "?"}`.slice(0, 120), conversationId: null, parar: true };
+    return { decisao: "falhou", motivo: `antes_da_reserva:${erro || "?"}`.slice(0, 120), conversationId: null, parar: "se_repetir" };
   }
   // 5xx, 408 (timeout) e qualquer status fora do contrato: pode ter saído ⇒ incerto, vaga retida
   return { decisao: "incerto", motivo: `envio_incerto:${status}`, conversationId: null, parar: true };

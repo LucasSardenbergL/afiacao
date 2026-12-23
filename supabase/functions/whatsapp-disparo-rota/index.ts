@@ -39,9 +39,10 @@ import {
   type CotacaoProposta, type MotivoTravaGeral,
 } from "../_shared/wa-proposta-cotacao.ts";
 import {
-  agruparPorCarteira, bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, detalheDaCotacao, hhmmDeTime,
+  agruparPorCarteira, bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, detalheDaCotacao, FALHAS_SEGUIDAS_PARAM,
+  falhosPorUltimo, hhmmDeTime,
   hhmmSP, indexarElegibilidade, itensDoOrcamento, lerComando, motivoInelegivel, motivosTrava, ORCAMENTO_LACO_MS,
-  reservaParaTudo, rotaDoCliente, telefoneDestino, TEMPLATE_PROPOSTA, violacaoInvariantes, type LinhaElegibilidade,
+  reservaParaTudo, rotaDoCliente, telefoneDestino, TEMPLATE_PROPOSTA, violacaoInvariantes, type LinhaElegibilidade, type Parar,
 } from "./plano.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 
@@ -267,7 +268,7 @@ async function montarProposta(ctx: Contexto, customerUserId: string): Promise<Pr
 async function enviarEGravar(
   ctx: Contexto, c: { customerUserId: string; farmerId: string | null },
   p: Extract<Proposta, { tipo: "cotada" }>, destinoE164: string, logId: string, dedupeKey: string,
-): Promise<{ decisao: string; parar: boolean }> {
+): Promise<{ decisao: string; parar: Parar }> {
   const bodyParams = montarParamsProposta({
     primeiroNome: p.primeiroNome!, prazoLabel: ctx.prazo.label, linhas: p.cotacao.linhas, crossSellOk: p.cotacao.crossSellOk,
   });
@@ -312,7 +313,7 @@ async function enviarEGravar(
   const d = classificarRespostaEnvio(status, corpo);
   if (d.decisao !== "enviado") {
     const fechou = await fecharVaga(ctx, logId, { decisao: d.decisao, motivo: d.motivo, detalhe: { ...cotada, http: status } });
-    return { decisao: d.decisao, parar: d.parar || !fechou };
+    return { decisao: d.decisao, parar: fechou ? d.parar : true };
   }
 
   // A mensagem JÁ saiu. Orçamento com os preços RECOTADOS; falha aqui é VISÍVEL no ledger, não desfaz o envio.
@@ -423,6 +424,18 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
     else elegiveis.push(c);
   }
 
+  // quem já falhou NESTA rota (09:00) vai para o fim às 12:00; erro de leitura lança, como as demais
+  const falharam = new Set<string>();
+  for (const lote of lotes(elegiveis.map((c) => c.customerUserId), IN_CHUNK)) {
+    const linhas = await fetchAll<{ customer_user_id: string }>(
+      (de, ate) => db.from("whatsapp_disparo_rota_log").select("customer_user_id")
+        .eq("data_rota", dataRota).eq("decisao", "falhou").in("customer_user_id", lote)
+        .order("id", { ascending: true }).range(de, ate),
+      "whatsapp_disparo_rota_log/falhas-da-rota",
+    );
+    for (const l of linhas) falharam.add(l.customer_user_id);
+  }
+
   // janela de disparo (selectDisparoBatch: a mesma regra HH:MM do blueprint) + portão de envio
   const inicioJ = hhmmDeTime(rota?.disparo_inicio);
   const corteJ = hhmmDeTime(rota?.disparo_corte);
@@ -440,7 +453,8 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
   const t0 = Date.now();
   let parouPor: string | null = null;
   let simuladosQueCabem = 0;
-  for (const c of elegiveis) {
+  let falhasSeguidas = 0; // provadas (nada saiu); zera quando um cliente vai até o fim (enviado ou simulado)
+  for (const c of falhosPorUltimo(elegiveis, falharam)) {
     if (!parouPor && Date.now() - t0 > ORCAMENTO_LACO_MS) parouPor = "orcamento_de_tempo";
     // a janela vale para CADA envio, não só para a entrada do lote (lote longo não atravessa o corte)
     if (!parouPor && bloqueios.length === 0 && corteJ && hhmmSP(new Date()) >= corteJ) parouPor = "fora_da_janela";
@@ -452,10 +466,10 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
     try {
       p = await montarProposta(ctx, c.customerUserId);
     } catch (e) {
-      // leitura que falha não vira "sem histórico": registra e PARA (falha de leitura costuma ser sistêmica)
+      // leitura que falha não vira "sem histórico": registra e segue; se repetir, parece geral e PARA
       const fonte = e instanceof FalhaLeituraCritica ? e.message : (e instanceof Error ? e.name : "erro");
       await registrar(ctx, c.customerUserId, "falhou", `leitura: ${fonte}`); conta("falhou");
-      parouPor = "falha_de_leitura";
+      if (++falhasSeguidas >= FALHAS_SEGUIDAS_PARAM) parouPor = "falha_de_leitura";
       continue;
     }
     if (p.tipo === "vazia") { await registrar(ctx, c.customerUserId, "pulado", p.motivo); conta("pulado"); continue; }
@@ -476,6 +490,7 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
       if (cabe) simuladosQueCabem++;
       await registrar(ctx, c.customerUserId, "simulado", bloqueios.join(","), { ...detalheDaCotacao(p.cotacao), cabe_no_teto_do_dia: cabe });
       conta("simulado");
+      falhasSeguidas = 0;
       continue;
     }
 
@@ -515,7 +530,9 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
     }
     const out = await enviarEGravar(ctx, c, p, p.destino.e164, r.log_id, dedupeKey);
     conta(out.decisao);
-    if (out.parar) parouPor = `envio_${out.decisao}`;
+    if (out.decisao === "enviado") falhasSeguidas = 0;
+    if (out.parar === "se_repetir") falhasSeguidas++;
+    if (out.parar === true || falhasSeguidas >= FALHAS_SEGUIDAS_PARAM) parouPor = `envio_${out.decisao}`;
   }
 
   return { ...base, avaliados: doPiloto.length, por_decisao: por, bloqueios, parou_por: parouPor,
