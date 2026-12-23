@@ -46,10 +46,32 @@ deploy automático de **todas** as edges até ser apagado.
 | `verify_jwt = false` declarado | fechado | `supabase/config.toml` |
 | Corante de NF aceita ou cancelada | fechado | migrations dos #4744 e #4764 |
 | Política WP (spec do aceite, §7) | não bloqueia o D; **bloqueia ligar a política WP** | `tint_politica_wp_config`: 0 de 14 ativas |
-| Revisão do Codex (este PR, #4744, #4764) | **aberto** | sem cota até 26/12/2026 18:50; só o Lucas dispensa |
+| 2ª opinião (este PR, #4744, #4764) | fechado | Fable no lugar do Codex, por decisão do Lucas em 23/12; o Codex recusou por cota (até 26/12 18:50) |
 
 **Nunca exercido com dado real:** as três escritas pelo app, a confirmação pelo cron, o aceite de divergência e a
 resolução do PostgREST entre as assinaturas de 11 e 12 parâmetros do aceite.
+
+## Revisão Fable (2026-12-23): aprovado com ressalvas, sem P0
+
+Dois revisores independentes, só leitura. Nenhum achou caminho para dois Concluir na mesma NF, Concluir com leitura velha
+ou de outra NF, nem aceite ou encerramento sem prova do Omie ou por quem não é master.
+
+**P1, corrigido no runbook:** a NF é armada **antes** do envio. `confirmacao_intencao_id` e o estado `aguardando` ficam
+iguais se o Omie recusar o Concluir. O sinal é o resultado de `concluir_recebimento` no ledger.
+Também corrigidos lá: ajuste único com a NF já na etapa 40, botão de conferir só na aba Buscar, desligamento lento.
+
+**P1, com o Lucas:** trava por NF no gate antes do merge.
+
+**P2 em aberto, sem efeito em dinheiro:**
+
+- NF ajustada, não armada, e cancelada pelo fornecedor: a lista segue dizendo "use Reprocessar", embora o clique abra o
+  diálogo de encerramento.
+- Execução que morre entre a leitura e o rastro não interrompe os 60 min de `nfe_leitura_omie_desde`.
+- O diagnóstico zera esses 60 min e a tela não avisa.
+- "Já recebida no Omie?" não aparece na lista principal para NF parcial ou em falha.
+
+**Só dado real fecha:** o juiz do banco exige 9 campos por item, e nunca viu uma NF recebida de verdade. Se o Omie omitir
+um, nenhuma confirmação fecha sozinha. Vai ao pré-voo do piloto.
 
 ## Runbook
 
