@@ -221,7 +221,7 @@ Cada linha da tabela tem um cenário que define a natureza da oportunidade:
 - **promo_flat**: SKU em promoção sem volume mínimo. Compra normal já captura desconto. Sem antecipação necessária.
 - **promo_volume**: SKU em promoção com volume mínimo. Vale inflar quantidade se economia líquida (desconto - custo de capital) for positiva.
 - **aumento_apenas**: SKU não está em promoção mas vai sofrer aumento. Vale antecipar compra dentro do teto de "fim do mês subsequente ao aumento".
-- **promo_e_aumento**: SKU está em promoção E vai sofrer aumento. Benefício aditivo, melhor momento para comprar.
+- **promo_e_aumento**: SKU está em promoção E vai sofrer aumento. Benefício aditivo, melhor momento para comprar. Se a promoção tem volume mínimo, só entra aqui quando a quantidade sugerida pelo aumento atinge esse mínimo; senão o SKU aparece como `aumento_apenas`, sem o desconto da promoção.
 
 ### Como agir em cada cenário
 
@@ -232,6 +232,8 @@ Cada linha da tabela tem um cenário que define a natureza da oportunidade:
 **aumento_apenas**: antecipar compra é a ação. No ciclo de oportunidade automático (um dia antes da vigência), sistema gera pedido com quantidade suficiente para cobrir até fim do mês subsequente.
 
 **promo_e_aumento**: prioridade máxima. Maior benefício combinado. Ciclo especial vai pegar o maior entre "corte de promoção" e "véspera de aumento" para disparar.
+
+**Promoção com volume mínimo e aumento juntos**: a quantidade sugerida vem do aumento (demanda até o fim do mês seguinte à vigência). O sistema não aumenta a compra para alcançar a faixa da promoção, e a linha `aumento_apenas` não mostra a campanha. Subir a quantidade no pedido também não aplica o desconto da faixa. Se faltar pouco para o volume mínimo, confira a campanha e negocie o preço direto com o fornecedor.
 
 ### Decomposição por SKU
 

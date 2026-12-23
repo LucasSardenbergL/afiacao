@@ -280,3 +280,12 @@ O Codex (#4) apontou que o gate "sem demanda → crédito 0 → recomenda conser
 - **Fila da sobra:** a compra vai para a prateleira, então saem antes dela o estoque físico **e a própria necessidade**. Sem a necessidade na fila, o WP69 levava um galão a mais (3 unidades: R$ 338,12 contra R$ 284,03).
 - **Piso:** nunca indicar compra mais cara no caixa que entregue menos ou o mesmo, por mais lento que seja o giro.
 - **Mantido:** o carrego usa o tempo cheio da sobra, o dobro do médio (§14.1), que segura o galão em casos próximos. Limitação: consumo da tintometria fora do giro.
+
+## 14.4 — Inativa no Omie sai da indicação (decisão do founder, 2026-12-23)
+
+Caso que expôs: WP02 com 5 unidades indicava 1 galão + 1 quartinho, e o galão estava inativo no Omie (10 dos 14 grupos têm o galão inativo). Era só um selo na tela.
+
+- **Fonte:** `sku_status_omie.ativo_no_omie = false`, a mesma do selo "inativo no Omie". Status desconhecido conta como ativa.
+- **Efeito:** a inativa sai dos planos, da mistura e do preço de reposição da sobra. Continua visível no grupo, com o selo, e volta sozinha quando reativada. Giro e estoque seguem contando o grupo todo.
+- **Uma ativa só:** a indicação é ela. **Nenhuma ativa:** não há indicação.
+- **Situação não lida:** a tela indica mesmo assim, com aviso de que pode incluir inativa.

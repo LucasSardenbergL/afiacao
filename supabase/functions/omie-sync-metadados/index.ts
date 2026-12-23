@@ -8,6 +8,7 @@ import { atrasoRetentativaMs, classificarExcecao, redigirSegredo } from "../_sha
 import { fetchAll } from "../_shared/paginate.ts";
 import { lerLoteCadastro } from "../_shared/omie-produto-lote.ts";
 import {
+  abrirVarredura,
   avaliarCompletudeCatalogo,
   codigoValido,
   type CompletudeListagem,
@@ -133,9 +134,42 @@ async function invalidarAusentes(db: SupabaseClient, acctValue: string, motivo: 
   if (error) console.error(`[metadados ${acctValue}] invalidação do conjunto de ausentes falhou:`, error.message);
 }
 
+// Lê o conjunto do run anterior e o invalida ANTES da 1ª página — ver `abrirVarredura` (ausentes.ts):
+// execução MORTA pela plataforma não passa pelo catch. Não toca `last_sync_at` (não houve sync ainda);
+// o 'running' que sobrar é o rastro de uma varredura que morreu no meio — a Sentinela o acusa após 6h
+// (eixo de status do `sync_state_saude`). Erro LANÇA.
+function abrirVarreduraDaConta(db: SupabaseClient, acctValue: string, inicioVarredura: string) {
+  return abrirVarredura({
+    lerAnterior: async () => {
+      const { data, error } = await db
+        .from("sync_state")
+        .select("metadata")
+        .eq("entity_type", ENTITY_AUSENTES)
+        .eq("account", acctValue)
+        .maybeSingle();
+      if (error) throw new Error(`leitura do conjunto anterior de ausentes: ${error.message}`);
+      return (data?.metadata ?? null) as ConjuntoAnterior | null;
+    },
+    invalidar: async () => {
+      const { error } = await db.from("sync_state").upsert(
+        {
+          entity_type: ENTITY_AUSENTES,
+          account: acctValue,
+          status: "running",
+          error_message: null,
+          updated_at: inicioVarredura,
+          metadata: { codigos: null, run_at: null, varredura_iniciada_em: inicioVarredura },
+        },
+        { onConflict: "entity_type,account" },
+      );
+      if (error) throw new Error(`abertura da varredura (invalidar conjunto anterior): ${error.message}`);
+    },
+  });
+}
+
 // Inativa quem SUMIU do cadastro do Omie — regra pura e guardas em ausentes.ts. Só roda depois do
-// upsert do catálogo inteiro; lê o conjunto de ausentes do run anterior na linha DEDICADA
-// sync_state(ENTITY_AUSENTES) — escritor único, esta edge — e inativa só a interseção. Nunca DELETE
+// upsert do catálogo inteiro; recebe o conjunto de ausentes do run anterior capturado na ABERTURA da
+// varredura (a linha dedicada no banco já está invalidada) e inativa só a interseção. Nunca DELETE
 // (pedidos referenciam o produto); o upsert do próximo run reativa quem reaparecer na listagem.
 // Qualquer falha de leitura LANÇA antes de inativar; o caller isola o erro (o sync já gravou).
 async function inativarAusentes(
@@ -144,16 +178,9 @@ async function inativarAusentes(
   completude: CompletudeListagem,
   listados: ReadonlySet<number>,
   inicioVarredura: string,
+  anterior: ConjuntoAnterior | null,
 ) {
   const agora = new Date();
-  const { data: linhaAnterior, error: erroAnterior } = await db
-    .from("sync_state")
-    .select("metadata")
-    .eq("entity_type", ENTITY_AUSENTES)
-    .eq("account", acctValue)
-    .maybeSingle();
-  if (erroAnterior) throw new Error(`leitura do conjunto anterior de ausentes: ${erroAnterior.message}`);
-  const anterior = (linhaAnterior?.metadata ?? null) as ConjuntoAnterior | null;
 
   // Só lê os ativos se a listagem é completa — incompleta não decide nada (economiza a leitura).
   const ativosLocais = completude.completa
@@ -213,10 +240,9 @@ async function inativarAusentes(
     },
     { onConflict: "entity_type,account" },
   );
-  // LANÇA (não só loga): sem o conjunto NOVO gravado, o de ONTEM seguiria elegível — X reapareceu
-  // hoje, o registro falhou, um retry minutos depois omite X por deslize e o confirma com o conjunto
-  // velho (o CAS não pega: o updated_at de X é anterior ao retry). O catch do caller invalida.
-  // Achado do Codex no adversarial (2026-10-12). A inativação deste run, se houve, já valeu.
+  // LANÇA (não só loga): o conjunto de ONTEM já foi invalidado na abertura, mas sem o NOVO gravado o
+  // run terminaria "ok" com a linha presa em 'running'. O catch do caller registra o motivo.
+  // A inativação deste run, se houve, já valeu.
   if (erroRegistro) {
     throw new Error(`registro do conjunto de ausentes (inativados=${inativados.length}): ${erroRegistro.message}`);
   }
@@ -244,6 +270,7 @@ async function syncMetadadosAccount(
   // inativo='S' — inativo no Omie ainda EXISTE), itens sem código utilizável e o total declarado.
   const tamanhos: number[] = [];
   const listados = new Set<number>();
+  const conjuntoAnterior = await abrirVarreduraDaConta(db, acctValue, inicioVarredura);
   let codigosInvalidos = 0;
   let totalDeclarado: number | undefined;
 
@@ -373,7 +400,7 @@ async function syncMetadadosAccount(
       unicos: listados.size,
       totalDeclarado,
     });
-    ausentes = await inativarAusentes(db, acctValue, completude, listados, inicioVarredura);
+    ausentes = await inativarAusentes(db, acctValue, completude, listados, inicioVarredura, conjuntoAnterior);
   } catch (e) {
     const motivo = mensagemDeErro(e) ?? "erro sem mensagem utilizável";
     console.error(`[metadados ${account}] inativação de ausentes não rodou (sync preservado): ${motivo}`);
