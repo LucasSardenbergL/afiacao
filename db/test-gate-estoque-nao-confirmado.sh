@@ -509,8 +509,8 @@ falsify_sem_pos "posicao-zero-trava"    's/AND inv\.saldo > GREATEST/AND inv.sal
 # As 2 camadas do WP estimado: sem a isenção no gatilho a linha entra; só vira pedido se a 2ª camada também cair.
 falsify_sem_pos "wp-estimado-acima-compra" 's/OR COALESCE\(CASE WHEN dw\.estoque_fonte = .estimado. THEN false ELSE/OR COALESCE(CASE WHEN false THEN false ELSE/ && s/AND sn\.estoque_efetivo <= sn\.ponto_pedido//' 'qtd 730001' "0"
 # casos menores (2026-12-23)
-falsify_sem_pos "sem-data-confirma-linha"  's/COALESCE\(ultima_sincronizacao, .-infinity.::timestamptz\)( AS ultima_sincronizacao\n +FROM sku_estoque_atual\) sea ON sea\.empresa = sp\.empresa)/ultima_sincronizacao$1/' 'log_conta 740001' "1"
-falsify_sem_pos "sem-data-confirma-grupo"  's/COALESCE\(ultima_sincronizacao, .-infinity.::timestamptz\)( AS ultima_sincronizacao\n +FROM sku_estoque_atual\) sea ON sea\.empresa = p_empresa)/ultima_sincronizacao$1/' 'log_conta 740003' "1"
+falsify_sem_pos "sem-data-confirma-linha"  's/COALESCE\(ultima_sincronizacao, .-infinity.::timestamptz\)(?= AS ultima_sincronizacao\n +FROM sku_estoque_atual\) sea ON sea\.empresa = sp\.empresa)/ultima_sincronizacao/' 'log_conta 740001' "1"
+falsify_sem_pos "sem-data-confirma-grupo"  's/COALESCE\(ultima_sincronizacao, .-infinity.::timestamptz\)(?= AS ultima_sincronizacao\n +FROM sku_estoque_atual\) sea ON sea\.empresa = p_empresa)/ultima_sincronizacao/' 'log_conta 740003' "1"
 falsify_sem_pos "posicao-sem-data-sem-ref" 's/COALESCE\(inv\.synced_at, .-infinity.::timestamptz\) < v_retrato_ref - INTERVAL .24 hours./(inv.synced_at IS NULL OR inv.synced_at < v_retrato_ref - INTERVAL \x2724 hours\x27)/' 'log_sem_ref' "0"
 falsify_sem_pos "seed-linha-calado"        's/sea\.fonte_sync = .cold_start_seed. AND isl\.sku IS NULL, false\)\)/false, false))/' 'log_conta 740006' "1"
 falsify_sem_pos "seed-grupo-calado"        's/OR COALESCE\(CASE WHEN dw\.estoque_fonte = .estimado. THEN false ELSE ge\.grupo_nao_confirmado END,/OR COALESCE(false,/' 'log_conta 740007' "1"
@@ -518,7 +518,7 @@ falsify_sem_pos "seed-fora-do-log"         's/COALESCE\(b\.linha_fonte_sync, ..\
 falsify_sem_pos "futuro-vira-referencia"   's/ FILTER \(WHERE ultima_sincronizacao <= now\(\) \+ INTERVAL .10 minutes.\)//' 'log_com_futuro' "$BASE_LOG"
 
 # 2ª camada sozinha: com o gatilho aberto para todo mundo, quem está acima do ponto e não é suspeito continua sem comprar.
-perl -0pe 's/DO \$pos_rva\$.*?\$pos_rva\$;//s; s/DO \$pos_rf\$.*?\$pos_rf\$;//s; s/DO \$pos_mc\$.*?\$pos_mc\$;//s; $n = s/(OR COALESCE\(CASE WHEN dw\.estoque_fonte = .estimado. THEN false ELSE ge\.grupo_retrato_fora_do_sync END)/OR true $1/; END { exit($n == 1 ? 0 : 3) }' "$MIG" > "$RODADA/aberto.sql" && ok "2a camada: a abertura do gatilho casou" || bad "2a camada: a abertura do gatilho não casou"
+if perl -0pe 's/DO \$pos_rva\$.*?\$pos_rva\$;//s; s/DO \$pos_rf\$.*?\$pos_rf\$;//s; s/DO \$pos_mc\$.*?\$pos_mc\$;//s; $n = s/(OR COALESCE\(CASE WHEN dw\.estoque_fonte = .estimado. THEN false ELSE ge\.grupo_retrato_fora_do_sync END)/OR true $1/; END { exit($n == 1 ? 0 : 3) }' "$MIG" > "$RODADA/aberto.sql"; then ok "2a camada: a abertura do gatilho casou"; else bad "2a camada: a abertura do gatilho não casou"; fi
 P -q -f "$RODADA/aberto.sql" >/dev/null; roda
 eq "2a camada segura sozinha a linha entre ponto e máximo" "$(conta 710006)" "0"
 perl -0pe '$n = s/AND sn\.estoque_efetivo <= sn\.ponto_pedido//g; END { exit($n >= 1 ? 0 : 3) }' "$RODADA/aberto.sql" > "$RODADA/aberto-sem2.sql" || bad "2a camada: a remoção não casou"
