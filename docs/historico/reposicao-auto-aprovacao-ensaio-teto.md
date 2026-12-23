@@ -46,6 +46,10 @@ SELECT count(*) AS grupos_dia, sum(avaliacoes) AS avaliacoes, sum(aprovaria) AS 
 
 A versão que compra é outro PR: precisa de disparador e de desacoplar a régua do alerta.
 
+## Retomar em janeiro
+
+Branch `claude/autoaprovacao-ensaio-teto`, sem PR. Nesta ordem: merge da `origin/main`; conferir se a régua viva ainda é a de `db/fixtures/auto-aprovavel-prod.sql`; rodar a prova; `bun run authz:carimbo:gravar`; abrir o PR; `db:aplicar --ensaio` e aplicar; conferir por `psql-ro` a primeira linha registrada.
+
 ## Prova
 
 `db/test-auto-aprovacao-ensaio.sh`: 42 casos (inclui hash de todos os pedidos antes e depois e duas sessões simultâneas) e 24 sabotagens com vermelho só no alvo, em `C` e `pt_BR.UTF-8`, com o corpo de produção da régua.
