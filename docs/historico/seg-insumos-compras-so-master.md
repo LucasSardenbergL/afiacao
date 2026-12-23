@@ -37,3 +37,14 @@ Codex sem cota até 2026-12-26 18:50; rodou um revisor em contexto separado. Nen
 
 - **Negociação Paralela** já era só do master no banco (`sugestao_negociacao_paralela`), mas a tela não sabia: o funcionário encerrava uma negociação, a RLS alterava 0 linhas e o toast dizia "encerrada". Defeito anterior a este lote. Os três handlers agora travam e a página avisa.
 - O teste das telas conferia **por arquivo** e ignorava as RPCs. Agora confere cada gravação dentro da própria mutação.
+
+## Em produção (2026-12-23)
+
+PR #4781 mergeado. As duas migrations foram ensaiadas e depois aplicadas por `db:aplicar`; conferência por `psql-ro`, em outra conexão:
+
+| Migration | Tentativa | Conferido por fora |
+|---|---|---|
+| `20261223190000` | #2078 | 18 tabelas com 0 policy de escrita de staff e 18 com leitura de staff; md5 das 4 funções igual ao esperado, `anon` sem EXECUTE |
+| `20261223190100` | #2079 | As 3 policies de escrita do bucket só com master; leitura de staff mantida |
+
+Não verificado: navegação com usuário real de cada papel.
