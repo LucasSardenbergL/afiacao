@@ -13,7 +13,7 @@ Continuação do [lote 8](scanner-lovable-rescan-lote8.md). O painel caiu de 21 
 
 | Título no painel | Veredito | O que foi feito |
 |---|---|---|
-| Any signed-in user can falsify customer call history | **Real, o mais sério** | Escrever exige ser da equipe, em 7 tabelas (abaixo) |
+| Any signed-in user can falsify customer call history | **Real, o mais sério** | Escrever exige ser da equipe, em 10 tabelas (abaixo) |
 | Any workspace member can save finance snapshots | **Real** | `fin-cashflow-engine`: `save_snapshot` humano só master; `horizon_weeks` de 1 a 52 |
 | Any workspace member can send monthly reports to every customer | **Real** | Gate de master no envio (decisão 1) |
 | Any workspace member can attribute a knowledge document to a coworker | **Real**, baixo | `created_by` = quem grava, em `kb_documents` e nas 2 irmãs |
@@ -32,16 +32,21 @@ Continuação do [lote 8](scanner-lovable-rescan-lote8.md). O painel caiu de 21 
 
 ## A raiz que o painel não listou
 
-- **"A linha é minha" não é papel.** A policy de escrita conferia só `farmer_id = auth.uid()`. São 16 mil contas de cliente com cadastro aberto, e qualquer uma podia gravar ligação sobre outro cliente, que a equipe veria no histórico. O painel citou uma tabela; a varredura das policies vivas achou sete: `call_log`, `farmer_calls`, `farmer_mixgap_feedback`, `farmer_copilot_sessions`, `farmer_recommendations`, `farmer_bundle_recommendations`, `route_visits`. O conserto é uma policy **restritiva** por comando, que se soma às existentes sem reescrever o recorte de carteira.
+- **"A linha é minha" não é papel.** A policy de escrita conferia só `farmer_id = auth.uid()`. São 16 mil contas de cliente com cadastro aberto, e qualquer uma podia gravar ligação sobre outro cliente, que a equipe veria no histórico. O painel citou uma tabela; a varredura das policies vivas achou sete, e a revisão independente achou a oitava (`route_queue_snapshot`), que a varredura descartava por a expressão também citar `master`. Refeita sem esse filtro, são dez: `call_log`, `farmer_calls`, `farmer_mixgap_feedback`, `farmer_copilot_sessions`, `farmer_recommendations`, `farmer_bundle_recommendations`, `route_visits`, `route_queue_snapshot`, `carteira_coverage` e `farmer_client_scores` (esta já fechada pelo GRANT). O teste agora falha se sobrar tabela com essa forma fora de uma lista explícita. O conserto é uma policy **restritiva** por comando, que se soma às existentes sem reescrever o recorte de carteira.
 - **`public.set_config` executável por qualquer conta logada.** É SECURITY DEFINER e aceita `fin.%`, inclusive `fin.bypass_lock`, que desliga a trava de período do financeiro, e `fin.origem`, que vai para a auditoria. O único chamador é a edge `omie-financeiro`, com service_role. Não foi testado se o valor sobreviveria entre duas requisições na mesma conexão; a permissão saiu de qualquer forma.
 - **WITH CHECK só vê a linha nova.** `is_employee = false` no WITH CHECK deixava passar quem mandasse `is_employee: false` no mesmo PATCH. O helper é STABLE e SECURITY DEFINER: lê o snapshot do início do comando, ou seja, a linha antiga, e recusa com 42501 em vez de zero linhas em silêncio.
 
 ## Prova
 
-- **Banco:** `db/test-seg-lote9.sh`. ANTES reproduz os furos; depois, 107 asserts com o controle de cada papel e 13 sabotagens, em `LC_ALL=C` e `pt_BR.UTF-8`.
+- **Banco:** `db/test-seg-lote9.sh`. ANTES reproduz os furos; depois, 123 asserts com o controle de cada papel e 14 sabotagens, em `LC_ALL=C` e `pt_BR.UTF-8`.
 - **Edges:** `_shared/gate-master_test.ts` (employee → 403 com zero efeito; prévia e projeção seguem abertas) e `nvoip-calls/desligada_test.ts`.
 
-**REVISÃO INDEPENDENTE (Codex) PENDENTE:** a cota reabre em 2026-12-26 18:50.
+## Revisão
+
+**REVISÃO INDEPENDENTE (Codex) PENDENTE:** a cota reabre em 2026-12-26 18:50. No lugar dela rodou o Caminho B, um revisor adversarial em contexto separado: nenhum P0/P1. Entraram o P2 (`route_queue_snapshot`), o assert de tabela esquecida e o corpo `null` no `monthly-report`. Ficaram fora, por não serem deste lote:
+
+- **Trava de período só olha a data nova:** quem pode editar `fin_orcamento` ou `fin_eventos_*` tira uma linha de mês fechado mudando a data para um mês aberto. Preexistente.
+- **Arquivo da base de conhecimento** pode ser subido na pasta de um colega; o `created_by` fica correto.
 
 ## Depois do deploy
 

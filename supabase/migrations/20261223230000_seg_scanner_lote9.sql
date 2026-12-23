@@ -12,23 +12,107 @@
 SET LOCAL lock_timeout = '5s';
 
 -- 1. Policy RESTRITIVA: soma-se às existentes (AND), sem reescrever o recorte de cada uma.
-DO $equipe$
-DECLARE
-  t text;
-  papel constant text := '((SELECT public.has_role(auth.uid(), ''employee''::public.app_role))'
-                      || ' OR (SELECT public.has_role(auth.uid(), ''master''::public.app_role)))';
-BEGIN
-  FOREACH t IN ARRAY ARRAY['call_log', 'farmer_calls', 'farmer_mixgap_feedback', 'farmer_copilot_sessions',
-                           'farmer_recommendations', 'farmer_bundle_recommendations', 'route_visits'] LOOP
-    EXECUTE format('DROP POLICY IF EXISTS so_equipe_insere ON public.%I', t);
-    EXECUTE format('DROP POLICY IF EXISTS so_equipe_altera ON public.%I', t);
-    EXECUTE format('DROP POLICY IF EXISTS so_equipe_apaga ON public.%I', t);
-    EXECUTE format('CREATE POLICY so_equipe_insere ON public.%I AS RESTRICTIVE FOR INSERT TO public WITH CHECK (%s)', t, papel);
-    EXECUTE format('CREATE POLICY so_equipe_altera ON public.%I AS RESTRICTIVE FOR UPDATE TO public USING (%s) WITH CHECK (%s)', t, papel, papel);
-    EXECUTE format('CREATE POLICY so_equipe_apaga ON public.%I AS RESTRICTIVE FOR DELETE TO public USING (%s)', t, papel);
-  END LOOP;
-END
-$equipe$;
+-- Escritas uma a uma, sem laço, para o inventário de migrations enxergar cada uma.
+DROP POLICY IF EXISTS so_equipe_insere ON public.call_log;
+CREATE POLICY so_equipe_insere ON public.call_log AS RESTRICTIVE FOR INSERT TO public
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_altera ON public.call_log;
+CREATE POLICY so_equipe_altera ON public.call_log AS RESTRICTIVE FOR UPDATE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)))
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_apaga ON public.call_log;
+CREATE POLICY so_equipe_apaga ON public.call_log AS RESTRICTIVE FOR DELETE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_insere ON public.farmer_calls;
+CREATE POLICY so_equipe_insere ON public.farmer_calls AS RESTRICTIVE FOR INSERT TO public
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_altera ON public.farmer_calls;
+CREATE POLICY so_equipe_altera ON public.farmer_calls AS RESTRICTIVE FOR UPDATE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)))
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_apaga ON public.farmer_calls;
+CREATE POLICY so_equipe_apaga ON public.farmer_calls AS RESTRICTIVE FOR DELETE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_insere ON public.farmer_mixgap_feedback;
+CREATE POLICY so_equipe_insere ON public.farmer_mixgap_feedback AS RESTRICTIVE FOR INSERT TO public
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_altera ON public.farmer_mixgap_feedback;
+CREATE POLICY so_equipe_altera ON public.farmer_mixgap_feedback AS RESTRICTIVE FOR UPDATE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)))
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_apaga ON public.farmer_mixgap_feedback;
+CREATE POLICY so_equipe_apaga ON public.farmer_mixgap_feedback AS RESTRICTIVE FOR DELETE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_insere ON public.farmer_copilot_sessions;
+CREATE POLICY so_equipe_insere ON public.farmer_copilot_sessions AS RESTRICTIVE FOR INSERT TO public
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_altera ON public.farmer_copilot_sessions;
+CREATE POLICY so_equipe_altera ON public.farmer_copilot_sessions AS RESTRICTIVE FOR UPDATE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)))
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_apaga ON public.farmer_copilot_sessions;
+CREATE POLICY so_equipe_apaga ON public.farmer_copilot_sessions AS RESTRICTIVE FOR DELETE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_insere ON public.farmer_recommendations;
+CREATE POLICY so_equipe_insere ON public.farmer_recommendations AS RESTRICTIVE FOR INSERT TO public
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_altera ON public.farmer_recommendations;
+CREATE POLICY so_equipe_altera ON public.farmer_recommendations AS RESTRICTIVE FOR UPDATE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)))
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_apaga ON public.farmer_recommendations;
+CREATE POLICY so_equipe_apaga ON public.farmer_recommendations AS RESTRICTIVE FOR DELETE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_insere ON public.farmer_bundle_recommendations;
+CREATE POLICY so_equipe_insere ON public.farmer_bundle_recommendations AS RESTRICTIVE FOR INSERT TO public
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_altera ON public.farmer_bundle_recommendations;
+CREATE POLICY so_equipe_altera ON public.farmer_bundle_recommendations AS RESTRICTIVE FOR UPDATE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)))
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_apaga ON public.farmer_bundle_recommendations;
+CREATE POLICY so_equipe_apaga ON public.farmer_bundle_recommendations AS RESTRICTIVE FOR DELETE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_insere ON public.route_visits;
+CREATE POLICY so_equipe_insere ON public.route_visits AS RESTRICTIVE FOR INSERT TO public
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_altera ON public.route_visits;
+CREATE POLICY so_equipe_altera ON public.route_visits AS RESTRICTIVE FOR UPDATE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)))
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_apaga ON public.route_visits;
+CREATE POLICY so_equipe_apaga ON public.route_visits AS RESTRICTIVE FOR DELETE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_insere ON public.route_queue_snapshot;
+CREATE POLICY so_equipe_insere ON public.route_queue_snapshot AS RESTRICTIVE FOR INSERT TO public
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_altera ON public.route_queue_snapshot;
+CREATE POLICY so_equipe_altera ON public.route_queue_snapshot AS RESTRICTIVE FOR UPDATE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)))
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_apaga ON public.route_queue_snapshot;
+CREATE POLICY so_equipe_apaga ON public.route_queue_snapshot AS RESTRICTIVE FOR DELETE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_insere ON public.carteira_coverage;
+CREATE POLICY so_equipe_insere ON public.carteira_coverage AS RESTRICTIVE FOR INSERT TO public
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_altera ON public.carteira_coverage;
+CREATE POLICY so_equipe_altera ON public.carteira_coverage AS RESTRICTIVE FOR UPDATE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)))
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_apaga ON public.carteira_coverage;
+CREATE POLICY so_equipe_apaga ON public.carteira_coverage AS RESTRICTIVE FOR DELETE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_insere ON public.farmer_client_scores;
+CREATE POLICY so_equipe_insere ON public.farmer_client_scores AS RESTRICTIVE FOR INSERT TO public
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_altera ON public.farmer_client_scores;
+CREATE POLICY so_equipe_altera ON public.farmer_client_scores AS RESTRICTIVE FOR UPDATE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)))
+  WITH CHECK ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+DROP POLICY IF EXISTS so_equipe_apaga ON public.farmer_client_scores;
+CREATE POLICY so_equipe_apaga ON public.farmer_client_scores AS RESTRICTIVE FOR DELETE TO public
+  USING ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
 
 -- 2. Autoria na base de conhecimento.
 DO $kb$
@@ -86,10 +170,11 @@ BEGIN
      AND p.polrelid IN ('public.call_log'::regclass, 'public.farmer_calls'::regclass,
        'public.farmer_mixgap_feedback'::regclass, 'public.farmer_copilot_sessions'::regclass,
        'public.farmer_recommendations'::regclass, 'public.farmer_bundle_recommendations'::regclass,
-       'public.route_visits'::regclass)
+       'public.route_visits'::regclass, 'public.route_queue_snapshot'::regclass,
+       'public.carteira_coverage'::regclass, 'public.farmer_client_scores'::regclass)
      AND (SELECT relrowsecurity FROM pg_class WHERE oid = p.polrelid);
-  IF n IS DISTINCT FROM 21 THEN
-    RAISE EXCEPTION 'A1 FALHOU: % de 21 policies restritivas de equipe — cliente segue gravando ligação falsa', n;
+  IF n IS DISTINCT FROM 30 THEN
+    RAISE EXCEPTION 'A1 FALHOU: % de 30 policies restritivas de equipe — cliente segue gravando ligação falsa', n;
   END IF;
 
   SELECT count(*) INTO n FROM pg_policy p

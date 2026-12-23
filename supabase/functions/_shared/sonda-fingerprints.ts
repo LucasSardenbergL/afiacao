@@ -54,7 +54,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "identify-tool": "2b55bb7ea7145a86cf85874cae4cbedbe3211efac65a6c9de37fbd1ecb04d264",
   "kb-ingest-document": "72503797dfe6062e5db22c8a217e749b8089a09e742a5cb54ec304bb9d73096e",
   "melhoria-triagem": "35cbe72aa5011af552a1d0f8bc2771983dc2a13161f454f9d3d2c3537aa7ad8d",
-  "monthly-report": "30ddf2663382720ae70cc781f364e84e91ae4811c4c1665be8a00e6f6c1f8271",
+  "monthly-report": "11e414f5748a6f07930d27b7b68a94f02f752e9ce172b86d95a3e4262d264f91",
   "nvoip-calls": "7d1715102021494d2568696ea4d5a24efb9d9316d25ea84be4ff44c9085ee719",
   "nvoip-sip-creds": "0768033ac39c6b1e4b6712e1a10e59c4e52d667880571c58f65c7c693f0b1268",
   "omie-analytics-sync": "d39f29e0e6702bb6915e78a60dd0dff453ba3ce29d57ce0d129cdab690fb7970",

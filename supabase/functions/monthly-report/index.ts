@@ -263,7 +263,7 @@ Deno.serve(async (req) => {
 
   // Funcionário vê a prévia; ENVIAR é só do master (decisão do founder, 2026-12-23). O envio se arma
   // por OMISSÃO, então o gate usa a mesma conta do fluxo abaixo, não a presença da chave.
-  const body = corpoBruto;
+  const body = typeof corpoBruto === 'object' && corpoBruto !== null ? corpoBruto : {};
   const sendEmail = body.send_email !== false;
   const previewOnly = body.preview_only === true;
   const envioArmado = sendEmail && !previewOnly;
