@@ -50,7 +50,7 @@ O mesmo default ACL deu `INSERT` em `public.user_roles` aos dois `sandbox_exec*`
 
 - **Fecho:** `db/2026-12-22-user-roles-sem-insert-sandbox.sql` revoga só esse INSERT. O SELECT deles e os demais papéis ficam.
 - **Quem usa os papéis:** o nome e o ref do projeto apontam para o builder do Lovable, mas não há prova de uso: `pg_stat_statements` é negado ao `claude_ro` e a busca na web não achou o papel. O `query_database` do MCP entra como `postgres`, então não é afetado.
-- **Continua aberto:** para usuário ainda sem papel, `INSERT` em `profiles` com `is_employee = true` faz `auto_assign_user_role()` conceder `employee` (assert B10). O default ACL segue dando INSERT em toda tabela nova.
+- **Continua aberto:** para usuário ainda sem papel, `INSERT` em `profiles` com `is_employee = true` faz `auto_assign_user_role()` conceder `employee` (assert B10). O default ACL dava INSERT em toda tabela nova; fechado na última seção deste doc.
 - **Não é durável sozinho:** um `GRANT` posterior, de fora do repo, reabre. A PÓS prova só o instante do apply; re-medir com a query do PR #4750.
 - **Revisão independente (Fable, 2026-12-22):** aprovada com ressalvas, sem P0. O `REVOKE` não toma lock na tabela (medido no PG17).
 
@@ -65,3 +65,20 @@ Aplicada em 2026-12-22 (recibo #2037) e conferida por `psql-ro`: 0 de 14 para os
 - **Fechar só o helper não fecha a família:** função SECURITY DEFINER chama o helper como dono. A PÓS procura pelo nome **e**
   pelo corpo.
 - **42501 pode vir do gate do corpo, não do ACL:** a prova de `copiar()` só discrimina com o uid do master na sessão.
+
+## Continuação (2026-12-22): a origem, o default ACL de `public`
+
+`db/2026-12-22-default-acl-sem-escrita-sandbox.sql` tira do default ACL do `postgres` em `public` o `INSERT` em tabela e o
+`EXECUTE` em função para os dois `sandbox_exec*`. O `SELECT`, as sequências e os objetos que já existiam ficam como estavam.
+Prova: `db/test-default-acl-sem-escrita-sandbox.sh` (46 asserts e 18 sabotagens, C e pt_BR). Aplicada em
+2026-12-23 (recibo #2071) e conferida por `psql-ro`: os dois papéis só recebem `SELECT` em tabela nova e nenhum `EXECUTE` direto em função.
+
+- **Função nova só nasce fechada se a migration dela tirar o `PUBLIC`.** O PostgreSQL dá `EXECUTE` a `PUBLIC` em toda função,
+  e o default por schema só soma ao global, não subtrai. Fechar isso exige
+  `ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`, sem `IN SCHEMA`: vale para todos os
+  schemas e tira também de `claude_ro`, `claude_rw` e `authenticator`. Ficou fora, à espera de decisão do founder.
+- **O que muda na prática:** o ritual `REVOKE ... FROM PUBLIC, anon, authenticated` passa a fechar também para
+  `sandbox_exec_<ref>`. Antes, ele sobrava na função fechada. Não precisa mais citá-lo pelo nome.
+- **Ficam abertos:** os defaults de `auth`, `storage` e `extensions`, e os objetos já existentes de `public`.
+- **Revisão independente (Fable, 2026-12-22):** aprovada com ressalvas, sem P0/P1. Reproduziu o apply com `postgres`
+  não-superuser, via SECURITY DEFINER. A PÓS passou a ver também papel alcançável só por `SET ROLE`. Codex pendente.

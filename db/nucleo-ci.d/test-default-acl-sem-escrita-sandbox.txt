@@ -1,0 +1,3 @@
+# Autorização: o default ACL de public dava INSERT (tabela) e EXECUTE (função) a sandbox_exec* em todo objeto novo, reabrindo
+# cada fecho pontual. Login real antes/depois, app e claude_ro preservados, a migration recusa 10 estados ruins.
+db/test-default-acl-sem-escrita-sandbox.sh 46 falsificar=18
