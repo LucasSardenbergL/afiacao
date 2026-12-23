@@ -61,7 +61,6 @@ vi.mock('../PortalStatusPanel', () => ({ PortalStatusPanel: () => null }));
 vi.mock('../HistoricoAcoesPanel', () => ({ HistoricoAcoesPanel: () => null }));
 vi.mock('../CondicaoPagamentoPanel', () => ({ CondicaoPagamentoPanel: () => null }));
 vi.mock('../ItensTable', () => ({ ItensTable: () => null }));
-vi.mock('../EmbalagemPanel', () => ({ EmbalagemPanel: () => null }));
 vi.mock('../ConfirmacaoDialogs', () => ({
   RemoverItemDialog: () => null,
   DescontinuarItemDialog: () => null,

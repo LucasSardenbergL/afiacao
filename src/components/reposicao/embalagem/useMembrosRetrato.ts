@@ -181,7 +181,6 @@ function useRecarregarEmbalagens() {
   return () => Promise.all([
     queryClient.invalidateQueries({ queryKey: ['embalagem-consulta'] }),
     queryClient.invalidateQueries({ queryKey: ['embalagem-membros-retrato'] }),
-    queryClient.invalidateQueries({ queryKey: ['embalagem-pedido'] }),
   ]);
 }
 
