@@ -6,13 +6,14 @@
 --
 -- NÃO aprova, não dispara, não escreve em pedido nenhum. reposicao_alerta_pedido_minimo_tick e a chave
 -- reposicao_auto_aprovacao_ativa ficam como estão. A régua de elegibilidade é a MESMA do piloto
--- (reposicao_pedido_auto_aprovavel, chamada com piso 0) mais as guardas do tick (WP, zumbi, suspensão) e o teto.
+-- (reposicao_pedido_auto_aprovavel, chamada com piso 0) mais as guardas do tick (WP, zumbi, suspensão).
 --
--- O pedido pendente é apagado e recriado a cada rodada (outro id): a chave é (empresa, fornecedor, grupo, ciclo), a
--- foto dos itens fica AQUI e pedido_id é só rastro, sem FK.
+-- O pedido pendente é apagado e recriado a cada rodada (outro id): pedido_id é só rastro, sem FK, e a foto fica AQUI,
+-- por SKU. Registra o que a regra aprovaria em QUALQUER valor e marca o que cabe no teto: o teto pode ser relido depois.
 -- Desligar: company_config.reposicao_auto_aprovacao_ensaio_ativo = 'false'.
 -- Transação é do `bun run db:aplicar`.
 
+-- Denominador: uma linha por grupo e ciclo, inclusive quando a regra recusa.
 CREATE TABLE IF NOT EXISTS public.reposicao_auto_aprovacao_ensaio (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   empresa text NOT NULL,
@@ -22,27 +23,47 @@ CREATE TABLE IF NOT EXISTS public.reposicao_auto_aprovacao_ensaio (
   primeira_avaliacao_em timestamptz NOT NULL DEFAULT now(),
   ultima_avaliacao_em timestamptz NOT NULL DEFAULT now(),
   avaliacoes integer NOT NULL DEFAULT 1,
+  aprovaria integer NOT NULL DEFAULT 0,
   ultimo_motivo text,
-  aprovaria_em timestamptz,
-  aprovaria_pedido_id bigint,
-  aprovaria_valor numeric,
-  aprovaria_mediana numeric,
-  aprovaria_teto numeric,
-  aprovaria_itens jsonb,
-  CONSTRAINT reposicao_auto_aprovacao_ensaio_uk UNIQUE (empresa, fornecedor_nome, grupo_codigo, data_ciclo),
-  CONSTRAINT reposicao_auto_aprovacao_ensaio_foto_ck CHECK (
-    (aprovaria_em IS NULL AND aprovaria_valor IS NULL AND aprovaria_itens IS NULL)
-    OR (aprovaria_em IS NOT NULL AND aprovaria_valor > 0 AND aprovaria_teto > 0 AND aprovaria_itens IS NOT NULL
-        AND jsonb_typeof(aprovaria_itens) = 'array'))
+  menor_valor numeric,
+  maior_valor numeric,
+  CONSTRAINT reposicao_auto_aprovacao_ensaio_uk UNIQUE (empresa, fornecedor_nome, grupo_codigo, data_ciclo)
 );
 COMMENT ON TABLE public.reposicao_auto_aprovacao_ensaio IS
-  'Ensaio da autoaprovação de compras com teto: o que a regra APROVARIA, sem aprovar nada. Resultado em v_reposicao_auto_aprovacao_ensaio.';
+  'Ensaio da autoaprovação de compras: avaliações por grupo e ciclo (denominador). Só registra, nunca aprova.';
+
+-- O que a regra aprovaria, por SKU.
+CREATE TABLE IF NOT EXISTS public.reposicao_auto_aprovacao_ensaio_item (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  aprovaria_em timestamptz NOT NULL DEFAULT now(),
+  empresa text NOT NULL,
+  fornecedor_nome text NOT NULL,
+  grupo_codigo text NOT NULL DEFAULT '',
+  data_ciclo date NOT NULL,
+  pedido_id bigint NOT NULL,
+  pedido_valor numeric NOT NULL CHECK (pedido_valor > 0),
+  mediana numeric,
+  teto numeric NOT NULL CHECK (teto > 0),
+  dentro_do_teto boolean GENERATED ALWAYS AS (pedido_valor <= teto) STORED,
+  sku text NOT NULL,
+  descricao text,
+  qtde numeric NOT NULL CHECK (qtde > 0),
+  preco numeric NOT NULL CHECK (preco > 0)
+);
+CREATE INDEX IF NOT EXISTS idx_reposicao_auto_aprovacao_ensaio_item_sku
+  ON public.reposicao_auto_aprovacao_ensaio_item (empresa, fornecedor_nome, sku, aprovaria_em);
+COMMENT ON TABLE public.reposicao_auto_aprovacao_ensaio_item IS
+  'Ensaio da autoaprovação de compras: itens que a regra APROVARIA, sem aprovar nada. Resultado em v_reposicao_auto_aprovacao_ensaio.';
 
 ALTER TABLE public.reposicao_auto_aprovacao_ensaio ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.reposicao_auto_aprovacao_ensaio FROM PUBLIC, anon, authenticated;
-GRANT SELECT ON public.reposicao_auto_aprovacao_ensaio TO authenticated;
+ALTER TABLE public.reposicao_auto_aprovacao_ensaio_item ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.reposicao_auto_aprovacao_ensaio, public.reposicao_auto_aprovacao_ensaio_item FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.reposicao_auto_aprovacao_ensaio, public.reposicao_auto_aprovacao_ensaio_item TO authenticated;
 DROP POLICY IF EXISTS reposicao_auto_aprovacao_ensaio_sel ON public.reposicao_auto_aprovacao_ensaio;
 CREATE POLICY reposicao_auto_aprovacao_ensaio_sel ON public.reposicao_auto_aprovacao_ensaio
+  FOR SELECT TO authenticated USING ((SELECT private.cap_compras_ler((SELECT auth.uid()))));
+DROP POLICY IF EXISTS reposicao_auto_aprovacao_ensaio_item_sel ON public.reposicao_auto_aprovacao_ensaio_item;
+CREATE POLICY reposicao_auto_aprovacao_ensaio_item_sel ON public.reposicao_auto_aprovacao_ensaio_item
   FOR SELECT TO authenticated USING ((SELECT private.cap_compras_ler((SELECT auth.uid()))));
 
 INSERT INTO public.company_config (key, value) VALUES
@@ -55,7 +76,7 @@ CREATE OR REPLACE FUNCTION public.reposicao_auto_aprovacao_ensaio_tick()
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO 'public', 'pg_temp'
- SET lock_timeout TO '3s'
+ SET lock_timeout TO '1s'
 AS $function$
 DECLARE
   c_num CONSTANT text := '^[0-9]+(\.[0-9]+)?$';
@@ -68,7 +89,6 @@ DECLARE
   v_valor numeric;
   v_motivo text;
   v_elig jsonb;
-  v_itens jsonb;
   v_n integer := 0;
   r record;
 BEGIN
@@ -113,52 +133,72 @@ BEGIN
      GROUP BY 1, 2, 3
   LOOP
     v_elig := NULL;
-    v_itens := NULL;
-    -- Soma e foto saem da MESMA leitura; um item sem preço válido deixa v_valor NULL (ausente, nunca zero).
+    -- Um item sem preço válido deixa v_valor NULL (ausente, nunca zero).
     SELECT CASE WHEN bool_and(COALESCE(i.preco_unitario > 0 AND i.preco_unitario < 'Infinity'::numeric
                                    AND i.qtde_final > 0 AND i.qtde_final < 'Infinity'::numeric, false))
-                THEN sum(i.qtde_final * i.preco_unitario) END,
-           jsonb_agg(jsonb_build_object('sku', i.sku_codigo_omie, 'descricao', i.sku_descricao,
-                                        'qtde', i.qtde_final, 'preco', i.preco_unitario) ORDER BY i.id)
-      INTO v_valor, v_itens
+                THEN sum(i.qtde_final * i.preco_unitario) END
+      INTO v_valor
       FROM public.pedido_compra_item i WHERE i.pedido_id = r.pedido_id;
 
     v_motivo := CASE
       WHEN v_suspenso THEN 'suspenso: vigia acusa problema em reposição'
       WHEN r.pendentes > 1 THEN 'mais de um pedido pendente no grupo'
       WHEN v_valor IS NULL THEN 'item com preço/qtde inválido'
-      WHEN v_valor > v_teto THEN 'acima do teto'
       WHEN EXISTS (SELECT 1 FROM public.pedido_compra_item w
                     WHERE w.pedido_id = r.pedido_id AND w.politica_wp_id IS NOT NULL) THEN 'item decidido pela política WP'
     END;
     IF v_motivo IS NULL THEN
-      v_elig := public.reposicao_pedido_auto_aprovavel(r.pedido_id, 0, v_delta, v_cooldown);
-      IF NOT COALESCE((v_elig->>'elegivel')::boolean, false) THEN
+      -- A régua trava a linha do pedido (FOR UPDATE). O ensaio não vai aprovar, então desfaz a subtransação para SOLTAR a
+      -- trava na hora: aprovação humana e geração nunca esperam por ele. A variável sobrevive ao rollback.
+      BEGIN
+        v_elig := public.reposicao_pedido_auto_aprovavel(r.pedido_id, 0, v_delta, v_cooldown);
+        RAISE EXCEPTION 'solta a trava' USING ERRCODE = 'ZR900';
+      EXCEPTION
+        WHEN SQLSTATE 'ZR900' THEN NULL;
+        WHEN lock_not_available OR deadlock_detected THEN
+          v_motivo := 'pedido em uso por outra operação';
+      END;
+      IF v_motivo IS NULL AND NOT COALESCE((v_elig->>'elegivel')::boolean, false) THEN
         v_motivo := COALESCE(v_elig->>'motivo', 'regra não respondeu');
       END IF;
     END IF;
 
+    IF v_motivo IS NULL THEN
+      -- Só o SKU que ainda não está numa aprovação simulada em aberto (7 dias, enquanto a compra real não a cobrir): no real, o
+      -- primeiro pedido já estaria a caminho e o motor não pediria de novo. Dentro e fora do teto são ensaios separados,
+      -- senão um pedido grande esconderia o pequeno que cabe no teto.
+      INSERT INTO public.reposicao_auto_aprovacao_ensaio_item
+        (empresa, fornecedor_nome, grupo_codigo, data_ciclo, pedido_id, pedido_valor, mediana, teto, sku, descricao, qtde, preco)
+      SELECT r.empresa, r.fornecedor_nome, r.grupo, r.ciclo, r.pedido_id, v_valor, (v_elig->>'valor_anterior')::numeric, v_teto,
+             i.sku_codigo_omie, max(i.sku_descricao), sum(i.qtde_final), sum(i.qtde_final * i.preco_unitario) / sum(i.qtde_final)
+        FROM public.pedido_compra_item i
+       WHERE i.pedido_id = r.pedido_id
+         AND NOT EXISTS (
+           SELECT 1 FROM public.reposicao_auto_aprovacao_ensaio_item a
+            WHERE a.empresa = r.empresa AND a.fornecedor_nome = r.fornecedor_nome AND a.sku = i.sku_codigo_omie
+              AND a.dentro_do_teto = (v_valor <= v_teto) AND a.aprovaria_em > now() - interval '7 days'
+              AND a.qtde > (
+                SELECT COALESCE(sum(ci.qtde_final), 0)
+                  FROM public.pedido_compra_sugerido c JOIN public.pedido_compra_item ci ON ci.pedido_id = c.id
+                 WHERE c.empresa = a.empresa AND c.fornecedor_nome = a.fornecedor_nome AND ci.sku_codigo_omie = a.sku
+                   AND c.status IN ('disparado', 'concluido_recebido') AND c.cancelamento_pos_disparo_em IS NULL
+                   AND c.aprovado_em >= a.aprovaria_em))
+       GROUP BY i.sku_codigo_omie;
+      IF v_valor > v_teto THEN
+        v_motivo := 'a regra aprovaria, acima do teto';
+      END IF;
+    END IF;
+
     INSERT INTO public.reposicao_auto_aprovacao_ensaio AS e
-      (empresa, fornecedor_nome, grupo_codigo, data_ciclo, ultimo_motivo,
-       aprovaria_em, aprovaria_pedido_id, aprovaria_valor, aprovaria_mediana, aprovaria_teto, aprovaria_itens)
-    VALUES (r.empresa, r.fornecedor_nome, r.grupo, r.ciclo, v_motivo,
-       CASE WHEN v_motivo IS NULL THEN now() END,
-       CASE WHEN v_motivo IS NULL THEN r.pedido_id END,
-       CASE WHEN v_motivo IS NULL THEN v_valor END,
-       CASE WHEN v_motivo IS NULL THEN (v_elig->>'valor_anterior')::numeric END,
-       CASE WHEN v_motivo IS NULL THEN v_teto END,
-       CASE WHEN v_motivo IS NULL THEN v_itens END)
+      (empresa, fornecedor_nome, grupo_codigo, data_ciclo, aprovaria, ultimo_motivo, menor_valor, maior_valor)
+    VALUES (r.empresa, r.fornecedor_nome, r.grupo, r.ciclo, (v_motivo IS NULL)::int, v_motivo, v_valor, v_valor)
     ON CONFLICT (empresa, fornecedor_nome, grupo_codigo, data_ciclo) DO UPDATE
       SET ultima_avaliacao_em = now(),
           avaliacoes = e.avaliacoes + 1,
+          aprovaria = e.aprovaria + EXCLUDED.aprovaria,
           ultimo_motivo = EXCLUDED.ultimo_motivo,
-          -- a PRIMEIRA aprovação do dia congela: é nela que o tick real teria comprado
-          aprovaria_em        = CASE WHEN e.aprovaria_em IS NULL THEN EXCLUDED.aprovaria_em        ELSE e.aprovaria_em END,
-          aprovaria_pedido_id = CASE WHEN e.aprovaria_em IS NULL THEN EXCLUDED.aprovaria_pedido_id ELSE e.aprovaria_pedido_id END,
-          aprovaria_valor     = CASE WHEN e.aprovaria_em IS NULL THEN EXCLUDED.aprovaria_valor     ELSE e.aprovaria_valor END,
-          aprovaria_mediana   = CASE WHEN e.aprovaria_em IS NULL THEN EXCLUDED.aprovaria_mediana   ELSE e.aprovaria_mediana END,
-          aprovaria_teto      = CASE WHEN e.aprovaria_em IS NULL THEN EXCLUDED.aprovaria_teto      ELSE e.aprovaria_teto END,
-          aprovaria_itens     = CASE WHEN e.aprovaria_em IS NULL THEN EXCLUDED.aprovaria_itens     ELSE e.aprovaria_itens END;
+          menor_valor = LEAST(e.menor_valor, EXCLUDED.menor_valor),
+          maior_valor = GREATEST(e.maior_valor, EXCLUDED.maior_valor);
     v_n := v_n + 1;
   END LOOP;
   RETURN v_n;
@@ -167,37 +207,31 @@ REVOKE ALL ON FUNCTION public.reposicao_auto_aprovacao_ensaio_tick() FROM PUBLIC
 COMMENT ON FUNCTION public.reposicao_auto_aprovacao_ensaio_tick() IS
   'Ensaio da autoaprovação com teto: avalia os pedidos pendentes e REGISTRA. Nunca escreve em pedido. Cron reposicao-auto-aprovacao-ensaio.';
 
--- Resultado: o que a regra aprovaria × o que foi comprado dos MESMOS SKUs, nos 7 dias seguintes.
--- `repetida`: a necessidade já estava numa aprovação simulada anterior ainda sem compra. No real o primeiro pedido já
--- estaria a caminho e o motor não pediria de novo; somar as repetidas contaria a mesma compra várias vezes.
+-- Resultado por item: o que a regra aprovaria × a QUANTIDADE comprada do mesmo SKU nos 7 dias seguintes.
+-- Compra importada do portal fica à parte: o aprovado_em dela é a hora da IMPORTAÇÃO. A compra pode ter sido feita antes da
+-- aprovação simulada, e aí a regra compraria em dobro. Não conta como acerto: é para conferir.
 CREATE OR REPLACE VIEW public.v_reposicao_auto_aprovacao_ensaio WITH (security_invoker = on) AS
-WITH a AS (
-  SELECT e.*, ARRAY(SELECT DISTINCT x->>'sku' FROM jsonb_array_elements(e.aprovaria_itens) x) AS skus
-    FROM public.reposicao_auto_aprovacao_ensaio e WHERE e.aprovaria_em IS NOT NULL
-), compra AS (
-  SELECT p.empresa, p.fornecedor_nome, p.aprovado_em, i.sku_codigo_omie AS sku, i.qtde_final * i.preco_unitario AS valor
-    FROM public.pedido_compra_sugerido p JOIN public.pedido_compra_item i ON i.pedido_id = p.id
-   WHERE p.status IN ('disparado', 'concluido_recebido') AND p.aprovado_em IS NOT NULL AND p.cancelamento_pos_disparo_em IS NULL
-), m AS (
-  SELECT a.*, cardinality(a.skus) AS n_skus, c.n AS n_comprados, c.quando, c.valor AS comprado,
-         now() >= a.aprovaria_em + interval '7 days' AS fechada
-    FROM a CROSS JOIN LATERAL (
-      SELECT count(DISTINCT k.sku) AS n, min(k.aprovado_em) AS quando, sum(k.valor) AS valor
-        FROM compra k
-       WHERE k.empresa = a.empresa AND k.fornecedor_nome = a.fornecedor_nome AND k.sku = ANY (a.skus)
-         AND k.aprovado_em >= a.aprovaria_em AND k.aprovado_em < a.aprovaria_em + interval '7 days') c
+WITH m AS (
+  SELECT a.*, now() >= a.aprovaria_em + interval '7 days' AS janela_fechada,
+         LEAST(c.app, a.qtde) AS qtde_app, LEAST(c.portal, a.qtde - LEAST(c.app, a.qtde)) AS qtde_portal
+    FROM public.reposicao_auto_aprovacao_ensaio_item a
+   CROSS JOIN LATERAL (
+     SELECT COALESCE(sum(i.qtde_final) FILTER (WHERE p.importado_portal_em IS NULL), 0) AS app,
+            COALESCE(sum(i.qtde_final) FILTER (WHERE p.importado_portal_em IS NOT NULL), 0) AS portal
+       FROM public.pedido_compra_sugerido p JOIN public.pedido_compra_item i ON i.pedido_id = p.id
+      WHERE p.empresa = a.empresa AND p.fornecedor_nome = a.fornecedor_nome AND i.sku_codigo_omie = a.sku
+        AND p.status IN ('disparado', 'concluido_recebido') AND p.cancelamento_pos_disparo_em IS NULL
+        AND p.aprovado_em >= a.aprovaria_em AND p.aprovado_em < a.aprovaria_em + interval '7 days') c
 )
-SELECT m.id, m.data_ciclo, m.fornecedor_nome, m.grupo_codigo, m.aprovaria_em, m.aprovaria_valor, m.aprovaria_mediana,
-       m.aprovaria_teto, m.n_skus AS skus, m.n_comprados AS skus_comprados_7d, m.quando AS primeira_compra_em,
-       m.comprado AS valor_comprado_7d, m.fechada AS janela_fechada,
-       CASE WHEN m.n_comprados = m.n_skus THEN 'comprou'
-            WHEN NOT m.fechada THEN 'em aberto'
-            WHEN m.n_comprados > 0 THEN 'comprou em parte'
-            ELSE 'não comprou' END AS desfecho,
-       EXISTS (SELECT 1 FROM m ant
-                WHERE ant.empresa = m.empresa AND ant.fornecedor_nome = m.fornecedor_nome AND ant.grupo_codigo = m.grupo_codigo
-                  AND ant.aprovaria_em < m.aprovaria_em AND ant.aprovaria_em > m.aprovaria_em - interval '7 days'
-                  AND ant.skus && m.skus AND (ant.quando IS NULL OR ant.quando >= m.aprovaria_em)) AS repetida
+SELECT m.id, m.aprovaria_em, m.data_ciclo, m.fornecedor_nome, m.grupo_codigo, m.pedido_id, m.pedido_valor, m.teto,
+       m.dentro_do_teto, m.sku, m.descricao, m.qtde, m.preco, m.qtde * m.preco AS valor,
+       m.qtde_app, m.qtde_portal, m.qtde_app * m.preco AS valor_comprado_app, m.qtde_portal * m.preco AS valor_conferir_portal,
+       (m.qtde - m.qtde_app - m.qtde_portal) * m.preco AS valor_nao_comprado, m.janela_fechada,
+       CASE WHEN m.qtde_app = m.qtde THEN 'comprou'
+            WHEN NOT m.janela_fechada THEN 'em aberto'
+            WHEN m.qtde_portal > 0 THEN 'conferir: comprado no portal'
+            WHEN m.qtde_app > 0 THEN 'comprou em parte'
+            ELSE 'não comprou' END AS desfecho
   FROM m;
 REVOKE ALL ON public.v_reposicao_auto_aprovacao_ensaio FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.v_reposicao_auto_aprovacao_ensaio TO authenticated;
@@ -209,9 +243,9 @@ SELECT cron.schedule('reposicao-auto-aprovacao-ensaio', '20,50 * * * *',
 DO $post$
 DECLARE v_fn oid := to_regprocedure('public.reposicao_auto_aprovacao_ensaio_tick()');
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = 'public.reposicao_auto_aprovacao_ensaio'::regclass AND relrowsecurity)
-     OR has_table_privilege('anon', 'public.reposicao_auto_aprovacao_ensaio', 'SELECT')
-     OR has_table_privilege('authenticated', 'public.reposicao_auto_aprovacao_ensaio', 'INSERT,UPDATE,DELETE,TRUNCATE') THEN
+  IF EXISTS (SELECT 1 FROM unnest(ARRAY['public.reposicao_auto_aprovacao_ensaio', 'public.reposicao_auto_aprovacao_ensaio_item']::regclass[]) t(o)
+              WHERE NOT (SELECT relrowsecurity FROM pg_class WHERE oid = t.o) OR has_table_privilege('anon', t.o, 'SELECT')
+                 OR has_table_privilege('authenticated', t.o, 'INSERT,UPDATE,DELETE,TRUNCATE')) THEN
     RAISE EXCEPTION 'A1 FALHOU: tabela do ensaio sem RLS ou com grant a mais';
   END IF;
   IF v_fn IS NULL OR has_function_privilege('anon', v_fn, 'EXECUTE') OR has_function_privilege('authenticated', v_fn, 'EXECUTE') THEN
