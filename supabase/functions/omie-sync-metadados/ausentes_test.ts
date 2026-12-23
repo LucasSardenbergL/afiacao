@@ -4,6 +4,7 @@
 // A regra: ausência numa listagem COMPLETA só descobre candidato; inativa quem estiver ausente em
 // DOIS runs completos consecutivos, abaixo do teto. Qualquer dúvida ⇒ zero inativados.
 import {
+  abrirVarredura,
   avaliarCompletudeCatalogo,
   conjuntoAnteriorValido,
   limiteAusentes,
@@ -167,4 +168,91 @@ Deno.test("página REPETIDA (deslize) fecha a soma crua mas não os únicos ⇒ 
   // 225 únicos — 10 produtos vivos foram omitidos e pareceriam ausentes.
   const r = avaliarCompletudeCatalogo({ tamanhos: [100, 100, 35], porPagina: 100, codigosInvalidos: 0, unicos: 225, totalDeclarado: 235 });
   assertEquals(r.completa, false);
+});
+
+// ─── Abertura da varredura: execução MORTA no meio (kill da plataforma, sem catch) ───────────────
+// Simula a linha dedicada do banco e roda o ciclo real abrirVarredura → planejarInativacao → gravação.
+const H = 60 * 60 * 1000;
+
+function bancoEmMemoria(inicial: { codigos: number[] | null; run_at: string | null } | null) {
+  const db = { linha: inicial };
+  const io = {
+    lerAnterior: () => Promise.resolve(db.linha),
+    invalidar: () => {
+      db.linha = { codigos: null, run_at: null };
+      return Promise.resolve();
+    },
+  };
+  const varrer = async (t: number, vistos: number[], morre = false): Promise<number[]> => {
+    const anterior = await abrirVarredura(io);
+    if (morre) return []; // kill: nem catch, nem gravação do conjunto novo
+    const plano = planejarInativacao({
+      completude: { completa: true },
+      listados: new Set(vistos),
+      ativosLocais: [1, 2, 3],
+      anterior,
+      agoraMs: t,
+    });
+    db.linha = { codigos: plano.conjuntoNovo, run_at: plano.conjuntoNovo ? new Date(t).toISOString() : null };
+    return plano.aInativar;
+  };
+  return { db, varrer };
+}
+
+Deno.test("CONTROLE: ausente ontem e hoje, sem execução morta no meio ⇒ inativa", async () => {
+  const { varrer } = bancoEmMemoria(null);
+  const t0 = Date.parse("2026-12-24T08:45:00Z");
+  assertEquals(await varrer(t0, [1, 2]), []);
+  assertEquals(await varrer(t0 + 26 * H, [1, 2]), [3]);
+});
+
+Deno.test("ausente ontem, visto por execução MORTA hoje, ausente na 2ª tentativa ⇒ NÃO inativa", async () => {
+  const { varrer } = bancoEmMemoria(null);
+  const t0 = Date.parse("2026-12-24T08:45:00Z");
+  assertEquals(await varrer(t0, [1, 2]), []);
+  await varrer(t0 + 24 * H, [1, 2, 3], true);
+  assertEquals(await varrer(t0 + 26 * H, [1, 2]), []);
+  // E a regra não fica surda: a ausência seguinte, agora consecutiva, confirma.
+  assertEquals(await varrer(t0 + 48 * H, [1, 2]), [3]);
+});
+
+Deno.test("abrirVarredura: devolve o conjunto lido ANTES de invalidar", async () => {
+  const ordem: string[] = [];
+  const conjunto = { codigos: [7], run_at: "2026-12-24T08:45:00Z" };
+  const r = await abrirVarredura({
+    lerAnterior: () => { ordem.push("ler"); return Promise.resolve(conjunto); },
+    invalidar: () => { ordem.push("invalidar"); return Promise.resolve(); },
+  });
+  assertEquals(ordem, ["ler", "invalidar"]);
+  assertEquals(r, conjunto);
+});
+
+Deno.test("abrirVarredura: falha ao invalidar PROPAGA (varrer sem invalidar reabre o buraco)", async () => {
+  let mensagem = "não lançou";
+  try {
+    await abrirVarredura({
+      lerAnterior: () => Promise.resolve(null),
+      invalidar: () => Promise.reject(new Error("MARCA_INVALIDAR")),
+    });
+  } catch (e) {
+    mensagem = (e as Error).message;
+  }
+  assertEquals(mensagem, "MARCA_INVALIDAR");
+});
+
+Deno.test("index.ts: a conta abre a varredura ANTES da 1ª chamada ao Omie e usa o conjunto capturado", () => {
+  const fonte = Deno.readTextFileSync("supabase/functions/omie-sync-metadados/index.ts");
+  const corpo = fonte.slice(fonte.indexOf("async function syncMetadadosAccount("), fonte.indexOf("Deno.serve("));
+  const abre = corpo.indexOf("const conjuntoAnterior = await abrirVarreduraDaConta(");
+  const omie = corpo.indexOf("await callOmie(");
+  assertEquals(abre > 0 && omie > 0 && abre < omie, true);
+  assertEquals(corpo.includes("listados, inicioVarredura, conjuntoAnterior)"), true);
+
+  // O dublê acima não vê o payload real: a abertura tem de gravar o conjunto NULO, e a etapa final
+  // não pode voltar a ler o conjunto do banco (leria o que a própria abertura invalidou).
+  const abertura = fonte.slice(fonte.indexOf("function abrirVarreduraDaConta("), fonte.indexOf("async function inativarAusentes("));
+  assertEquals(abertura.includes("metadata: { codigos: null, run_at: null,"), true);
+  assertEquals(abertura.includes(".upsert("), true);
+  const final = fonte.slice(fonte.indexOf("async function inativarAusentes("), fonte.indexOf("async function syncMetadadosAccount("));
+  assertEquals(final.includes('.select("metadata")'), false);
 });

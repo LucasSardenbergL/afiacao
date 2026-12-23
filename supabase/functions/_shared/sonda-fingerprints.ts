@@ -74,7 +74,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "omie-sync-ctes-recebidos": "dd4afb0c22d29cfd0e8ea0fa011b70d4a029be68e661543f6646c96ce783435e",
   "omie-sync-estoque": "e49e789ef1bade2575208e3c7b1d1f3fd3e5b260f64b03c3c74b368c249bb130",
   "omie-sync-lotes": "8b69f70d39c7cc186337f76741bb679502e62fcc52b80c1d5b06321bf96ce496",
-  "omie-sync-metadados": "1ae5570825ca7d527e636ed2f3009cfafc2e850c1f42bf79d4a1228cc8b0337a",
+  "omie-sync-metadados": "5f998a79321975b6be6a9c2b4d48c6bfacff0702cb62be7d96d05cfb3d34016c",
   "omie-sync-nfes-recebidas": "7d69a7bbfdf68c87cfcf54604007dff69025ea2e9eb2b8bd509f72d4632442b3",
   "omie-sync-pedidos-compra": "a9d36f71b043cedf6b055f2810151049fdd98574c54c58a94fc4968aaab2d669",
   "omie-sync-sku-items": "71d5ffe68100b53e2b57d83a989648ef259b44f18dba7260b899ee774d9355c4",

@@ -102,6 +102,28 @@ export interface PlanoInativacao {
   motivo: string | null;
 }
 
+/**
+ * Abre a varredura: CAPTURA o conjunto do run anterior e só então o INVALIDA no banco, antes da 1ª
+ * página do Omie. O caller guarda o retorno em memória e grava o conjunto novo no fim.
+ *
+ * Por quê no INÍCIO: o catch que invalida não roda quando a plataforma MATA a execução. Ontem X foi
+ * omitido por deslize; hoje a 1ª tentativa viu X e morreu; a 2ª tentativa do dia (cron condicional
+ * de 2026-12-22, ~2h depois) lia o conjunto de ontem ainda dentro do MAX e, com outro deslize,
+ * inativava X — duas ausências NÃO consecutivas, e o CAS não pega (o updated_at de X é anterior à 2ª).
+ *
+ * Falha em qualquer das duas etapas PROPAGA: sem a invalidação gravada, varrer reabriria o buraco.
+ * Custo aceito: a conta não sincroniza nesta tentativa (no cron, a 2ª do dia cobre) e o catch do
+ * handler descarta o conjunto anterior, o que atrasa a inativação legítima em 1 dia.
+ */
+export async function abrirVarredura(io: {
+  lerAnterior: () => Promise<ConjuntoAnterior | null>;
+  invalidar: () => Promise<void>;
+}): Promise<ConjuntoAnterior | null> {
+  const anterior = await io.lerAnterior();
+  await io.invalidar();
+  return anterior;
+}
+
 /** Lê o conjunto anterior só se for bem formado e recente; qualquer dúvida ⇒ vazio. */
 export function conjuntoAnteriorValido(anterior: ConjuntoAnterior | null, agoraMs: number): Set<number> {
   if (!anterior || !Array.isArray(anterior.codigos) || typeof anterior.run_at !== "string") return new Set();
