@@ -17,7 +17,9 @@ export const respostaSonda = criarRespostaSonda("whatsapp-disparo-rota");
 // v1.4 (2026-12-22) — 429 virada_do_dia da send-template ⇒ pulado/virada_do_dia e o lote para (nunca incerto).
 // v1.5 (2026-12-23, revisão do Fable) — data_divergente e prazo_divergente na reserva final param o lote na hora; reserva
 // presa na virada do dia aparece no motivo do ledger (…:reserva_presa).
-export const VERSAO = "v1.5-virada-para-o-lote";
+// v1.6 (2026-12-23, 2ª revisão do Fable) — 500 com `nada_reservado` da send-template ⇒ falhou (cliente liberado, lote para),
+// não mais incerto (14 dias na cadência sem nada ter saído).
+export const VERSAO = "v1.6-nada-reservado";
 
 /** O que um disparo (não-sonda) faz — citado no erro de sonda ambígua. */
 export const EFEITO =

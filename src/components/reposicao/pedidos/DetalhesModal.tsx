@@ -16,7 +16,6 @@ import { podeOferecerEncerrar } from './encerrar-cancelado-portal';
 import { HistoricoAcoesPanel } from './HistoricoAcoesPanel';
 import { CondicaoPagamentoPanel } from './CondicaoPagamentoPanel';
 import { ItensTable } from './ItensTable';
-import { EmbalagemPanel } from './EmbalagemPanel';
 import { AvisoSoMaster } from '@/components/reposicao/AvisoSoMaster';
 import { RemoverItemDialog, DescontinuarItemDialog, RemoverItensLoteDialog } from './ConfirmacaoDialogs';
 
@@ -193,8 +192,6 @@ export function DetalhesModal({
             />
           </>
         )}
-
-        {!isLoading && <EmbalagemPanel empresa={pedido.empresa} itens={linhas} />}
 
         {/* Status de envio ao portal + Histórico de ações */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
