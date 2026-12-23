@@ -288,4 +288,5 @@ Caso que expôs: WP02 com 5 unidades indicava 1 galão + 1 quartinho, e o galão
 - **Fonte:** `sku_status_omie.ativo_no_omie = false`, a mesma do selo "inativo no Omie". Status desconhecido conta como ativa.
 - **Efeito:** a inativa sai dos planos, da mistura e do preço de reposição da sobra. Continua visível no grupo, com o selo, e volta sozinha quando reativada. Giro e estoque seguem contando o grupo todo.
 - **Uma ativa só:** a indicação é ela. **Nenhuma ativa:** não há indicação.
-- **Situação não lida:** a tela indica mesmo assim, com aviso de que pode incluir inativa.
+- **Situação não lida:** sem indicação no grupo, com aviso (revisão do #4774; antes indicava e avisava no topo). É lida junto dos grupos, não do retrato: falha em estoque ou pedidos não a derruba.
+- **Pendências menores (0 casos em 2026-12-23):** `omie-sync-estoque` também grava `ativo_no_omie=false` para habilitado que não veio na varredura; `nao_existe_omie` grava null e conta como ativa; grupo de 3+ com uma ativa sem preço fica sem indicação.
