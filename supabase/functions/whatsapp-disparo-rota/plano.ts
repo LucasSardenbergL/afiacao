@@ -90,11 +90,16 @@ export type DesfechoEnvio =
   | { decisao: "enviado"; motivo: "enviado"; conversationId: string | null; waMessageId: string; persistido: boolean; parar: false }
   | { decisao: "pulado" | "falhou" | "incerto"; motivo: string; conversationId: null; parar: boolean };
 
-/** Recusas da reserva comum (vaga do motor) que valem para o lote inteiro, não só para o cliente. */
-// Recusas da reserva final que valem para o LOTE inteiro (config/agenda): seguir só gastaria cotações.
+/** Recusas da reserva final (vaga do motor) que valem para o LOTE inteiro (config/agenda/dia), não só para o cliente:
+ * seguir só gastaria cotações. */
+// data_divergente: o dia SP virou entre a reserva e o POST. prazo_divergente, NO MOTOR, também nunca é de um cliente
+// só: todos os ramos de whatsapp_template_reservar que o devolvem comparam a data da rota, o rótulo do prazo e o dia
+// SP, e o motor calcula os dois primeiros UMA vez por execução (index.ts: dataRota e ctx.prazo). O que é do cliente
+// tem motivo próprio, conferido antes (cliente_divergente, conversa_*, destino_divergente).
 const VAGA_RECUSADA_PARA_TUDO = new Set([
   "chave_desligada", "template_inativo", "config_ausente", "template_diferente",
   "fora_da_janela", "rota_fora_de_amanha", "rota_cancelada", "rota_inativa",
+  "data_divergente", "prazo_divergente",
 ]);
 
 /**
@@ -106,6 +111,7 @@ const VAGA_RECUSADA_PARA_TUDO = new Set([
 export function classificarRespostaEnvio(status: number, corpo: unknown): DesfechoEnvio {
   const b = (typeof corpo === "object" && corpo !== null ? corpo : {}) as {
     ok?: unknown; conversationId?: unknown; wa_message_id?: unknown; persisted?: unknown; error?: unknown; motivo?: unknown;
+    reserva_liberada?: unknown;
     existing?: { status?: unknown } | null;
   };
   if (status >= 200 && status < 300) {
@@ -130,9 +136,13 @@ export function classificarRespostaEnvio(status: number, corpo: unknown): Desfec
   }
   if (status === 409 && erro === "opt_out") return { decisao: "pulado", motivo: "opt_out", conversationId: null, parar: false };
   if (status === 409 && erro === "vaga_recusada") {
-    // a reserva comum recusou ANTES de reservar (nada saiu): chave/piloto/consentimento/destino mudaram
+    // Nada saiu. Quase sempre a reserva comum recusou e desfez tudo (chave/piloto/consentimento/destino mudaram).
+    // Exceção: data_divergente vem da EDGE, com a reserva JÁ commitada — a linha volta a 'failed' com retry_seguro, mas
+    // a unidade do teto diário de templates fica gasta (1 por lote, porque o lote para aqui). Se a edge não conseguiu
+    // liberar a linha (reserva_liberada: false), o ledger diz: o cliente fica até 24 h em proposta_incerta_em_voo.
     const m = typeof b.motivo === "string" && b.motivo !== "" ? b.motivo : "?";
-    return { decisao: "pulado", motivo: `vaga_recusada:${m}`.slice(0, 120), conversationId: null, parar: VAGA_RECUSADA_PARA_TUDO.has(m) };
+    const presa = b.reserva_liberada === false ? ":reserva_presa" : "";
+    return { decisao: "pulado", motivo: `vaga_recusada:${m}`.slice(0, 100) + presa, conversationId: null, parar: VAGA_RECUSADA_PARA_TUDO.has(m) };
   }
   if (status === 409 && erro === "conflito_payload") {
     return { decisao: "falhou", motivo: "conflito_payload", conversationId: null, parar: false };
@@ -141,7 +151,9 @@ export function classificarRespostaEnvio(status: number, corpo: unknown): Desfec
     return { decisao: "falhou", motivo: "template_inativo_na_edge", conversationId: null, parar: true };
   }
   if (status === 429 && erro === "cap_meta") return { decisao: "pulado", motivo: "cap_meta", conversationId: null, parar: true };
-  // virada do dia durante a reserva: nada reservado nem enviado; o lote do dia acabou (como data_divergente)
+  // virada do dia durante a reserva: nada reservado nem enviado; o lote do dia acabou (como data_divergente).
+  // Hoje o motor não chega aqui: a RPC só devolve virada_do_dia a origem ≠ 'proposta', e ele sempre envia 'proposta'
+  // (a virada dele sai como prazo_divergente). Fica como defesa: sem este ramo, o 429 cairia em "incerto".
   if (status === 429 && erro === "virada_do_dia") return { decisao: "pulado", motivo: "virada_do_dia", conversationId: null, parar: true };
   if (status === 429 && erro === "teto_diario") return { decisao: "falhou", motivo: "teto_diario_templates", conversationId: null, parar: true };
   if (status === 400) return { decisao: "falhou", motivo: `parametro_recusado:${erro || "?"}`.slice(0, 120), conversationId: null, parar: false };

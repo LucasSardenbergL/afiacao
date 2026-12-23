@@ -30,7 +30,10 @@ export const respostaSonda = criarRespostaSonda("whatsapp-send-template");
 // reservada vira failed com retry_seguro e a resposta é 409 vaga_recusada/data_divergente (P2 do Codex no #4716).
 // v1.8 (2026-12-22) — resultado 'virada_do_dia' da reserva (WT432, migration 20261222030000) ⇒ 429 virada_do_dia;
 // antes a virada na reserva das origens não-proposta saía como teto_excedido ("teto diário atingido — tente amanhã").
-export const VERSAO = "v1.8-virada-do-dia-propria";
+// v1.9 (2026-12-23, revisão do Fable) — na virada do dia, a liberação da reserva é tentada 2× e a resposta diz se ela
+// ficou presa (reserva_liberada); falha ao ler a carteira ou reler a conversa ⇒ 500 antes de reservar (antes a conversa
+// nascia sem operador, em silêncio); falhas de vínculo, carteira e conversa vão para o log.
+export const VERSAO = "v1.9-reserva-presa-visivel";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

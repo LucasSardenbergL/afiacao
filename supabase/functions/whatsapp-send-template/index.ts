@@ -88,16 +88,26 @@ async function resolveConversa(
   if (existing) return { ...(existing as { id: string; phone_key: string; opt_in_status: string }), ...dest };
   // número estrangeiro nunca casa cadastro BR
   // vínculo só com titular ÚNICO (RPC do banco, a mesma do inbound); falha de leitura ⇒ 500 antes de reservar
+  // Vínculo FIXO: decidido aqui (ou no inbound), quando a conversa nasce, e nunca reavaliado — corrigir o cadastro
+  // depois não muda a conversa (decisão do founder 2026-12-23; docs/historico/programa-canal-whatsapp.md).
   const vinculo = await clienteDoTelefone(
-    () => supabase.rpc("whatsapp_cliente_do_telefone", { p_chave: phoneKey }),
+    (chave) => supabase.rpc("whatsapp_cliente_do_telefone", { p_chave: chave }),
     phoneKey,
   );
-  if ("erro" in vinculo) return { erro: "falha ao vincular cliente", status: 500 };
+  if ("erro" in vinculo) {
+    console.error("[whatsapp-send-template] vínculo não lido — nada reservado", vinculo.erro);
+    return { erro: "falha ao vincular cliente", status: 500 };
+  }
   const customerUserId = vinculo.cliente;
   let operatorId: string | null = null;
   if (customerUserId) {
-    const { data: ca } = await supabase.from("carteira_assignments")
+    const { data: ca, error: caErr } = await supabase.from("carteira_assignments")
       .select("owner_user_id").eq("customer_user_id", customerUserId).limit(1).maybeSingle();
+    // O operador só é gravado na criação: erro lido como "sem carteira" deixaria a conversa órfã para sempre.
+    if (caErr) {
+      console.error("[whatsapp-send-template] carteira não lida — nada reservado", caErr.code ?? "?");
+      return { erro: "falha ao ler carteira", status: 500 };
+    }
     operatorId = (ca as { owner_user_id?: string } | null)?.owner_user_id ?? null;
   }
   const { data: created, error: cErr } = await supabase.from("whatsapp_conversations").insert({
@@ -107,10 +117,13 @@ async function resolveConversa(
   if (!cErr && created) return { ...(created as { id: string; phone_key: string; opt_in_status: string }), ...dest };
   // corrida com o inbound criando a MESMA conversa (chave única): relê a dele
   if (cErr?.code === "23505") {
-    const { data: outra } = await supabase.from("whatsapp_conversations")
+    const { data: outra, error: outraErr } = await supabase.from("whatsapp_conversations")
       .select("id, phone_key, opt_in_status").eq("phone_key", phoneKey).maybeSingle();
     if (outra) return { ...(outra as { id: string; phone_key: string; opt_in_status: string }), ...dest };
+    console.error("[whatsapp-send-template] conversa duplicada não relida — nada reservado", outraErr?.code ?? "0 linhas");
+    return { erro: "falha ao reler conversa", status: 500 };
   }
+  console.error("[whatsapp-send-template] conversa não criada — nada reservado", cErr?.code ?? "sem linha");
   return { erro: "falha ao criar conversa", status: 500 };
 }
 
@@ -235,9 +248,16 @@ Deno.serve(async (req) => {
   // A reserva reconferiu o dia DENTRO da transação, mas a resposta pode chegar depois da meia-noite de SP.
   // Nada foi postado: recusa PROVADA (retry_seguro). O motor lê `vaga_recusada` como "nada saiu".
   if (viradaAntesDoPost(diaAutorizado)) {
-    await finalizar({ status: "failed", retry_seguro: true, erro: "nao_enviado: virada do dia SP entre a reserva e o POST" });
-    return json({ error: "vaga_recusada", motivo: "data_divergente",
-      detail: "o dia virou durante o envio — nada foi enviado; recote para a rota de hoje" }, 409);
+    // Linha que segue 'queued' bloqueia propostas a este cliente por 24h (proposta_incerta_em_voo): tenta liberar 2×
+    // (é compare-and-set, repetir não faz mal). Se não confirmar, continua recusa PROVADA — nada saiu —, mas quem
+    // chama fica sabendo que a reserva pode ter ficado presa. A unidade do teto diário já foi gasta e não volta.
+    const naoEnviado = { status: "failed", retry_seguro: true, erro: "nao_enviado: virada do dia SP entre a reserva e o POST" };
+    const liberada = await finalizar(naoEnviado) || await finalizar(naoEnviado);
+    if (!liberada) console.error("[whatsapp-send-template] reserva presa em 'queued' sem POST (virada do dia)", sendId);
+    return json({ error: "vaga_recusada", motivo: "data_divergente", reserva_liberada: liberada,
+      detail: liberada
+        ? "o dia virou durante o envio — nada foi enviado; recote para a rota de hoje"
+        : "o dia virou durante o envio — nada foi enviado, mas a reserva não foi liberada: novas propostas a este cliente podem ser recusadas por até 24 h" }, 409);
   }
   const to = conv.e164.replace(/\D/g, "");
   const payload = buildTemplatePayload({ to, templateName: t.nome, languageCode: t.idioma, bodyParams: paramsEnviados });
