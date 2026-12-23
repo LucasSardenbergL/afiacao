@@ -203,8 +203,9 @@ eq D1 "a véspera não compra de novo o que o corte comprou" "$(fluxo)" "$C_FLUX
 eq D2 "gerar de novo no mesmo dia não dobra" "$(mesmo)" "$C_MESMO"
 eq D3 "matriz: bloqueia enquanto cobre; livre se acabou, cancelado, recusado ou normal de 12 dias atrás" "$(matriz)" "$C_MATRIZ"
 eq D4 "7430 comprado só pelo aumento; 7431 (sem aumento) segue de fora; 7432 fica com a campanha permitida" "$(permis)" "$C_PERMIS"
-eq D5 "7430: economia e preço só do aumento (30% da campanha fora da conta)" \
-  "$(Ler "${CORTE}T15:00:00Z" "$(gera $CORTE)" "SELECT i.economia_estimada_valor = round(i.qtde_final * i.preco_sem_desconto * 0.08, 2) AND i.preco_unitario = i.preco_sem_desconto * 0.92 AND i.modo_promocao IS NULL AND p.tipo_ciclo = 'oportunidade_aumento' FROM public.pedido_compra_item i JOIN public.pedido_compra_sugerido p ON p.id = i.pedido_id WHERE i.sku_codigo_omie = '7430'")" t
+# o preço gravado por ESTA migration estava errado (descontava o aumento evitado): 20261223200000 e a prova dela corrigem
+eq D5 "7430: economia só do aumento (30% da campanha fora da conta)" \
+  "$(Ler "${CORTE}T15:00:00Z" "$(gera $CORTE)" "SELECT i.economia_estimada_valor = round(i.qtde_final * i.preco_sem_desconto * 0.08, 2) AND i.modo_promocao IS NULL AND p.tipo_ciclo = 'oportunidade_aumento' FROM public.pedido_compra_item i JOIN public.pedido_compra_sugerido p ON p.id = i.pedido_id WHERE i.sku_codigo_omie = '7430'")" t
 
 echo "── sabotagens (uma por vez, na função instalada)"
 sabota() { troca "$1" "$2" "$TMPD/sab.sql" funcao; PGOPTIONS="$CAMINHO" P -q -f "$TMPD/sab.sql" >/dev/null; caminho_teste; }
