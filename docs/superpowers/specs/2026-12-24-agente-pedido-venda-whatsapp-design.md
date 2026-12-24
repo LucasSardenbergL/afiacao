@@ -37,7 +37,12 @@ de venda**: o que se pede da pessoa é conferir e confirmar, nunca digitar.
 5. **Quem confirma: o Lucas ou a Regina.** A lista de quem pode confirmar nasce com os dois.
 6. **O rascunho usa toda a inteligência de preço que o app já tem** (2026-12-24): preço antigo do cliente,
    sugestão de aumento e o que mais a tela de venda já mostra. O agente não cria regra de preço própria (§6.5.1).
-7. Fora desta entrega, em sessões próprias: baixas/conciliação financeira; reposição dos 11 fornecedores; pontos
+7. **Aviso de pedido novo vai por WhatsApp** para o telefone de quem confirma (Lucas e Regina), com o link da
+   fila. Mensagem da categoria utilidade, por template aprovado pela Meta. O aviso é só a campainha: a conferência
+   é sempre na tela. No máximo um aviso por entrada; a notificação do navegador continua como reserva.
+   Custo estimado: cerca de R$ 0,035 por mensagem (tabela de terceiros, a conferir no painel da 360dialog), perto
+   de R$ 37 por mês para duas pessoas no volume medido.
+8. Fora desta entrega, em sessões próprias: baixas/conciliação financeira; reposição dos 11 fornecedores; pontos
    cegos de sincronização (entrega 4 do programa, que inclui as ordens de serviço da SC).
 
 ## 3. Suposições minhas (não foram decididas; derrubar antes de implementar)
@@ -46,8 +51,6 @@ de venda**: o que se pede da pessoa é conferir e confirmar, nunca digitar.
 - **S2 — Conta da Regina.** Se ela ainda não tiver conta de equipe com login, criar é pré-requisito da F2.
 - **S3 — O agente não conversa com o cliente.** Nenhuma resposta automática sai para o cliente nesta entrega; a
   conversa continua sendo da pessoa, no celular (modo Coexistência).
-- **S4 — Aviso para quem confirma** por notificação do navegador (já existe) e, se o Lucas aprovar o gasto e o
-  template na Meta, uma mensagem de WhatsApp para o telefone cadastrado da pessoa com o link da fila.
 
 ## 4. Objetivos, não-objetivos e o que seria fracasso
 
@@ -335,7 +338,7 @@ padrão de `whatsapp_disparo_rota_config`.
 | Migrations (tabelas, RPCs, expurgo) | Sessão de implementação aplica no envelope; fora dele, o Lucas no SQL Editor |
 | Edges (agente, núcleo extraído de `analyze-unified-order`) | Deploy pelo Lovable; conferência por `pendencias:deploy` |
 | Tela de confirmação | Publish do Lovable |
-| Número na 360dialog, template de aviso na Meta, contas de equipe | Lucas |
+| Número na 360dialog, template de aviso na Meta, conta da Regina | Lucas (§14) |
 
 ## 11. Para quem implementa
 
@@ -376,8 +379,9 @@ acontecer, é ligar e provar uma porta que já existe, não construir do zero.
   origem; (2) todo caminho até o Omie passa por `criar_pedido` com recibo e identidade de pessoa; (3) cada rascunho ×
   empresa gera no máximo uma linha de `sales_orders`; (4) nenhuma entrada de pedido termina sem estado visível.
 
-## 14. Decisões pendentes do Lucas
+## 14. Ações do Lucas fora do código
 
-1. (respondida em 2026-12-24: pelo fixo.)
-2. (respondida em 2026-12-24: Lucas ou Regina.)
-3. Aviso por WhatsApp para quem confirma, que tem custo por mensagem e exige template aprovado pela Meta (S4).
+1. Ligar o número fixo na 360dialog em Coexistência (runbook `docs/runbooks/360dialog-coexistence-onboarding.md`).
+2. Cadastrar o template do aviso (categoria utilidade) na 360dialog e aguardar a aprovação da Meta.
+3. Garantir conta de equipe com login para a Regina.
+4. Decidir o descongelamento da entrada do WhatsApp após 10/01/2027.
