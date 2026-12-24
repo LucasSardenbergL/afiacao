@@ -32,8 +32,11 @@ export const respostaSonda = criarRespostaSonda("sayerlack-captura-precos");
  * `v1.0-sensor-inicial`, então a sonda não discriminava aquele deploy. Ele NÃO recupera a
  * discriminação perdida — reata só o sentido positivo, do próximo deploy em diante
  * (`docs/historico/sonda-marcador-congelado.md`).
+ *
+ * `v1.4-espera-loader`: login e Novo Pedido esperam o div#loader do portal sair de cima antes do clique (2026-12-24:
+ * 2 de 2 capturas morriam no login com "Node is covered by <div#loader>").
  */
-export const VERSAO = "v1.3-so-master-e-path";
+export const VERSAO = "v1.4-espera-loader";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
