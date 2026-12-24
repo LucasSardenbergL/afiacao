@@ -30,8 +30,9 @@ export const respostaSonda = criarRespostaSonda("enviar-pedido-portal-sayerlack"
  * `reposicao_regrupar_por_recusa_portal`: corrige o grupo do SKU e cancela o pedido (o ciclo regera).
  * v1.17: senha do portal do Vault. v1.18: autoriza o e-mail automático ao CRS (Fase 2a, `ajuste_lote_email_autorizar`)
  * e o alerta do ajuste de lote passa a dizer "NÃO envie à mão" quando o envio é automático.
+ * v1.20: login e Novo Pedido esperam o div#loader do portal sair de cima antes do clique.
  */
-export const VERSAO = "v1.19-so-master-e-captura-por-path";
+export const VERSAO = "v1.20-espera-loader";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
