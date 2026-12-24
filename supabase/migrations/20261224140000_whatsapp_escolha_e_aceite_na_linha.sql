@@ -10,7 +10,8 @@
 --    Revogar já alcançava todas as variantes, e continua.
 -- 3. A escolha da equipe vale na linha; a conversa nova da linha nasce com o cliente escolhido (inbound e
 --    send-template usam a mesma RPC; nenhuma edge muda), e a conversa irmã acompanha a escolha e a correção.
--- 4. OFERTAS que chega depois da escolha é do cliente escolhido.
+-- 4. OFERTAS que chega depois da escolha é do cliente escolhido; o que chegou antes, sem dono, passa a ser dele esteja
+--    na chave que estiver.
 -- Prova: db/test-whatsapp-escolha-na-linha.sh (PG17, C e pt_BR, com falsificação).
 
 DO $pre$
@@ -20,7 +21,7 @@ BEGIN
       ('public.whatsapp_vinculo_confirmado(text,uuid,uuid[])', '569ca2133ddf6061734550a957765b1f', '4502a9dde9ec003379eb1a7a47a78844'),
       ('public.whatsapp_consentimento_vigente(text,text,uuid)', 'b4c17a3827ca845eb9ca8c7542f37107', 'e4decf310f433318d24cca1b775a71a2'),
       ('public.whatsapp_cliente_do_telefone(text)', '12970a46a4c33b29d4f18bf48107c8a0', 'a04f269291bdba54f18e9980d9db1b43'),
-      ('public.whatsapp_conversa_vincular(uuid,uuid,uuid,uuid[])', 'ef8b1281f31797604bc1de6cf5cbca1d', 'e0f4c52bcf8eaabaa120ff5f2900a5ca'),
+      ('public.whatsapp_conversa_vincular(uuid,uuid,uuid,uuid[])', 'ef8b1281f31797604bc1de6cf5cbca1d', '31b1a70dbda790968aa8625fbebf23d3'),
       ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamptz,text,boolean)', '8eb69a01b17fabf4550aaaea25ab18c6', 'dc9420e3a78b72a2281f0b46359c26ec')) AS t(f, antes, depois) LOOP
     SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.f);
     IF v_md5 IS NULL OR v_md5 NOT IN (r.antes, r.depois) THEN
@@ -121,6 +122,7 @@ DECLARE
   v_cands uuid[];
   v_operador uuid;
   v_irma record;
+  v_k text;
   v_aceite public.whatsapp_consentimentos%ROWTYPE;
   v_aceite_novo uuid;
 BEGIN
@@ -143,7 +145,11 @@ BEGIN
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('whatsapp_inbound:' || (
     SELECT min(k) FROM unnest(CASE WHEN v_br THEN private.whatsapp_consentimento_variantes(v_chave)
                                    ELSE ARRAY[v_chave] END) AS k), 0));
-  PERFORM private.whatsapp_consentimento_travar('ofertas', v_chave, p_cliente);
+  -- telefone (as chaves da linha, em ordem) antes do cliente: o aceite pode estar na outra chave
+  FOR v_k IN SELECT u.k FROM unnest(private.whatsapp_linha_provada(v_chave)) AS u(k) ORDER BY u.k LOOP
+    PERFORM private.whatsapp_consentimento_travar('ofertas', v_k, NULL);
+  END LOOP;
+  PERFORM private.whatsapp_consentimento_travar('ofertas', NULL, p_cliente);
   SELECT c.* INTO v_conv FROM public.whatsapp_conversations c WHERE c.id = p_conversa FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'conversa não encontrada' USING ERRCODE = 'P0002';
@@ -199,14 +205,17 @@ BEGIN
   -- (a regra que whatsapp_consentimento_registrar já tem). Aceite que já é de OUTRO cliente não é herdado; e um PARAR
   -- que alcance o escolhido, posterior ao aceite, continua valendo.
   IF v_br THEN
-    SELECT k.* INTO v_aceite FROM public.whatsapp_consentimentos k
-     WHERE k.phone_key = v_chave AND k.finalidade = 'ofertas' AND k.revogado_em IS NULL
-       AND k.customer_user_id IS NULL AND k.origem = 'inbound_palavra';
-    IF FOUND AND NOT private.whatsapp_consentimento_revogado('ofertas', v_chave, p_cliente, v_aceite.aceito_em) THEN
-      v_aceite_novo := public.whatsapp_consentimento_registrar(p_cliente, 'ofertas', '+55' || v_chave,
-        'Aceite recebido no WhatsApp (mensagem ' || COALESCE(v_aceite.wa_message_id, 'sem id')
-          || '), ligado ao cliente pela equipe', v_aceite.aceito_em);
-    END IF;
+    FOR v_aceite IN
+      SELECT k.* FROM public.whatsapp_consentimentos k
+       WHERE k.phone_key = ANY (private.whatsapp_linha_provada(v_chave)) AND k.finalidade = 'ofertas'
+         AND k.revogado_em IS NULL AND k.customer_user_id IS NULL AND k.origem = 'inbound_palavra'
+       ORDER BY k.phone_key LOOP
+      IF NOT private.whatsapp_consentimento_revogado('ofertas', v_aceite.phone_key, p_cliente, v_aceite.aceito_em) THEN
+        v_aceite_novo := public.whatsapp_consentimento_registrar(p_cliente, 'ofertas', '+55' || v_aceite.phone_key,
+          'Aceite recebido no WhatsApp (mensagem ' || COALESCE(v_aceite.wa_message_id, 'sem id')
+            || '), ligado ao cliente pela equipe', v_aceite.aceito_em);
+      END IF;
+    END LOOP;
   END IF;
 
   INSERT INTO public.whatsapp_conversa_vinculos (conversation_id, de, para, candidatos, escolhido_por, consentimento_id)
@@ -613,7 +622,7 @@ BEGIN
       ('public.whatsapp_vinculo_confirmado(text,uuid,uuid[])', '4502a9dde9ec003379eb1a7a47a78844', false, false, false, false),
       ('public.whatsapp_consentimento_vigente(text,text,uuid)', 'e4decf310f433318d24cca1b775a71a2', true, false, false, true),
       ('public.whatsapp_cliente_do_telefone(text)', 'a04f269291bdba54f18e9980d9db1b43', true, false, false, true),
-      ('public.whatsapp_conversa_vincular(uuid,uuid,uuid,uuid[])', 'e0f4c52bcf8eaabaa120ff5f2900a5ca', true, false, true, false),
+      ('public.whatsapp_conversa_vincular(uuid,uuid,uuid,uuid[])', '31b1a70dbda790968aa8625fbebf23d3', true, false, true, false),
       ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamptz,text,boolean)', 'dc9420e3a78b72a2281f0b46359c26ec', true, false, false, true)) AS t(f, corpo, definer, anon, app, servico) LOOP
     IF (SELECT md5(p.prosrc) || p.prosecdef::text FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.f))
        IS DISTINCT FROM r.corpo || r.definer::text THEN

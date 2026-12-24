@@ -15,7 +15,7 @@ trecho() { # trecho <marcador inicial> <marcador final>: linhas do 1º ao anteri
   [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] || { echo "❌ setup: marcador ausente em $BASE" >&2; exit 1; }
   sed -n "${a},$((b - 1))p" "$BASE" | grep -v '^REPO_ROOT='; }
 T1="$(mktemp /tmp/setup-linha1.XXXXXX)"; T2="$(mktemp /tmp/setup-linha2.XXXXXX)"
-trecho 'MOTOR="$REPO_ROOT' 'echo "── ZONA A' > "$T1"
+trecho 'MOTOR=' 'echo "── ZONA A' > "$T1"
 trecho '# a base do motor não conhece a trilha' 'cenarios() {' > "$T2"
 # shellcheck disable=SC1090
 . "$T1"
@@ -124,8 +124,22 @@ cenarios() {
   q "UPDATE public.whatsapp_conversations SET customer_user_id = '$C1' WHERE phone_key = '$K9'" >/dev/null
   esc "$S" "$K1" "$C2" NULL >/dev/null
   eq "F4 a irmã de OUTRO cliente não é tomada, e o motor barra" "$(rotulo "$(donok "$K9")")|$(resv "$C2" "$KS")" "C1|telefone_sem_dono_inequivoco"
+  eq "F6 linha dividida entre dois clientes não tem dono para herdar" "$(q "SELECT COALESCE(public.whatsapp_cliente_do_telefone('$K1')::text, 'NULO')")" "NULO"
   nasce 37988880009 2>/dev/null
   eq "F5 número de ninguém nasce sem cliente" "$(donok 37988880009)" "NULO"
+
+  linha; chega "$K1" 'OFERTAS' >/dev/null; chega "$K9" 'bom dia' >/dev/null
+  eq "G1 o OFERTAS sem dono guardado na outra chave acompanha a escolha" "$(esc "$S" "$K9" "$C2" NULL)|$(vig "$K9" "'$C2'")|$(vig "$K1")" "vinculado_com_aceite|true|true"
+
+  echo "  ── série 6: a escolha também não atravessa"
+  linha; q "UPDATE public.profiles SET phone = '(37) 96123-4567' WHERE user_id IN ('$C1','$C2')" >/dev/null
+  chega 3761234567 'bom dia' >/dev/null; chega 37961234567 'bom dia' >/dev/null
+  q "SELECT quote_literal(public.whatsapp_vinculos_largos('3761234567')::text) || '::uuid[]'" > "$SAB/v6"
+  comoval "$S" "SELECT public.whatsapp_conversa_vincular('$(CONVK 3761234567)', '$C2', NULL, $(cat "$SAB/v6"))" >/dev/null
+  eq "S1 a conversa do outro formato não acompanha" "$(rotulo "$(donok 3761234567)")|$(donok 37961234567)" "C2|NULO"
+  eq "S2 nem a escolha vale nele" "$(q "SELECT concat_ws('|', public.whatsapp_vinculo_confirmado('3761234567','$C2',$(cat "$SAB/v6")), public.whatsapp_vinculo_confirmado('37961234567','$C2',$(cat "$SAB/v6")))")" "t|f"
+  comoval "$S" "SELECT public.whatsapp_conversa_vincular('$(CONVK 37961234567)', '$C1', NULL, $(cat "$SAB/v6"))" >/dev/null 2>&1 || true  # sob sabotagem o banco recusa (WV001); quem julga é o S3
+  eq "S3 cada formato tem o seu escolhido" "$(rotulo "$(q "SELECT public.whatsapp_cliente_do_telefone('3761234567')")")|$(rotulo "$(q "SELECT public.whatsapp_cliente_do_telefone('37961234567')")")" "C2|C1"
 }
 echo "── ZONA B/F — cenários"
 cenarios
@@ -149,16 +163,16 @@ restaura "controle"; roda_quieto
 [ -z "$ROSTO" ] || { echo "❌ controle vermelho em $ROSTO: a falsificação não roda"; exit 1; }
 ok "H0 controle: sem sabotagem, nenhum cenário vermelho"
 alheio "$LIN" "IN ('7', '8', '9')" "IN ('6', '7', '8', '9')"
-sabota "H1 série 6 tratada como a mesma linha" "B1|C6|C7"
+sabota "H1 série 6 tratada como a mesma linha" "B1|C6|C7|S1|S2|S3"
 alheio "$VIG" "CASE WHEN p_finalidade = 'ofertas'" "CASE WHEN false"
-sabota "H2 aceite só na chave exata" "C2|C3|D2|D3|D5"
+sabota "H2 aceite só na chave exata" "C2|C3|D2|D3|D5|G1"
 alheio "$VIG" "c.customer_user_id = p_customer_user_id)" "true)"
 sabota "H3 aceite de outro cliente valeria" "D2|D8|E1"
 alheio "$CON" "c.phone_key = ANY (private.whatsapp_linha_provada(p_chave))" "c.phone_key = p_chave"
 sabota "H4 escolha só na chave exata" "D3|D4|D5|D7"
 alheio "$CLI" "WHEN count(DISTINCT c.customer_user_id) = 1" "WHEN false"
-sabota "H5 conversa nova não herda a escolha" "D4|D5|D7"
-alheio "$CLI" "AND bool_or(public.whatsapp_vinculo_confirmado(p_chave, c.customer_user_id," "AND true OR bool_or(public.whatsapp_vinculo_confirmado(p_chave, c.customer_user_id,"
+sabota "H5 conversa nova não herda a escolha" "D4|D5|D7|S3"
+alheio "$CLI" "AND bool_or(public.whatsapp_vinculo_confirmado(p_chave, c.customer_user_id," "AND bool_or(true OR public.whatsapp_vinculo_confirmado(p_chave, c.customer_user_id,"
 sabota "H6 herda escolha vencida" "E2"
 alheio "$INB" "AND public.whatsapp_vinculo_confirmado(v_chave, v_conv.customer_user_id, public.whatsapp_vinculos_largos(v_chave))" "AND false"
 sabota "H7 OFERTAS depois da escolha sem dono" "D2|D3|D5|D7|D8"
@@ -172,6 +186,16 @@ alheio "$VIN" "AND c.opt_in_status IS DISTINCT FROM 'opt_out'" ""
 sabota "H11 a irmã em opt_out muda de cliente" "F3"
 alheio "$VIN" "AND (c.customer_user_id IS NULL OR c.customer_user_id = v_conv.customer_user_id)" ""
 sabota "H12 toma a conversa de outro cliente" "F4"
+alheio "$CLI" "count(DISTINCT c.customer_user_id) = 1" "count(DISTINCT c.customer_user_id) >= 1"
+sabota "H13 linha dividida teria dono" "F6"
+alheio "$VIN" "k.phone_key = ANY (private.whatsapp_linha_provada(v_chave))" "k.phone_key = v_chave"
+sabota "H14 aceite sem dono só na chave da conversa" "G1"
+alheio "$VIN" "c.phone_key = ANY (private.whatsapp_linha_provada(v_chave))" "c.phone_key = ANY (private.whatsapp_consentimento_variantes(v_chave))"
+sabota "H15 série 6: a conversa do outro formato acompanharia" "S1|S2|S3"
+alheio "$CON" "private.whatsapp_linha_provada(p_chave)" "private.whatsapp_consentimento_variantes(p_chave)"
+sabota "H16 série 6: a escolha valeria no outro formato" "S2"
+alheio "$CLI" "c.phone_key = ANY (private.whatsapp_linha_provada(p_chave))" "c.phone_key = ANY (private.whatsapp_consentimento_variantes(p_chave))"
+sabota "H17 série 6: o outro formato contaria na herança" "S3"
 cenarios   # controle verde na mesma invocação
 
 echo
