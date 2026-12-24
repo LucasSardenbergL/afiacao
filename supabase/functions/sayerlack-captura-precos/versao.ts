@@ -37,8 +37,10 @@ export const respostaSonda = criarRespostaSonda("sayerlack-captura-precos");
  * 2 de 2 capturas morriam no login com "Node is covered by <div#loader>").
  *
  * `v1.5-le-item-escolhido`: a conferência do item lê só a opção escolhida da linha, não a lista inteira de produtos.
+ *
+ * `v1.6-clique-real-no-item`: o item é escolhido com clique real de mouse; o click() do DOM não escolhia nada no select2.
  */
-export const VERSAO = "v1.5-le-item-escolhido";
+export const VERSAO = "v1.6-clique-real-no-item";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

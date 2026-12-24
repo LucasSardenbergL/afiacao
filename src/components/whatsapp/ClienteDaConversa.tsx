@@ -45,7 +45,7 @@ function EscolhaDialog({ conversaId, clienteId, onFechar }: {
         track('whatsapp.cliente_escolhido', { troca: clienteId !== null && clienteId !== escolhido, cadastros: lista.length });
         toast.success(r === 'vinculado_com_aceite'
           ? 'Cliente ligado. O aceite de ofertas que ele mandou já vale.'
-          : 'Cliente ligado à conversa. Se ele mandar OFERTAS depois, confirme o cliente de novo aqui para o aceite valer.');
+          : 'Cliente ligado à conversa.');
         onFechar();
       },
       onError: (e) => { setEscolhido(null); toast.error(mensagemDeErroVinculo(e)); },
