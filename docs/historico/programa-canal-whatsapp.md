@@ -200,3 +200,10 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - *6ª revisão do Fable, final, no lugar do Codex por decisão do founder (2026-12-24): pode mergear.* Corrigido: vaga `reservado` sem `send_id` há mais de 15 min é fechada no início da execução (a reserva pode gravar depois da conferência), e os filtros que protegem a vaga de outra execução ganharam teste. Limites aceitos do rodízio: com 7 carteiras cada dia da semana abriria sempre com a mesma (hoje são 3), e a contagem de voltas recomeça a cada execução.
 - ⚠️ **ANTES DE LIGAR O CANAL:** no envio manual, o feriado e o fim de semana só são barrados no NAVEGADOR. `whatsapp_template_reservar` não consulta o calendário (só o motor consulta), então tela com build antigo ainda prometeria sábado. Falta uma migration.
 - 🧾 **DÍVIDA:** entra na mesma revisão retroativa do Codex do #4797, a partir de 26/12 18:50, antes de ligar `envio_ativo`.
+
+**Revisão do Fable sobre #4794 e #4797: o que sobrou do #4804 (edge do motor v1.9, 2026-12-24).** Veredito dos dois: aprovar com ajustes, nada grave.
+- *Envio sem confirmação fica na tela:* o aviso era um toast de segundos e o botão voltava. Agora o texto permanece e o botão trava; depois de recarregar, ou para outra vendedora, a cotação lê o envio desta rota e trava de novo.
+- *Fim da fila só para falha que pode ser do cliente:* acesso recusado, teto diário, template inativo e gravação no banco não tiram a vez. Na reserva, só erro de conexão, contenção ou sem código é geral; `22023` pode ser permanente do cliente e o manda para o fim. Falha de leitura numa simulação só vale para outra simulação.
+- *Cidade que não grava na vaga para o lote*, como a cotação que não grava.
+- *De propósito:* `conflito_payload` segue fora da conta de falhas seguidas (é sempre de um cliente); recusa do provedor cuja finalização não grava continua sem aviso no ledger do motor (a edge de envio loga).
+- 🧾 **DÍVIDA:** #4809 `sem-codex` (Caminho B do founder, junto com o #4804, em 2026-12-24); mesma revisão retroativa, a partir de 26/12 18:50, antes de ligar `envio_ativo`.
