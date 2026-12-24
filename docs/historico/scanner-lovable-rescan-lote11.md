@@ -12,7 +12,7 @@ Três funções aceitavam qualquer funcionário e nenhuma tela as chama. Humano 
 | Vínculo de fornecedor (crítico) | `reposicao-depara-sayerlack-auto` | O vínculo sai do catálogo, com gabarito; quem chama só antecipa o cron |
 | Análise das ligações em lote | `sinais-batch` | Processa ligações de todos e gasta IA; nenhuma transcrição nos últimos 30 dias |
 
-Prova: as 3 entraram em `_shared/gate-master_test.ts`, que exercita o handler de cada edge.
+Prova: as 3 entraram em `_shared/gate-master_test.ts`, que exercita o handler de cada edge (as 3 sabotagens ficam vermelhas). `sinais-batch` ganhou marcador de versão e sonda; `disparo_test.ts` prende que o cron sem corpo segue o fluxo normal.
 
 ## Real, com data
 

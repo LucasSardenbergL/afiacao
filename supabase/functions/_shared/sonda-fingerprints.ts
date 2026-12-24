@@ -99,6 +99,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "sayerlack-varrer-pedidos-portal": "b2e0df9ef190f7116669983b713eda6af5229d5298b8c94afce67c17c8243e2b",
   "scoring-recalc-batch": "ba31bbb04521cf6e85e0bd347393f99238a62e265912b1c0cea3aa746c4f81ed",
   "scoring-recalc-client": "2eae6aed2bb9b5712163ffabe6319ffd4f1b0f24e30a0c4de8f2cac66f5a499e",
+  "sinais-batch": "ed6ae6b8dd08c6f8d39228f1d5d0d466d656bc232f6134166a3b2aeeeed08586",
   "sonda-relay": "18f452eb3fe28ea21389d3501ff9825e7053af2d05b36db88c0681fc7a0404a6",
   "structure-customer-process": "287f063c8791cca54f09e0fa1f122befcf8dafef6a5fa4dfbc76b11b0cc656a0",
   "sync-reprocess": "7475bce805f1e2b2b00043e2deb812ddfb49b7879841060ce74280d4965ed3d4",
