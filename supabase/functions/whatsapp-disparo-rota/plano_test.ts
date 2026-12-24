@@ -1,7 +1,8 @@
 import {
   agruparPorCarteira, bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, hhmmDeTime, hhmmSP,
   indexarElegibilidade, itensDoOrcamento, lerComando, motivoInelegivel, reservaParaTudo, telefoneDestino,
-  violacaoInvariantes, rotaDoCliente } from "./plano.ts";
+  violacaoInvariantes, rotaDoCliente, intercalarCarteiras,
+} from "./plano.ts";
 import type { CotacaoProposta, LinhaCotada } from "../_shared/wa-proposta-cotacao.ts";
 
 // Roda com: deno test --no-remote supabase/functions/whatsapp-disparo-rota/plano_test.ts (sem dependência remota)
@@ -244,4 +245,12 @@ Deno.test("rota do cliente: a linha CRUA da agenda que casou a cidade (r6 P1-8)"
   assertEquals(rotaDoCliente("pimenta", cidades), { city: "PIMENTA", uf: "MG" });
   assertEquals(rotaDoCliente("Divinópolis/MG", cidades), null);
   assertEquals(rotaDoCliente(null, cidades), null);
+});
+
+Deno.test("rodízio: a carteira que abre a fila gira com a data da rota", () => {
+  const fila = ["a1", "a2", "b1", "b2", "c1"].map((id) => ({ id, farmerId: id[0] }));
+  const ordem = (dia: string) => intercalarCarteiras(fila, dia).map((c) => c.id).join(" ");
+  const tres = ["2026-12-22", "2026-12-23", "2026-12-24"].map(ordem);
+  assertEquals([...tres].sort(), ["a1 b1 c1 a2 b2", "b1 c1 a1 b2 a2", "c1 a1 b1 a2 b2"]);
+  assertEquals(ordem("2026-12-25"), tres[0]);
 });

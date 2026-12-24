@@ -21,6 +21,7 @@ const erro = vi.hoisted(() => vi.fn());
 const envios = vi.hoisted(() => ({ data: [] as unknown[] | null, error: null as unknown }));
 
 const agenda = vi.hoisted(() => ({ semEntregaAmanha: false }));
+const feriado = vi.hoisted(() => ({ data: null as unknown, error: null as unknown }));
 
 const CORPO = 'Olá, {{1}}! Entrega de {{2}}: {{3}}.';
 
@@ -48,6 +49,7 @@ function resposta(table: string): unknown {
 
 function unica(table: string): unknown {
   if (table === 'whatsapp_templates') return { data: { corpo_referencia: CORPO, ativo: true }, error: null };
+  if (table === 'route_calendar_override') return feriado;
   if (table === 'profiles') return { data: { user_id: 'c1', name: 'Cliente Um' }, error: null };
   return { data: null, error: null };
 }
@@ -121,6 +123,7 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     Object.assign(envios, { data: [], error: null });
     diasPedidos.length = 0;
     agenda.semEntregaAmanha = false;
+    Object.assign(feriado, { data: null, error: null });
   });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -133,6 +136,7 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
 
   it.each([
     ['edge', 'o WhatsApp recusou', erro, 'Envio recusado: o WhatsApp recusou'],
+    ['ja_enviada_sem_registro', 'a proposta já foi enviada', warning, 'a proposta já foi enviada'],
     ['incerto', 'a proposta pode ter saído', warning, 'Envio sem confirmação: a proposta pode ter saído'],
   ])('falha com motivo "%s" ⇒ o aviso só diz "recusado" quando é recusa', async (motivo, detalhe, canal, texto) => {
     enviarProposta.mockResolvedValue({ ok: false, motivo, detalhe });
@@ -153,8 +157,25 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     agenda.semEntregaAmanha = true;
     render(<QueryClientProvider client={new QueryClient()}><RotaPropostas /></QueryClientProvider>);
     expect(screen.queryByText('Cliente Um')).toBeNull();
-    expect(screen.getByText(/Amanhã não há entrega/)).toBeTruthy();
+    expect(screen.getByText(/Propostas pausadas: amanhã não há entrega/)).toBeTruthy();
     expect(screen.queryByText(/amanhã \(22\/12\)/)).toBeNull();
+  });
+
+  it('o dia sem entrega foi cadastrado com a tela já aberta ⇒ o clique não envia e diz por quê', async () => {
+    const botao = await cotarNaVespera();
+    feriado.data = { cancela_rota: true };
+    await act(async () => { fireEvent.click(botao); });
+    expect(enviarProposta).not.toHaveBeenCalled();
+    expect(warning.mock.calls[0]?.[0]).toContain('Não há mais entrega amanhã (22/12)');
+    expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+  });
+
+  it('não conseguiu conferir o calendário ⇒ não envia', async () => {
+    const botao = await cotarNaVespera();
+    feriado.error = { message: 'timeout' };
+    await act(async () => { fireEvent.click(botao); });
+    expect(enviarProposta).not.toHaveBeenCalled();
+    expect(erro.mock.calls[0]?.[0]).toContain('Envio não realizado');
   });
 
   it('controle: sem proposta recente ⇒ nenhum aviso', async () => {

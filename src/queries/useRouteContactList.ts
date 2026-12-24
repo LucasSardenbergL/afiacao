@@ -42,7 +42,7 @@ export interface RouteContactListData {
   excluidos: ScoredCandidate[];
   routeDate: string | null;
   dailyOnly: boolean;
-  /** Amanhã é feriado cadastrado: ninguém entrega, nem nas cidades diárias. */
+  /** Amanhã ninguém entrega, nem nas cidades diárias: dia cancelado no calendário ou fim de semana. */
   semEntregaAmanha: boolean;
   cidades: string[];
   dailyStats: DailyStats;

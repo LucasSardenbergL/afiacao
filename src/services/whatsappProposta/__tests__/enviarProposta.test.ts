@@ -195,6 +195,15 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
     expect(String(calls.inserts[0].payload.notes)).toContain('após reenvio');
   });
 
+  it('409 duplicate com send ENVIADO mas sem o envio legível → diz que JÁ foi enviada, sem "incerto" nem "recusado"', async () => {
+    const { sb, calls } = mkSb({
+      invoke: { data: null, error: edgeErrorCtx(409, { error: 'duplicate', existing: { status: 'sent' } }) },
+    });
+    const r = await enviarProposta(baseParams(sb));
+    expect(r).toMatchObject({ ok: false, motivo: 'ja_enviada_sem_registro' });
+    expect(calls.inserts).toHaveLength(0);
+  });
+
   it('409 duplicate com send QUEUED (outra aba em voo) → erro claro, nada gravado (Codex P1)', async () => {
     const { sb, calls } = mkSb({
       invoke: { data: null, error: edgeErrorCtx(409, { error: 'duplicate', existing: { status: 'queued' } }) },

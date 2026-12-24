@@ -53,7 +53,7 @@ export interface EnviarPropostaParams {
 export type EnviarPropostaResult =
   | { ok: true; conversationId: string; jaEnviada: boolean; orcamentoId: string | null; orcamentoErro: string | null }
   // 'incerto' = a mensagem PODE ter saído: a tela não pode dizer "recusado" nem sugerir reenvio.
-  | { ok: false; motivo: 'travada' | 'edge' | 'envio_em_andamento' | 'incerto'; detalhe: string };
+  | { ok: false; motivo: 'travada' | 'edge' | 'envio_em_andamento' | 'incerto' | 'ja_enviada_sem_registro'; detalhe: string };
 
 /** Corpo de erro da edge como ele CHEGA: `detail` do 502 é o JSON do provedor (objeto), não texto. */
 interface EdgeErrorBody {
@@ -217,7 +217,7 @@ export async function enviarProposta(params: EnviarPropostaParams): Promise<Envi
         .select('conversation_id').eq('dedupe_key', dedupeKey).maybeSingle();
       const conversationId = send?.conversation_id;
       if (!conversationId) {
-        return { ok: false, motivo: 'incerto', detalhe: 'proposta já enviada, mas o envio original não foi localizado (dedupe sem send legível)' };
+        return { ok: false, motivo: 'ja_enviada_sem_registro', detalhe: 'Esta proposta já foi enviada para esta rota, mas não localizei a conversa dela para registrar o orçamento. Não reenvie e avise a gestão.' };
       }
       const orc = await garantirOrcamento(params, conversationId, dedupeKey, { posRetry: true });
       return { ok: true, conversationId, jaEnviada: true, orcamentoId: orc.id, orcamentoErro: orc.erro };

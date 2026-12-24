@@ -292,6 +292,15 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
     }
     setEnviando(true);
     try {
+      // o dia pode ter sido cancelado (feriado, caminhão parado) com esta tela já aberta
+      const { data: excecao, error: excecaoErr } = await supabase.from('route_calendar_override')
+        .select('cancela_rota').eq('data', rev.envio.prazo.iso).maybeSingle();
+      if (excecaoErr) throw new Error('não consegui conferir o calendário de entregas — tente de novo');
+      if (excecao?.cancela_rota) {
+        setRev(null);
+        toast.warning(`Não há mais entrega ${rev.envio.prazo.label} — nada foi enviado. Recarregue a página.`);
+        return;
+      }
       const r = await enviarProposta({
         supabase,
         customerUserId: rev.envio.customerUserId,
@@ -308,7 +317,7 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
         toast.success(r.jaEnviada ? 'Proposta já havia sido enviada para esta rota — registro conferido' : 'Proposta enviada ✓');
         if (r.orcamentoErro) toast.error('Orçamento não registrado: ' + r.orcamentoErro);
         track('whatsapp.proposta_enviada', { jaEnviada: r.jaEnviada, comOrcamento: !!r.orcamentoId });
-      } else if (r.motivo === 'envio_em_andamento') {
+      } else if (r.motivo === 'envio_em_andamento' || r.motivo === 'ja_enviada_sem_registro') {
         toast.warning(r.detalhe);
       } else if (r.motivo === 'incerto') {
         toast.warning('Envio sem confirmação: ' + r.detalhe); // pode ter saído: nunca "recusado"
@@ -403,7 +412,7 @@ export default function RotaPropostas() {
     );
   }
 
-  // Feriado: a proposta promete entrega "amanhã", e nem a diária entrega.
+  // Dia cancelado ou fim de semana: a proposta promete entrega "amanhã", e nem a diária entrega.
   const semEntrega = data?.semEntregaAmanha === true;
   const fila = semEntrega ? [] : data?.whatsappQueue ?? [];
   const cidadesLabel = data?.cidades?.length ? data.cidades.join(', ') : null;
@@ -414,7 +423,7 @@ export default function RotaPropostas() {
       <header>
         <h1 className="font-display text-2xl">Propostas por WhatsApp</h1>
         <p className="text-sm text-muted-foreground">
-          {semEntrega ? 'Amanhã não há entrega' : data?.dailyOnly ? 'Motor diário (Divinópolis + Carmo do Cajuru)' : cidadesLabel ? `Rota de amanhã — ${cidadesLabel}` : 'Sem rota para amanhã'}
+          {semEntrega ? 'Sem entrega amanhã' : data?.dailyOnly ? 'Motor diário (Divinópolis + Carmo do Cajuru)' : cidadesLabel ? `Rota de amanhã — ${cidadesLabel}` : 'Sem rota para amanhã'}
           {prazo ? ` · entrega ${prazo.label}` : ''}
           {' · '}recotação Omie no envio — a vendedora decide enviar
         </p>
@@ -425,7 +434,7 @@ export default function RotaPropostas() {
         <EmptyState
           icon={MessageSquareText}
           tone="operational"
-          title={semEntrega ? 'Propostas pausadas pelo feriado' : 'Nenhum cliente na fila de WhatsApp'}
+          title={semEntrega ? 'Propostas pausadas: amanhã não há entrega' : 'Nenhum cliente na fila de WhatsApp'}
           description={semEntrega
             ? 'Toda proposta promete entrega para o dia seguinte. A fila volta quando houver entrega no dia seguinte.'
             : 'A fila de proposta (accept-a-proposal) vem dos clientes com recompra previsível nas cidades de amanhã.'}

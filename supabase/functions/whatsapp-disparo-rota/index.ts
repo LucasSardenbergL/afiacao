@@ -456,7 +456,7 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
   // Falhas provadas (nada saiu), contadas POR ETAPA: cada conta zera quando a etapa dela funciona para alguém. Cliente
   // pulado ou travado prova que a leitura funciona, mas não diz nada do envio.
   const seguidas = { leitura: 0, reserva: 0, envio: 0 };
-  for (const c of falhosPorUltimo(intercalarCarteiras(elegiveis), falharam)) {
+  for (const c of falhosPorUltimo(intercalarCarteiras(elegiveis, dataRota), falharam)) {
     if (!parouPor && Date.now() - t0 > ORCAMENTO_LACO_MS) parouPor = "orcamento_de_tempo";
     // a janela vale para CADA envio, não só para a entrada do lote (lote longo não atravessa o corte)
     if (!parouPor && bloqueios.length === 0 && corteJ && hhmmSP(new Date()) >= corteJ) parouPor = "fora_da_janela";
@@ -515,9 +515,17 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
     const r = !resvErr && Array.isArray(resv) && resv.length === 1
       ? resv[0] as { resultado: string; log_id: string | null } : null;
     if (!r) {
-      // Sem reserva confirmada nada sai. Se só a resposta se perdeu, a vaga gravada segura este cliente pela cadência.
+      // Sem reserva confirmada nada sai. Se só a resposta se perdeu, a vaga ficou gravada e sem dono: seguraria o cliente
+      // por 14 dias e uma unidade do teto. Fechar é seguro: o envio só acontece com o id dela, que ninguém tem.
       const motivo = resvErr ? `reserva: erro ${resvErr.code || "?"}` : "reserva: resposta ambígua";
-      await registrar(ctx, c.customerUserId, "falhou", motivo, detalheDaCotacao(p.cotacao)); conta("falhou");
+      const { data: orfa, error: orfaErr } = await db.from("whatsapp_disparo_rota_log")
+        .update({ decisao: "falhou", motivo, detalhe: detalheDaCotacao(p.cotacao), atualizado_em: new Date().toISOString() })
+        .eq("execucao_id", ctx.execucaoId).eq("customer_user_id", c.customerUserId).eq("dedupe_key", dedupeKey)
+        .eq("decisao", "reservado").select("id");
+      if (orfaErr || !orfa?.length) {
+        await registrar(ctx, c.customerUserId, "falhou", orfaErr ? `${motivo} (vaga não conferida)` : motivo, detalheDaCotacao(p.cotacao));
+      }
+      conta("falhou");
       if (++seguidas.reserva >= FALHAS_SEGUIDAS_PARAM) parouPor = "falha_na_reserva";
       continue;
     }

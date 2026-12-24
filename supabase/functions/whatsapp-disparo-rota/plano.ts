@@ -102,15 +102,19 @@ export function falhosPorUltimo<T extends { customerUserId: string }>(fila: read
   return [...fila.filter((c) => !falharam.has(c.customerUserId)), ...fila.filter((c) => falharam.has(c.customerUserId))];
 }
 
-/** Uma vaga por carteira a cada volta, na ordem de cada uma: concatenadas, a 1ª vendedora consumia o teto do dia sozinha. */
-export function intercalarCarteiras<T extends { farmerId: string | null }>(fila: readonly T[]): T[] {
+/** Uma vaga por carteira a cada volta, na ordem de cada uma: concatenadas, a 1ª vendedora consumia o teto do dia sozinha.
+ * Quem abre a volta gira com a data da rota: sempre a mesma levaria a vaga que sobra (teto 5, 3 carteiras ⇒ 2, 2 e 1). */
+export function intercalarCarteiras<T extends { farmerId: string | null }>(fila: readonly T[], dataRota: string): T[] {
   const volta = new Map<string | null, number>();
   const comVolta = fila.map((c) => {
     const n = volta.get(c.farmerId) ?? 0;
     volta.set(c.farmerId, n + 1);
     return { c, n };
   });
-  return comVolta.sort((a, b) => a.n - b.n).map((x) => x.c); // sort estável: na mesma volta, a ordem das carteiras
+  const carteiras = [...volta.keys()];
+  const giro = Math.floor(Date.parse(`${dataRota}T00:00:00Z`) / 86_400_000) % (carteiras.length || 1);
+  const vez = new Map(carteiras.map((f, i) => [f, (i - giro + carteiras.length) % carteiras.length]));
+  return comVolta.sort((a, b) => a.n - b.n || vez.get(a.c.farmerId)! - vez.get(b.c.farmerId)!).map((x) => x.c);
 }
 
 export type DesfechoEnvio =

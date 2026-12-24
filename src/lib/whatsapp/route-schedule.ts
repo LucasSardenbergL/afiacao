@@ -19,7 +19,7 @@ export interface PrepResult {
   routeDate: string | null; // data da rota preparada (D+1 útil) ou null
   cities: PrepCity[];       // alvos do contato de hoje (rota D+1 + diárias), deduplicado
   dailyOnly: boolean;       // true quando não há rota amanhã
-  semEntregaAmanha: boolean; // feriado cadastrado: nem a diária entrega (a lista de ligação segue; a proposta não)
+  semEntregaAmanha: boolean; // nem a diária entrega: dia cancelado ou fim de semana (a lista de ligação segue; a proposta não)
 }
 
 // UTC determinístico (sem Date.now()/argless new Date()).
@@ -31,6 +31,9 @@ export function addDaysIso(iso: string, n: number): string {
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
 }
+
+/** Dias em que as cidades diárias NÃO recebem (0=dom, 6=sáb). Se passarem a receber no sábado, tire o 6 (aqui e no espelho). */
+const SEM_ENTREGA_DIARIA: readonly number[] = [0, 6];
 
 export function resolvePrepForWorkday(
   workdayIso: string,
@@ -60,6 +63,6 @@ export function resolvePrepForWorkday(
     routeDate: hasRoute ? routeDate : null,
     cities,
     dailyOnly: !hasRoute,
-    semEntregaAmanha: cancelled,
+    semEntregaAmanha: cancelled || (!hasRoute && SEM_ENTREGA_DIARIA.includes(weekdayOfIso(routeDate))),
   };
 }
