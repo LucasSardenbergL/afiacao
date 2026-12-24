@@ -243,8 +243,9 @@ import sys
 s=open(sys.argv[1],encoding="utf-8").read(); a=" + COALESCE(ra.qtde, 0)) <= COALESCE"; assert s.count(a)==1
 open(sys.argv[2],"w",encoding="utf-8").write(s.replace(a,") <= COALESCE"))
 PY
-P -q -f "$RODADA/pos.sql" > "$RODADA/pos.log" 2>&1 && bad "POS aceitou gatilho sem a soma" || {
-  grep -q "POS-CA1 FALHOU" "$RODADA/pos.log" && ok "POS-CA1 recusa o gatilho sem a soma" || bad "POS falhou por outro motivo"; }
+if P -q -f "$RODADA/pos.sql" > "$RODADA/pos.log" 2>&1; then bad "POS aceitou gatilho sem a soma"
+elif grep -q "POS-CA1 FALHOU" "$RODADA/pos.log"; then ok "POS-CA1 recusa o gatilho sem a soma"
+else bad "POS falhou por outro motivo"; fi
 
 echo "═══ $PASS ok · $FAIL falha(s) · locale $LOC ═══"
 [ "$FAIL" -eq 0 ] && [ "$PASS" -eq 42 ]
