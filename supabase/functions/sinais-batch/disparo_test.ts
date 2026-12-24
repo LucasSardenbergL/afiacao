@@ -30,14 +30,13 @@ function igual(a: unknown, b: unknown, m: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`);
 }
 
-// deno-lint-ignore no-explicit-any
-(Deno as any).serve = (h: typeof handler) => { handler = h; return {}; };
+const denoMutavel = Deno as unknown as { serve: unknown };
+denoMutavel.serve = (h: typeof handler) => { handler = h; return {}; };
 // `_shared/auth.ts` lê o ambiente já na importação, e a suíte do CI roda sem `--allow-env`.
 Deno.env.get = (k: string) => ENV[k];
 await import("./index.ts");
 Deno.env.get = envReal;
-// deno-lint-ignore no-explicit-any
-(Deno as any).serve = serveReal;
+denoMutavel.serve = serveReal;
 
 for (const [nome, body] of [["sem corpo", undefined], ["corpo vazio", "{}"]] as const) {
   Deno.test(`cron ${nome}: segue o fluxo e lê as ligações`, async () => {
