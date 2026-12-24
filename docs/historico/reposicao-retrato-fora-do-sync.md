@@ -233,6 +233,14 @@ revisar (cota volta em 26/12 às 18:50); ele revisa junto o corpo da 20261222120
   velho: **descartar** as linhas do futuro, e **parar sempre em agora** (com tudo adiantado, 2 dias de atraso parecem frescos).
 - **A própria linha com data no futuro** (3ª rodada do Fable) vale como sem data: suprime e loga, e o mesmo para a posição de um
   inativo. Há 1 h de folga: `now()` é o início da transação, e o sync pode gravar enquanto o motor espera a trava.
+- **Resíduos da 4ª rodada do Fable** (0 caso em prod; 1, 2 e 4 são deste PR, 3 já existia; o Codex decide se a regra simplifica):
+  1. Maioria adiantada **e** uma linha mais adiantada ainda: ela vira a referência, compra como fresca e suprime as outras
+     (com log). A regra da linha futura só vale na minoria. Saída possível: ancorar na mediana das recentes, não no `max`.
+  2. Na minoria a referência é `now()`, não o último sync: com o sync atrasado, até 24 h de rigor a mais (suprime e loga).
+     Saída possível: `max` das linhas até `now()`, só nesse ramo.
+  3. `inv_saldo` e o `cmc` da âncora ordenam por `synced_at DESC` sem o teto: posição futura de membro ATIVO ganha da sã e
+     cala a compra **sem log**.
+  4. Sync do estoque adiantado mais de ~22 h: a posição de um inativo, gravada com o relógio certo, vota (suprime e loga).
 - **Prova:** `suprimidos_n` é comparado a uma contagem feita à mão, e a 2ª camada tem prova isolada.
 - **Mantido:** inativo velho zerado com pedido recente do app ainda trava o grupo, suprimido e logado; membro ativo com
   posição congelada mais alta ainda soma calado (limite aceito acima).

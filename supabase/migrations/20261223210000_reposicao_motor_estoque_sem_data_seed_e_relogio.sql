@@ -8,6 +8,8 @@
 -- 3. [SEED ALTO] `cold_start_seed` acima do ponto calava a compra sem log. Agora é suprimido E logado.
 -- 4. [RELÓGIO ADIANTADO] uma linha com data no futuro virava a referência e suprimia quase todas as compras.
 --    Agora não suprime as outras, e ela mesma (ou a posição de estoque) vale como sem data: suprime e loga.
+--    Só com as adiantadas em MINORIA. Em maioria vale o max cru, e a mais adiantada de todas ainda passa por fresca
+--    (duas falhas juntas; resíduos no histórico).
 --
 -- NÃO muda: inativo velho zerado com pedido recente do app ainda trava (suprimido e logado; é o lado seguro).
 -- Prova: db/test-gate-estoque-nao-confirmado.sh (blocos Z*, com sabotagens) + as irmãs que carregam a fixture.
