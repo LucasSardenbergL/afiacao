@@ -35,7 +35,9 @@ de venda**: o que se pede da pessoa é conferir e confirmar, nunca digitar.
 4. **Os clientes mandam o pedido pelo fixo** (o número do runbook de Coexistência). A entrada principal é a via
    cliente; a via equipe (§6.1) fica como recurso secundário e **não** faz parte da F1.
 5. **Quem confirma: o Lucas ou a Regina.** A lista de quem pode confirmar nasce com os dois.
-6. Fora desta entrega, em sessões próprias: baixas/conciliação financeira; reposição dos 11 fornecedores; pontos
+6. **O rascunho usa toda a inteligência de preço que o app já tem** (2026-12-24): preço antigo do cliente,
+   sugestão de aumento e o que mais a tela de venda já mostra. O agente não cria regra de preço própria (§6.5.1).
+7. Fora desta entrega, em sessões próprias: baixas/conciliação financeira; reposição dos 11 fornecedores; pontos
    cegos de sincronização (entrega 4 do programa, que inclui as ordens de serviço da SC).
 
 ## 3. Suposições minhas (não foram decididas; derrubar antes de implementar)
@@ -162,9 +164,29 @@ O agente não calcula nem inventa nenhum destes. Regra geral: **ausente fica aus
 | Vendedor | Sugestão pelo vendedor do último pedido do cliente naquela empresa | Pendente |
 | Crédito, estoque (ATP), tintométrico, item ativo, preço > 0 | As travas de `criar_pedido`, na ordem em que já rodam | O bloqueio aparece no rascunho com o motivo; não existe botão de contornar na tela do agente |
 
+### 6.5.1 Inteligência de preço: a mesma da tela de venda
+
+Decisão do Lucas: o rascunho traz o que o app já sabe sobre preço, sem regra nova. Para cada linha a tela mostra:
+
+- **Último preço praticado** com aquele cliente, naquela empresa (`src/hooks/unifiedOrder/precos-praticados.ts`,
+  `src/lib/omie/ultimo-preco.ts`). Sem leitura fica "sem leitura", nunca R$ 0,00.
+- **Preço alvo de repasse**, quando existe repasse **aprovado pelo founder e vigente** para aquele produto
+  (RPC `venda_preco_alvo_comprador`, contrato em `src/lib/venda-cliente/preco.ts`), com a validade.
+- **Faixa de margem qualitativa** (saudável, apertada, crítica, sem leitura). Quem confirma **nunca vê custo** nem
+  número do qual o custo se deduza, como já vale na ficha de venda.
+
+**Qual preço o rascunho propõe.** O mesmo que a tela de venda proporia para aquele cliente e produto, pela mesma
+ordem de fontes; quem implementa **reusa** essa lógica (extraída para o servidor, vigiada por teste de paridade,
+no padrão de `whatsapp-nucleo.parity.test.ts`) e não escreve outra. Quando há preço alvo vigente acima do último
+praticado, a linha mostra os dois e destaca a diferença como **aumento sugerido**; a pessoa escolhe qual vale, e a
+escolha fica registrada. O agente não inventa percentual de aumento: sugestão só existe quando há repasse aprovado.
+
+Isso também entra na medição (§8): em quantas linhas com aumento sugerido a pessoa aceitou o preço alvo.
+
 ### 6.6 Confirmação
 
 - Tela nova, fora das rotas congeladas (`/whatsapp`, `/rota`): proposta `/vendas/pedidos-whatsapp`. Só equipe.
+  Tem de funcionar bem no celular: é por onde a Regina vai abrir o link do aviso.
 - Mostra, lado a lado, **o que o cliente mandou** (texto, transcrição do áudio, imagem) e **os rascunhos, um por
   empresa**. Cada rascunho mostra cliente, itens, quantidades, preços com a origem de cada um, condição, vendedor,
   total e pendências.
@@ -283,6 +305,7 @@ estado da entrada e do rascunho, com o que a pessoa corrigiu.
 | O agente acerta? | Linhas confirmadas sem correção | Linhas propostas |
 | O agente perde pedido? | Entradas `nao_pedido` de cliente que teve pedido digitado no Omie nas 48 horas seguintes | Entradas `nao_pedido` |
 | A fila anda? | Rascunhos decididos em até 30 minutos úteis | Rascunhos criados |
+| O aumento sugerido pega? | Linhas confirmadas no preço alvo | Linhas em que havia preço alvo acima do último praticado |
 | A SC é digitada? | Rascunhos SC marcados como digitados | Rascunhos SC criados |
 
 **Como a Sombra mede acerto.** Um rascunho é comparado com o pedido digitado no Omie quando há **exatamente um**
