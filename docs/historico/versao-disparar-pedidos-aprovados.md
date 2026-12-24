@@ -91,4 +91,11 @@ do mínimo de faturamento, do split e do portal. O motor não conta `falha_envio
 seguinte; os dois pedidos disparados eram compra em dobro. Vale para o override do mínimo e para o retry automático. A regra é
 a RPC `reposicao_falha_recomprada`; sem resposta dela ⇒ `nao_disparado` (fail-closed). ⚠️ PRÉ-CONDIÇÃO DE BANCO: migration
 20261224190000 ANTES desta edge, senão todo reenvio de `falha_envio` é recusado. Resposta/log ganham `recomprado_em_outro_pedido`.
+
+`v1.22-recomprada-so-consulta` (2026-12-24): a trava da v1.21 passa a valer também para o pedido com disparo sem desfecho
+(`disparo_claim_em` preenchido), que a RPC isentava. Reenviar recupera o PO que o Omie criou sem responder; mas, se a tentativa
+não criou nada, comprava em dobro. Agora, recomprado + pendência ⇒ SÓ `ConsultarPedCompra` por `AFI-<id>`: achou, registra o PO
+e avisa que os itens também estão no pedido novo; não achou ou erro, `nao_disparado`, nada criado e pendência aberta. Sem
+recompra, a recuperação por `IncluirPedCompra` segue igual. Resposta ganha `recompra_com_disparo_pendente`. Banco: migration
+20261224233000 (sem ela a RPC responde "livre" e o comportamento é o da v1.21; com ela e a edge v1.21, recusa sem consultar).
 ```

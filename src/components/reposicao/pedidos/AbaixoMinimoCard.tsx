@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Ban, ChevronDown, ChevronRight, Eye, XCircle } from 'lucide-react';
+import { Ban, ChevronDown, ChevronRight, Eye, Search, XCircle } from 'lucide-react';
 import { format } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -28,6 +28,7 @@ export function AbaixoMinimoCard({
   disparandoLinha,
   recompradas = {},
   onCancelar,
+  onConferir,
 }: {
   pedidos: PedidoSugerido[];
   podeOverride: boolean;
@@ -38,6 +39,8 @@ export function AbaixoMinimoCard({
   recompradas?: Record<number, Recompra>;
   /** Ausente = quem vê não escreve em compras. */
   onCancelar?: (p: PedidoSugerido) => void;
+  /** Recomprado com disparo sem desfecho: o mesmo disparo, que aí só consulta o Omie. */
+  onConferir?: (p: PedidoSugerido) => void;
 }) {
   const [aberto, setAberto] = useState(false);
   if (pedidos.length === 0) return null;
@@ -93,8 +96,13 @@ export function AbaixoMinimoCard({
                       <Button size="sm" variant="ghost" onClick={() => onDetalhes(p)}>
                         <Eye className="w-4 h-4 mr-1" />Detalhes
                       </Button>
-                      {recompradas[p.id] && <AvisoRecomprado recompra={recompradas[p.id]} />}
-                      {recompradas[p.id] && onCancelar && (
+                      {recompradas[p.id] && <AvisoRecomprado recompra={recompradas[p.id]} disparoPendente={!!p.disparo_claim_em} />}
+                      {recompradas[p.id] && p.disparo_claim_em && onConferir && (
+                        <Button size="sm" variant="outline" onClick={() => onConferir(p)} disabled={disparandoLinha(p.id)}>
+                          <Search className="w-4 h-4 mr-1" />Conferir no Omie
+                        </Button>
+                      )}
+                      {recompradas[p.id] && !p.disparo_claim_em && onCancelar && (
                         <Button size="sm" variant="outline" onClick={() => onCancelar(p)}>
                           <XCircle className="w-4 h-4 mr-1" />Cancelar
                         </Button>
