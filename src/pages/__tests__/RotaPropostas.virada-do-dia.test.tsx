@@ -178,6 +178,33 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     expect(erro.mock.calls[0]?.[0]).toContain('Envio não realizado');
   });
 
+  it('envio incerto ⇒ aviso que fica na tela e botão bloqueado, mesmo depois de recotar', async () => {
+    enviarProposta.mockResolvedValue({ ok: false, motivo: 'incerto', detalhe: 'a proposta pode ter saído' });
+    const botao = await cotarNaVespera();
+    await act(async () => { fireEvent.click(botao); });
+    expect(screen.getByRole('status').textContent).toContain('a proposta pode ter saído');
+    expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+    expect((screen.getByRole('button', { name: 'Sem confirmação' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { fireEvent.click(screen.getByRole('button', COTAR)); });
+    expect((screen.getByRole('button', { name: 'Sem confirmação' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(enviarProposta).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['failed', false, true],
+    ['failed', true, false],
+    ['sent', false, false],
+  ])('depois de recarregar: envio desta rota %s (retry_seguro %s) ⇒ bloqueado: %s', async (status, retry_seguro, bloqueado) => {
+    envios.data = [{ dedupe_key: 'proposta:c1:2026-12-22', status, retry_seguro, created_at: '2026-12-22T02:00:00Z', reservado_em: null }] as never;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={qc}><RotaPropostas /></QueryClientProvider>);
+    fireEvent.click(screen.getByText('Cliente Um'));
+    fireEvent.click(await screen.findByRole('button', COTAR));
+    await screen.findByText(/Entrega de amanhã \(22\/12\)/);
+    expect(!!screen.queryByRole('button', { name: 'Sem confirmação' })).toBe(bloqueado);
+    expect(!!screen.queryByRole('button', ENVIAR)).toBe(!bloqueado);
+  });
+
   it('controle: sem proposta recente ⇒ nenhum aviso', async () => {
     await cotarNaVespera();
     expect(screen.queryByText(/proposta em \d/)).toBeNull();

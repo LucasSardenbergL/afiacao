@@ -40,7 +40,7 @@ import {
 } from "../_shared/wa-proposta-cotacao.ts";
 import {
   agruparPorCarteira, bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, detalheDaCotacao, FALHAS_SEGUIDAS_PARAM,
-  falhosPorUltimo, hhmmDeTime,
+  falhaTiraAVez, falhosPorUltimo, hhmmDeTime,
   hhmmSP, indexarElegibilidade, intercalarCarteiras, itensDoOrcamento, lerComando, motivoInelegivel, motivosTrava, ORCAMENTO_LACO_MS,
   reservaParaTudo, rotaDoCliente, telefoneDestino, TEMPLATE_PROPOSTA, violacaoInvariantes, type LinhaElegibilidade, type Parar,
 } from "./plano.ts";
@@ -424,18 +424,6 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
     else elegiveis.push(c);
   }
 
-  // quem já falhou NESTA rota (09:00) vai para o fim às 12:00; erro de leitura lança, como as demais
-  const falharam = new Set<string>();
-  for (const lote of lotes(elegiveis.map((c) => c.customerUserId), IN_CHUNK)) {
-    const linhas = await fetchAll<{ customer_user_id: string }>(
-      (de, ate) => db.from("whatsapp_disparo_rota_log").select("customer_user_id")
-        .eq("data_rota", dataRota).eq("decisao", "falhou").in("customer_user_id", lote)
-        .order("id", { ascending: true }).range(de, ate),
-      "whatsapp_disparo_rota_log/falhas-da-rota",
-    );
-    for (const l of linhas) falharam.add(l.customer_user_id);
-  }
-
   // janela de disparo (selectDisparoBatch: a mesma regra HH:MM do blueprint) + portão de envio
   const inicioJ = hhmmDeTime(rota?.disparo_inicio);
   const corteJ = hhmmDeTime(rota?.disparo_corte);
@@ -449,6 +437,18 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
     secretsOk: !!Deno.env.get("D360_BASE_URL") && !!Deno.env.get("D360_API_KEY"),
     dentroDaJanela: janela.motivoPausa !== "fora_da_janela",
   });
+
+  // quem já falhou NESTA rota (09:00), por causa que pode ser dele, vai para o fim às 12:00; erro de leitura lança, como as demais
+  const falharam = new Set<string>();
+  for (const lote of lotes(elegiveis.map((c) => c.customerUserId), IN_CHUNK)) {
+    const linhas = await fetchAll<{ customer_user_id: string; motivo: string | null; simulacao: string | null }>(
+      (de, ate) => db.from("whatsapp_disparo_rota_log").select("customer_user_id, motivo, simulacao:detalhe->>simulacao")
+        .eq("data_rota", dataRota).eq("decisao", "falhou").in("customer_user_id", lote)
+        .order("id", { ascending: true }).range(de, ate),
+      "whatsapp_disparo_rota_log/falhas-da-rota",
+    );
+    for (const l of linhas) if (falhaTiraAVez(l, bloqueios.length === 0)) falharam.add(l.customer_user_id);
+  }
 
   const t0 = Date.now();
   let parouPor: string | null = null;
@@ -471,7 +471,7 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
     } catch (e) {
       // leitura que falha não vira "sem histórico": registra e segue; se repetir, parece geral e PARA
       const fonte = e instanceof FalhaLeituraCritica ? e.message : (e instanceof Error ? e.name : "erro");
-      await registrar(ctx, c.customerUserId, "falhou", `leitura: ${fonte}`); conta("falhou");
+      await registrar(ctx, c.customerUserId, "falhou", `leitura: ${fonte}`, bloqueios.length > 0 ? { simulacao: true } : {}); conta("falhou");
       if (++seguidas.leitura >= FALHAS_SEGUIDAS_PARAM) parouPor = "falha_de_leitura";
       continue;
     }
@@ -542,8 +542,10 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
           .eq("id", r.log_id).eq("decisao", "reservado").select("id")
       : { data: null, error: null };
     if (!rotaC || rotaErr || !Array.isArray(rotaOk) || rotaOk.length !== 1) {
-      await fecharVaga(ctx, r.log_id, { decisao: "falhou", motivo: rotaC ? "cidade_nao_gravada" : "cidade_fora_da_agenda" });
+      const fechou = await fecharVaga(ctx, r.log_id, { decisao: "falhou", motivo: rotaC ? "cidade_nao_gravada" : "cidade_fora_da_agenda" });
       conta("falhou");
+      // o ledger não gravou: é do banco, não do cliente (como a cotação que não grava). Vaga que não fecha também para.
+      if (rotaC || !fechou) parouPor = "cidade_nao_gravada";
       continue;
     }
     const out = await enviarEGravar(ctx, c, p, p.destino.e164, r.log_id, dedupeKey);

@@ -201,7 +201,7 @@ Deno.test("resposta do envio: recusa da reserva comum (vaga) pula — chave/temp
   assertEquals([cap.decisao, cap.motivo, cap.parar], ["pulado", "cap_meta", true]);
 });
 
-Deno.test("resposta do envio: opt_out pula; template inativo, teto e recusa do provedor PARAM", () => {
+Deno.test("resposta do envio: opt_out pula; template inativo e teto PARAM; recusa do provedor para se repetir", () => {
   assertEquals(classificarRespostaEnvio(409, { error: "opt_out" }).decisao, "pulado");
   assertEquals(classificarRespostaEnvio(409, { error: "template inativo (aguardando aprovação Meta?)" }).parar, true);
   assertEquals(classificarRespostaEnvio(429, { error: "teto_diario" }).parar, true);
