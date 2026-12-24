@@ -34,8 +34,8 @@ BEGIN
   SELECT md5(p.prosrc) INTO v_fn FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.gerar_pedidos_oportunidade_ciclo(text, date, text[])');
   SELECT md5(p.prosrc) INTO v_ev FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.ciclo_oportunidade_eventos(text, date)');
   SELECT md5(pg_catalog.pg_get_viewdef(c.oid, true)) INTO v_vw FROM pg_catalog.pg_class c WHERE c.oid = to_regclass('public.v_oportunidade_economica_hoje');
-  IF v_fn IS NULL OR v_fn NOT IN ('c0661f6d84e6a51a543d6ea151041e0f', '08c5372c9148ee5ac72247705226d022')
-     OR v_ev IS NULL OR v_ev NOT IN ('3682e32e2e36c3f424d57b5ac8105858', 'bb20e52cb60500017286577aa415f7dc')
+  IF v_fn IS NULL OR v_fn NOT IN ('c0661f6d84e6a51a543d6ea151041e0f', 'a05891feb1b53c61c9306008c6c1aec0')
+     OR v_ev IS NULL OR v_ev NOT IN ('3682e32e2e36c3f424d57b5ac8105858', '1e3c3e927fdd37b7c61e9e8de39e889b')
      OR v_vw IS DISTINCT FROM 'c9b9a15aae63cfcc62a70adf410626a0' THEN
     RAISE EXCEPTION 'PRE FALHOU: objeto vivo não é a predecessora revisada nem este (função %, eventos %, view %) — reconcilie antes de aplicar',
       coalesce(v_fn, 'ausente'), coalesce(v_ev, 'ausente'), coalesce(v_vw, 'ausente');
@@ -87,6 +87,9 @@ AS $function$
     SELECT v.campanha_id, v.promo_data_corte_pedido, v.aumentos_json, NULLIF(btrim(v.fornecedor_nome), '') AS fornecedor_nome
       FROM v_oportunidade_economica_hoje v
      WHERE v.empresa = p_empresa AND v.economia_bruta_estimada > 0
+       -- sem campanha nem aumento ativo a view é vazia: não a calcula (segundos, a cada abertura da tela)
+       AND (EXISTS (SELECT 1 FROM promocao_campanha c WHERE c.empresa = p_empresa AND c.estado = 'ativa')
+            OR EXISTS (SELECT 1 FROM fornecedor_aumento_anunciado a WHERE lower(a.empresa) = lower(p_empresa) AND a.estado IN ('ativo', 'vigente')))
   ), eventos AS MATERIALIZED (
     SELECT 'campanha' AS tipo, pc.id, COALESCE(o.fornecedor_nome, pc.fornecedor_nome) AS fornecedor_nome, o.promo_data_corte_pedido AS prazo
       FROM ofertas o
@@ -299,9 +302,10 @@ BEGIN
             WHERE ca.sku = voeh.sku_codigo_omie::text
               AND (ca.dias <= CASE WHEN ca.oportunidade AND NOT ca.do_par THEN 0 ELSE 7 END
                    -- [MESMO PRAZO] o ciclo roda do último dia útil comum até o prazo: sem isto, o que o comprador
-                   -- cortou na sexta voltava no sábado, no domingo e em cada dia do recesso, e a faixa de volume recomprava o mínimo.
+                   -- cortou na sexta voltava no sábado, no domingo e em cada dia do recesso (empresa sem dia aberto: o do fornecedor), e a faixa de volume recomprava o mínimo.
                    OR (ca.oportunidade AND NOT ca.do_par
-                       AND COALESCE(public.oportunidade_proximo_dia_util(p_empresa, voeh.fornecedor_nome, p_data_ciclo - ca.dias) > p_data_ciclo, false)))
+                       AND COALESCE(public.oportunidade_proximo_dia_util(p_empresa, voeh.fornecedor_nome, p_data_ciclo - ca.dias) > p_data_ciclo,
+                                    public.calendario_somar_dias_uteis_fornecedor(p_empresa, voeh.fornecedor_nome, p_data_ciclo - ca.dias, 1) > p_data_ciclo, false)))
           )
       -- [PERMISSÃO] campanha com permite_pedido_oportunidade = false não gera compra de oportunidade (comentário da
       -- coluna e manual). Antes da escolha: senão a proibida venceria a permitida e o SKU sumia do pedido certo.
@@ -415,8 +419,8 @@ DECLARE
   v_ev oid := to_regprocedure('public.ciclo_oportunidade_eventos(text, date)');
   v_du oid := to_regprocedure('public.oportunidade_proximo_dia_util(text, text, date)');
 BEGIN
-  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = v_fn) IS DISTINCT FROM '08c5372c9148ee5ac72247705226d022'
-     OR (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = v_ev) IS DISTINCT FROM 'bb20e52cb60500017286577aa415f7dc'
+  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = v_fn) IS DISTINCT FROM 'a05891feb1b53c61c9306008c6c1aec0'
+     OR (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = v_ev) IS DISTINCT FROM '1e3c3e927fdd37b7c61e9e8de39e889b'
      OR (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = v_du) IS DISTINCT FROM '5e39b6ec665d2c2d7cbfcb9668dd5f3f' THEN
     RAISE EXCEPTION 'POS1 FALHOU: as funções instaladas não são as desta migration';
   END IF;

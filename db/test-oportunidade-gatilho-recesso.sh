@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PROVA — o gatilho do ciclo de oportunidade respeita o recesso da empresa, usa o fornecedor do SKU e só roda por evento que
-# compra algo (20261224120000_oportunidade_gatilho_recesso_e_evento_com_sku.sql).
+# compra algo (20261224130000_oportunidade_gatilho_recesso_e_evento_com_sku.sql).
 #
 # ANTES mostra os três defeitos na versão de 20261223210000; DEPOIS, a correção e a regressão do gerador, recriado inteiro;
 # por fim, sabotagens INLINE, uma por vez, cada uma com o resultado errado que declara.
@@ -14,8 +14,8 @@ export PORT="${PGPORT_TEST:-5647}"
 HARNESS_LC="${HARNESS_LC:-C}"
 export LC_ALL=C LANG=C
 MIG_ANT="$REPO_ROOT/supabase/migrations/20261223210000_oportunidade_travas_embalagem_e_prazo.sql"
-MIG="$REPO_ROOT/supabase/migrations/20261224120000_oportunidade_gatilho_recesso_e_evento_com_sku.sql"
-TOTAL_ESPERADO=45
+MIG="$REPO_ROOT/supabase/migrations/20261224130000_oportunidade_gatilho_recesso_e_evento_com_sku.sql"
+TOTAL_ESPERADO=54
 
 # shellcheck disable=SC1091  # schema, semente e leituras comuns
 . "$REPO_ROOT/db/lib/oportunidade-base.sh"
@@ -26,10 +26,14 @@ import sys
 c = open(sys.argv[1], encoding="utf-8").read()
 i = c.index("CREATE TABLE IF NOT EXISTS public.calendario_operacao_empresa ("); t = c[i:c.index("\n);", i) + 3]
 f = c.index("CREATE OR REPLACE FUNCTION public.calendario_proximo_dia_recebimento("); a = c.index("$$", f)
-open(sys.argv[2], "w", encoding="utf-8").write(t + "\n" + c[f:c.index("$$", a + 2) + 2] + ";\n")
+r = c[c.index("ALTER TABLE public.calendario_operacao_empresa    ENABLE"):c.index("DROP POLICY IF EXISTS calendario_operacao_log_sel")]
+r = ";\n".join(x for x in r.split(";\n") if "_log" not in x)   # RLS e grants reais dos dois calendários
+open(sys.argv[2], "w", encoding="utf-8").write(t + "\n" + c[f:c.index("$$", a + 2) + 2] + ";\n" + r)
 PY
 PGOPTIONS="$CAMINHO -c test.agora=2025-03-01T15:00:00Z" P -q -f "$TMPD/empresa.sql" >/dev/null
 PGOPTIONS="$CAMINHO" P -q --single-transaction -f "$MIG_ANT" >/dev/null
+# a view e as dependências dela são legíveis por authenticated na prod (2026-12-24); o snapshot da bancada não traz todos os grants
+P -q -c "GRANT SELECT ON ALL TABLES IN SCHEMA public TO authenticated; GRANT USAGE ON SCHEMA auth TO authenticated;"
 
 # ── leituras ──
 EVENTOS() { printf "SELECT campanhas || '/' || aumentos FROM public.ciclo_oportunidade_eventos('OBEN', DATE '%s')" "$1"; }
@@ -45,6 +49,14 @@ alterna() { local d; for d in 11 12; do printf '%s ' "$(corte 2025-03-17 "2025-0
 # conta; recesso da OUTRA empresa não conta
 bordas() { printf '%s ' "$(corte 2025-03-16 2025-03-13 "$(FECHA_EMP 2025-03-14 2025-03-14 OBEN meia_equipe 0.5)")" "$(corte 2025-03-16 2025-03-14 "$(FECHA_EMP 2025-03-15 2025-03-15 OBEN aberto 1)")" \
   "$(corte 2025-03-16 2025-03-13 "$(FECHA_EMP 2025-03-14 2025-03-14 COLACOR)")"; }
+# sem fechamento nenhum: prazo na sexta 14/03. Na quinta o próximo dia comum É o prazo, e ainda não dispara
+fronteira() { printf '%s ' "$(corte 2025-03-14 2025-03-13)" "$(corte 2025-03-14 2025-03-14)"; }
+# o nome na CAMPANHA também é trocado; o fornecedor fecha na sexta 14/03, que é o prazo
+nome_campanha() { corte 2025-03-14 2025-03-13 "UPDATE public.promocao_campanha SET fornecedor_nome = 'FORN F LTDA'" "$(FECHA_FORN 2025-03-14 2025-03-14)"; }
+# a tela: logado como <papel>, sob RLS, em 07/03 com o recesso de 10 a 21/03
+logado() { Ler "2025-03-07T15:00:00Z" "$REPLICA" "DELETE FROM public.fornecedor_aumento_anunciado" "DELETE FROM public.promocao_campanha WHERE id <> 8301" "UPDATE public.promocao_campanha SET data_corte_pedido = '2025-03-21'" "$(FECHA_EMP 2025-03-10 2025-03-21)" \
+  "INSERT INTO public.user_roles (user_id, role) VALUES ('00000000-0000-0000-0000-000000000009', '$1')" "CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS \$f\$ SELECT '00000000-0000-0000-0000-000000000009'::uuid \$f\$" \
+  "$ORIGEM" "SET LOCAL ROLE authenticated" "$(EVENTOS 2025-03-07)"; }
 # empresa sem dia aberto em 60 dias: não inventa data, só o próprio prazo
 sem_resposta() { local d; for d in 07 21; do printf '%s ' "$(corte 2025-03-21 "2025-03-$d" "$(FECHA_EMP 2025-03-08 2025-07-31)")"; done; }
 # <hoje> <nome no aumento> <vigência> <mapeamento: lista de famílias ou nada> [mais sql...] — só o aumento 7301, sem campanha
@@ -67,11 +79,13 @@ ciclo_sem_sku() { Ler "2025-03-24T11:05:00Z" "$REPLICA" "UPDATE public.promocao_
 # só SKU segurado: o ciclo roda para o alerta dizer quem ficou fora
 ciclo_segurado() { Ler "2025-03-24T11:05:00Z" "$REPLICA" "DELETE FROM public.promocao_campanha" "DELETE FROM public.categoria_aumento_familia_mapeamento WHERE familia_omie <> 'FAM-7602'" "$ORIGEM" \
   "DO \$\$ BEGIN PERFORM public.ciclo_oportunidade_do_dia('OBEN', DATE '2025-03-24'); END \$\$" "SELECT substring(mensagem FROM 'SKUs fora.*') FROM public.fornecedor_alerta WHERE tipo = 'oportunidade_calculada'"; }
-# a sexta 07/03 compra, quem aprova corta 7601 para 20, e o ciclo roda de novo em 10/03. $1 = o calendário da empresa
-volta() { Ler "2025-03-07T11:05:00Z" "$REPLICA" "UPDATE public.fornecedor_aumento_anunciado SET data_vigencia = '2025-03-22'" "DELETE FROM public.promocao_campanha" "$1" "$ORIGEM" "$(gera 2025-03-07)" "$REPLICA" \
+# a sexta 07/03 compra, quem aprova corta 7601 para 20, e o ciclo roda de novo em 10/03 (ou em $2). $1 = o calendário da empresa
+volta() { local de="${2:-2025-03-10}"; Ler "2025-03-07T11:05:00Z" "$REPLICA" "UPDATE public.fornecedor_aumento_anunciado SET data_vigencia = '2025-03-22'" "DELETE FROM public.promocao_campanha" "$1" "$ORIGEM" "$(gera 2025-03-07)" "$REPLICA" \
   "UPDATE public.pedido_compra_item i SET qtde_final = 20 FROM public.pedido_compra_sugerido p WHERE p.id = i.pedido_id AND $NOVOS AND i.sku_codigo_omie = '7601'" "UPDATE public.pedido_compra_sugerido p SET status = 'disparado' WHERE $NOVOS" "$ORIGEM" \
-  "SET LOCAL test.agora = '2025-03-10T11:05:00Z'" "$(gera 2025-03-10)" "SELECT coalesce(string_agg(i.sku_codigo_omie, ' ' ORDER BY i.sku_codigo_omie), 'nenhum') FROM public.pedido_compra_sugerido p JOIN public.pedido_compra_item i ON i.pedido_id = p.id WHERE $NOVOS AND p.data_ciclo = '2025-03-10' AND i.sku_codigo_omie = '7601'"; }
+  "SET LOCAL test.agora = '${de}T11:05:00Z'" "$(gera "$de")" "SELECT coalesce(string_agg(i.sku_codigo_omie, ' ' ORDER BY i.sku_codigo_omie), 'nenhum') FROM public.pedido_compra_sugerido p JOIN public.pedido_compra_item i ON i.pedido_id = p.id WHERE $NOVOS AND p.data_ciclo = '$de' AND i.sku_codigo_omie = '7601'"; }
 volta_recesso() { volta "$(FECHA_EMP 2025-03-10 2025-03-21)"; }
+# empresa sem dia aberto em 60 dias: vale o dia do fornecedor, e o cortado na sexta não volta no sábado
+volta_sem_resposta() { volta "$(FECHA_EMP 2025-03-08 2025-07-31)" 2025-03-08; }
 volta_aberta()  { volta "SELECT 1 WHERE false"; }
 relogio() { Ler "2025-03-14T01:00:00Z" "$REPLICA" "DELETE FROM public.fornecedor_aumento_anunciado" "UPDATE public.promocao_campanha SET data_corte_pedido = '2025-03-13' WHERE id = 8301" "SELECT campanhas FROM public.ciclo_oportunidade_eventos('OBEN')"; }
 
@@ -129,6 +143,11 @@ eq D10 "campanha proibida, item não confirmado, rascunho e vigência do item" "
 eq D11 "o que foi cortado em 07/03 não volta no recesso" "$(volta_recesso)" nenhum
 eq D12 "controle: com a empresa aberta em 10/03, volta" "$(volta_aberta)" 7601
 eq D13 "sem data, às 22h de 13/03 em Brasília vale o dia 13" "$(relogio)" 1
+eq D14 "o próximo dia comum é o próprio prazo: ainda não dispara" "$(fronteira)" "0/0 1/0 "
+eq D15 "nome trocado na campanha" "$(nome_campanha)" 1/0
+eq D16 "empresa sem dia aberto: o cortado na sexta não volta no sábado" "$(volta_sem_resposta)" nenhum
+eq D17 "a tela, com funcionário logado sob RLS" "$(logado employee)" 1/0
+eq D18 "cliente logado não vê evento" "$(logado customer)" 0/0
 echo "── regressão do gerador, com os valores da prova de 20261223210000"
 eq R1 "travas, embalagem e falha_envio" "$(aumento)" "7601x74 7603x74 7610x74 7612x75~0.2 7613x35~0.2 7614x74 7617x38 7618x38 7619x38 7620x16 7621x74"
 eq R2 "promoção" "$(promo)" "8301:7630#1x30@10 8302:7631#2x30@12 8301:7633#4x30@10 8304:7636#7x35@10~0.2"
@@ -142,10 +161,11 @@ def corpo(a):
     s = open(a, encoding="utf-8").read(); i = s.index("CREATE OR REPLACE FUNCTION public.gerar_pedidos_oportunidade_ciclo(")
     return [l for l in s[i:s.index("$function$;", i)].split("\n") if not re.match(r"\s*--", l)]
 a, b = map(corpo, sys.argv[1:3])
-print(len(a) - len(b), sum(x != y for x, y in zip(a, b)))
+import difflib
+print(*[sum(l.startswith(c) for l in difflib.ndiff(a, b)) for c in "-+"])
 PY
 )"
-eq R7 "fora de comentário, o gerador difere em UMA linha: as provas de 20261223210000 seguem valendo para o resto" "$DIF" "0 1"
+eq R7 "fora de comentário, o gerador troca UMA linha por duas: as provas de 20261223210000 seguem valendo para o resto" "$DIF" "1 2"
 
 echo "── sabotagens (uma por vez, nos objetos instalados)"
 sabota() { troca "$1" "$2" "$TMPD/sab.sql" objetos; PGOPTIONS="$CAMINHO" P -q -f "$TMPD/sab.sql" >/dev/null; caminho_teste; }
@@ -154,7 +174,7 @@ eq S1 "ignorar a empresa: volta o defeito do recesso" "$(recesso)" "0/0 0/0 0/0 
 eq S2 "ignorar a empresa: o cortado volta em 10/03" "$(volta_recesso)" 7601
 sabota "IF v_aberto IS NULL OR v_aberto = v_d THEN" "IF true THEN"
 eq S3 "não reconferir o fornecedor no dia em que a empresa abre: 14/03 passa por dia comum" "$(alterna)" "0/0 0/0 "
-sabota "public.oportunidade_proximo_dia_util(p_empresa, voeh.fornecedor_nome, p_data_ciclo - ca.dias)" "public.calendario_somar_dias_uteis_fornecedor(p_empresa, voeh.fornecedor_nome, p_data_ciclo - ca.dias, 1)"
+sabota "public.oportunidade_proximo_dia_util(p_empresa, voeh.fornecedor_nome, p_data_ciclo - ca.dias) > p_data_ciclo," ""
 eq S4 "gerador pelo dia do fornecedor: o cortado volta no recesso" "$(volta_recesso)" 7601
 sabota "COALESCE(o.fornecedor_nome, fa.fornecedor_nome)" "fa.fornecedor_nome"
 eq S5 "fornecedor do cadastro: o nome trocado perde o dia" "$(nome)" "0/0 0/1 0/0 "
@@ -177,12 +197,21 @@ eq S11 "campanha e aumento de vários fornecedores contam uma vez por fornecedor
 sabota "p.dia > e.prazo" "COALESCE(p.dia > e.prazo, true)"
 eq S12 "calendário sem resposta dispara antes do prazo" "$(sem_resposta)" "1/0 1/0 "
 sabota "p.dia > e.prazo" "p.dia >= e.prazo"
-eq S13 "dispara no penúltimo dia" "$(nome)" "0/1 0/1 0/0 "
+eq S13 "dispara um dia útil antes do prazo" "$(fronteira)" "1/0 1/0 "
+sabota "COALESCE(o.fornecedor_nome, pc.fornecedor_nome)" "pc.fornecedor_nome"
+eq S15 "fornecedor do cadastro da campanha: o nome trocado perde o dia" "$(nome_campanha)" 0/0
+sabota ",
+                                    public.calendario_somar_dias_uteis_fornecedor(p_empresa, voeh.fornecedor_nome, p_data_ciclo - ca.dias, 1) > p_data_ciclo, false)" ", false)"
+eq S16 "sem o dia do fornecedor como reserva: o cortado volta no sábado" "$(volta_sem_resposta)" 7601
+sabota "c.estado = 'ativa')" "false)"
+eq S17 "sem reconhecer campanha ativa a view nem é lida: o evento some" "$(fronteira)" "0/0 0/0 "
+sabota "a.estado IN ('ativo', 'vigente')" "false"
+eq S18 "sem reconhecer aumento ativo: o evento some" "$(nome)" "0/0 0/0 0/0 "
 sabota "e.prazo = p_data_ciclo OR" "false OR"
 eq S14 "sem o próprio prazo: perde o último dia" "$(sem_sku)" "0/0 0/0 0/0 0/0 0/0 "
 
 sabota "    v_d := public.calendario" "    v_d := public.calendario"
-eq Z1 "estado real de volta" "$(recesso)$(alterna)$(bordas)$(sem_resposta)$(nome)$(sem_sku)$(filtros)$(zero_com_promo) $(volta_recesso)" "$C_REC$C_ALT$C_BOR$C_RESP$C_NOME$C_SKU$C_FIL""0/0 nenhum"
+eq Z1 "estado real de volta" "$(recesso)$(alterna)$(bordas)$(sem_resposta)$(nome)$(sem_sku)$(filtros)$(zero_com_promo) $(volta_recesso) $(fronteira)$(nome_campanha) $(volta_sem_resposta)" "$C_REC$C_ALT$C_BOR$C_RESP$C_NOME$C_SKU$C_FIL""0/0 nenhum 0/0 1/0 1/0 nenhum"
 eq Z2 "aumento com dois fornecedores conta uma vez" "$(Ler "2025-03-24T15:00:00Z" "$REPLICA" "DELETE FROM public.promocao_campanha" "$(EVENTOS 2025-03-24)")" 0/1
 
 echo "──────── PASS=$PASS FAIL=$FAIL (esperado $TOTAL_ESPERADO)"
