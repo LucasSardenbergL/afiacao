@@ -54,3 +54,26 @@ Já resolvidos, o painel está atrasado: `nvoip-calls` (410) e autoria na base d
 **Revisor adversarial independente (Caminho B):** nenhum P0 ou P1. Entraram no mesmo PR: o recorte da fila do dia, que tinha ficado aberta à equipe; `fin_permissoes` na idempotência do desligamento; dono das ferramentas no pedido recorrente; nome da execução seguindo quem consta nela; e as provas que faltavam (UPDATE da cobertura, INSERT de membro de grupo, as duas tabelas de score, edição de rascunho).
 
 **REVISÃO INDEPENDENTE (Codex) PENDENTE:** a cota reabre em 2026-12-26 18:50, junto com os lotes 8 e 9.
+
+## Produção (2026-12-24)
+
+| Camada | Prova |
+|---|---|
+| PR #4815 | Mergeado às 21:22Z, CI verde |
+| Migration `20261224150000` | Ensaio, depois tentativa #2110. Por fora, via `psql-ro`: 10 `so_equipe_le`, os 2 recortes da rota sem as policies antigas, 5 triggers `carimba_autoria`, md5 de `desligar_funcionario` = `050deb7a…` |
+| 13 edges | Publicadas pela sessão, com 85 arquivos conferidos por sha256. As 13 em `CONFERE` no ledger: 8 pela sonda (tentativa #2112), 4 pelo relé OPTIONS (#2115) e `omie-cliente` pela sonda (#2116) |
+| Telas | Publicadas pelo vigia; o ar serve `16f4b7b6`, que contém o merge |
+
+### Painel
+
+O scan das 18:49Z (anterior ao merge) tinha 50 findings. Por ordem do founder, 21 de funcionamento previsto foram aceitos com motivo: 20 pela sessão e o crítico `8cd5202411e13c97` (modelos de WhatsApp) por ele, porque o Lovable exige aprovação humana para ignorar crítico.
+
+**Os 2 "internal database object names" foram identificados:** `fin-ic-reconcile` e `omie-nfe-recebimento-sync` devolvem o nome de uma tabela na mensagem de erro à equipe. Risco aceito.
+
+**Reais, abertos, risco baixo:**
+- `call_log`: o vendedor pode alterar resultado, duração e cliente das próprias ligações (a gravação é do navegador; só alcança as linhas dele).
+- `cancelar_pedido_sugerido`: cancelar de novo sobrescreve autor e motivo (só master).
+
+**Rescan:** o scan completo só roda com o projeto aberto no editor do Lovable; pela sessão a ferramenta recusa. Restam 29 abertos: 26 corrigidos (lotes 9 e 10 e anteriores) que só saem com esse scan, e os 3 acima.
+
+**Lição:** pedido "somente leitura" ao agente do Lovable não impediu edição. Um aviso automático de erro de build o levou a commitar `deee14c3c` direto na main (2 anotações de tipo em `release-sayersync.ts`, sem efeito em execução). Depois de qualquer mensagem ao Lovable, confira `git log origin/main`.
