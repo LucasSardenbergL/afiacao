@@ -2,7 +2,7 @@
 // (cadencia_proposta_dias); no envio manual a vendedora decide, mas precisa saber.
 
 /** Igual ao default de whatsapp_disparo_rota_config.cadencia_proposta_dias (a tabela só o master lê). */
-export const CADENCIA_PROPOSTA_DIAS = 14;
+const CADENCIA_PROPOSTA_DIAS = 14;
 
 export interface EnvioDeProposta {
   dedupe_key: string;
