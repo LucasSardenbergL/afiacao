@@ -1407,3 +1407,4 @@ Achado na revisão dos PRs LucasSardenbergL/afiacao#4721 a #4787 pelo Fable (a c
 - **A saída precisou existir:** a tela não cancelava `falha_envio`. Agora cancela só o que o banco confirma como recomprado e sem sinal de envio.
 - **Resíduo conhecido:** falha com `disparo_claim_em` preenchido (o Omie recusou ou não respondeu) continua reenviável, mesmo que o motor já tenha recomprado: recusar ali impediria a conciliação.
 - **Prova:** `db/test-falha-recomprada.sh`, `falha-recomprada_test.ts` (handler real da edge) e o K1 de `db/test-em-transito-erro-terminal.sh`.
+- **Complemento (código substituído):** a trava comparava só o mesmo código e o grupo de embalagem. Com substituição aplicada, o motor compra a demanda do antigo pelo código novo, e o pedido antigo seguia reenviável. A `20261224230000` traduz o antigo para o novo com o filtro do motor. Prevenção: eram 12 substituições ativas, nenhuma em pedido com falha.
