@@ -228,6 +228,9 @@ CV_PREDECESSORAS=(
 #   · 20261223210000 (reposição · estoque sem data, seed alto e relógio adiantado no motor) recria a MESMA função e a PRE
 #     exige o corpo de prod da 20261222120000 (md5 ba3f14a7…), que está FORA (acima). Prova que cobre:
 #     db/test-gate-estoque-nao-confirmado.sh (fixture viva = esta migration do CREATE ao fim; blocos Z*, T* e N*).
+#   · 20261224210000 (reposição · saldo do código antigo no motor) recria a MESMA função e a PRE exige o corpo de prod da
+#     20261223210000 (md5 983733de…), que está FORA (acima). Prova que cobre: db/test-motor-residual-codigo-antigo.sh
+#     (25 asserts, 16 sabotagens, nos dois locales).
 CV_FORA=(
   "20261111100000_radar_acompanhamento_pacote_g.sql"
   "20261111134000_radar_posse_pacote_l.sql"
@@ -243,6 +246,7 @@ CV_FORA=(
   "20261221190000_reposicao_motor_retrato_fora_do_sync.sql"
   "20261222120000_reposicao_motor_retrato_velho_alto_e_inativo.sql"
   "20261223210000_reposicao_motor_estoque_sem_data_seed_e_relogio.sql"
+  "20261224210000_reposicao_motor_soma_saldo_codigo_antigo.sql"
 )
 _cv_fora() {
   local x
