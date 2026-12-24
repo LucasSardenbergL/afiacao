@@ -103,6 +103,12 @@ celular das vendedoras. O Lucas disse "pode seguir" sem escolher entre as três;
 - **Congelamento da entrada.** Assim que **qualquer** rascunho da entrada é confirmado, a entrada congela: nenhum
   rascunho dela é reprocessado. Mensagem nova do mesmo telefone abre outra entrada, marcada como continuação da
   anterior, para a pessoa ver as duas juntas. Rascunho gravado nunca muda.
+- **Fechamento da entrada.** Uma entrada não fica aberta para sempre: fecha para novas mensagens quando congela,
+  quando expira (§6.8) ou após um período de silêncio de configuração (proposta: 30 minutos), o que vier primeiro.
+  Isso vale também na Sombra, em que ninguém decide nada.
+- **Via equipe não agrupa por telefone.** A vendedora encaminha pedidos de vários clientes em sequência. Na via
+  equipe cada bloco de mensagens separado pelo silêncio curto (os 3 minutos) é uma entrada própria, e a entrada
+  cujo texto pareça trazer mais de um cliente fica marcada como pendência "separar", sem rascunho confirmável.
 - **Eco do celular.** Em Coexistência, o que a pessoa responde pelo celular também chega ao webhook. Mensagem de
   saída nunca abre entrada nem vira item; quem implementa confere em mensagem real como o eco chega.
 
@@ -167,21 +173,47 @@ O agente não calcula nem inventa nenhum destes. Regra geral: **ausente fica aus
   se aquele pedido já foi digitado no Omie. É aviso, não trava: a sincronização tem atraso.
 - Confirmar chama uma RPC transacional que: exige que a versão vista seja a versão atual do rascunho; exige zero
   pendências; recusa quando o cliente do pedido é o próprio usuário que confirma (a trava "cliente nunca é o
-  vendedor", que hoje só existe no navegador); reivindica o rascunho de forma atômica; cria a linha em
-  `sales_orders` com `origem = 'whatsapp_agente'`, `whatsapp_conversation_id` e o elo único do rascunho.
+  vendedor", que hoje só existe no navegador); e reivindica o rascunho de forma atômica.
 - **Preço relido na confirmação.** O rascunho pode ficar horas na fila. A RPC relê o preço pela mesma fonte no
   momento de confirmar; se algum preço de origem determinística mudou em relação ao que a pessoa viu, a
   confirmação é recusada, a versão sobe e a tela mostra o antes e o depois. Preço informado pela pessoa não é
   relido.
 - **Ciência de pedido recente.** Se existir pedido sincronizado do mesmo cliente, na mesma empresa, dentro da
   janela, a confirmação exige que a pessoa marque que viu a lista. A marcação fica registrada. Não é bloqueio.
-- Em seguida a edge do agente chama `omie-vendas-sync` `criar_pedido` **com a identidade de quem confirmou**, para
-  que o autor fique no registro. Todas as travas do servidor valem. O retorno (número do pedido, bloqueio ou erro)
-  é gravado no rascunho e mostrado na tela.
+- **O envio segue o caminho do recibo por conta, que é a porta real da tela desde 2026-12-07**
+  (`src/lib/pedido/recibo-por-conta-gate.ts` ligado; `submitOrder.ts` 268-308): rascunho no servidor
+  (`abrir_ou_retomar_rascunho`) → `preparar_envio` → `criar_pedido` com `recibo_id`. Quem confirma é o **dono** do
+  rascunho no servidor, e é a identidade dele que despacha. O agente **não** usa o ramo legado sem recibo de
+  `criar_pedido`: esse ramo não tem a conferência de itens contra o recibo nem o gate do dono, e usá-lo seria o
+  caminho que pula trava (§4). A linha de `sales_orders` nasce com `origem = 'whatsapp_agente'`,
+  `whatsapp_conversation_id` e o elo único do rascunho do agente. Todas as travas do servidor valem.
+- **O desfecho tem uma fonte só:** a linha de `sales_orders` e o recibo. O rascunho do agente **deriva** o estado
+  dali; ninguém escreve o desfecho duas vezes.
 - As três travas de `submitOrder` que só existem no navegador:
   - cliente nunca é o vendedor → vai para a RPC de confirmação;
   - modo cliente não vende Oben → não se aplica (só equipe confirma), e a RPC recusa quem não é equipe;
   - envelope de reenvio guardado no navegador → substituído pelo elo único rascunho × empresa no banco.
+
+### 6.6.1 O que o agente não confirma: "abrir na tela de venda"
+
+`submitOrder` faz no navegador mais do que as três travas acima. Em vez de reproduzir tudo no servidor, o rascunho
+que cair num destes casos **não tem botão de confirmar**; tem **"abrir na tela de venda"**, que leva o carrinho já
+montado para `/sales/new`, onde a pessoa conclui com o fluxo completo:
+
+- **Tinta com cor (tintométrico, Oben).** O gate de tinta de `criar_pedido` só olha item que já vem com a cor. Um
+  pedido de tinta colorida extraído como produto-base sairia sem fórmula e com preço de tabela, contornando o
+  preço fail-closed do tintométrico. Qualquer linha de produto `is_tintometric` cai aqui.
+- **Produto acabado da Colacor que gera ordem de produção** (tipo 04). A tela cria a ordem de produção junto; sem
+  ela a fábrica não enxerga o pedido.
+- Qualquer outro comportamento de `submitOrder` que quem implementa encontrar e não conseguir garantir no
+  servidor. A regra é: na dúvida, abre na tela de venda.
+
+O pedido concluído assim continua contando como vindo do agente (mesmo elo, mesma `origem`), com a marca de que foi
+finalizado na tela.
+
+**Campos do cabeçalho.** Além de itens, o rascunho leva endereço de entrega, telefone, data combinada, volumes,
+observação e ordem de compra do cliente, com as mesmas obrigatoriedades da tela. O que a mensagem não trouxer e for
+obrigatório vira pendência; nada é preenchido por padrão. A decisão de prazo da Oben é registrada como a tela faz.
 
 ### 6.7 Colacor SC — pronto para digitar
 
@@ -193,12 +225,19 @@ O agente não calcula nem inventa nenhum destes. Regra geral: **ausente fica aus
 
 ### 6.8 Estados e idempotência
 
-- Estados do rascunho de produto: `pendente` → `confirmado` → `gravado`; ou `bloqueado` (trava do servidor),
-  `falhou` (erro de comunicação, pode tentar de novo), `recusado`, `expirado`.
+- Estados do rascunho de produto: `pendente` → `confirmado` → `gravado`; ou `bloqueado`, `falhou`, `recusado`,
+  `expirado`.
+- `bloqueado` **não é terminal e não se resolve na tela do agente.** A linha de `sales_orders` já existe e aparece
+  em `/sales`, onde moram as saídas que o app já tem (exceção de crédito aprovada para aquele pedido, backorder
+  autorizado, reenvio). A tela do agente mostra o motivo e o link para o pedido em `/sales`; quando o pedido é
+  gravado por lá, o rascunho passa a `gravado` por derivação. Não sobra linha órfã: ou o pedido é gravado, ou é
+  excluído em `/sales`, e o rascunho acompanha.
+- `falhou` (resposta perdida ou erro de comunicação): tentar de novo reusa a **mesma** linha de `sales_orders`; a
+  chave `PV_<sales_order_id>` e a consulta ao Omie que `criar_pedido` já faz decidem se o pedido existe lá.
 - Estados do rascunho da SC: `pronto_para_digitar` → `digitado`; ou `recusado`, `expirado`.
 - Quatro camadas contra duplicata, cada uma no banco:
   1. mensagem: `wa_message_id` (já existe);
-  2. entrada: uma entrada aberta por telefone;
+  2. entrada: uma entrada aberta por telefone na via cliente (regras de fechamento em §6.1);
   3. pedido: restrição única ligando rascunho × empresa a no máximo uma linha de `sales_orders` (coluna dedicada,
      um único escritor, no padrão de `pedido_programado_envio_id`);
   4. Omie: `codigo_pedido_integracao = PV_<sales_order_id>` (já existe).
@@ -259,7 +298,7 @@ As consultas ficam versionadas junto com a entrega. A fase seguinte só começa 
 | Fase | O que liga | Sinal exigido para passar |
 |---|---|---|
 | **F0 — Pré-requisitos** | Número oficial ativo na 360dialog; decisão de descongelar a entrada do WhatsApp após 10/01/2027; contas de quem confirma | Mensagem real de cliente gravada em `whatsapp_messages` |
-| **F1 — Sombra** | Agente monta rascunhos; **nenhum botão de confirmar**; ninguém muda a rotina | Comparação dos rascunhos com os pedidos que a pessoa digitou no Omie para o mesmo cliente: acerto por linha medido, com denominador |
+| **F1 — Sombra** | Agente monta rascunhos; **nenhum botão de confirmar**. Na via cliente ninguém muda a rotina. Na via equipe a pessoa encaminha a mensagem e escolhe o cliente na tela, porque sem cliente não há com o que comparar | Comparação dos rascunhos com os pedidos que a pessoa digitou no Omie para o mesmo cliente: acerto por linha medido, com denominador |
 | **F2 — Confirmação (piloto)** | Confirmar e gravar para Oben e Colacor; SC pronta para digitar; lista de quem pode confirmar | Parcela dos pedidos pelo agente e correções por linha, lidas na tabela de §8 |
 | F3 — fora desta spec | Gravar ordem de serviço da SC; resposta ao cliente | Entrega 4 do programa no ar e com uso medido |
 
@@ -281,6 +320,8 @@ padrão de `whatsapp_disparo_rota_config`.
   2026-12-24: #4811 e #4817) e o PR-6 (#4598) mexe em `whatsapp-inbound`.
 - Provar em PostgreSQL 17 local, com falsificação, as RPCs de confirmação e a restrição única (skill
   `prove-sql-money-path`); 2ª opinião do Codex por `scripts/codex-async.sh`.
+- Medir antes de decidir: que parcela dos pedidos da Oben tem tinta com cor e que parcela dos da Colacor tem
+  produto tipo 04 (define quanto do volume vai para "abrir na tela de venda", §6.6.1).
 - Medir antes de decidir: quantos produtos existem nas duas contas com o mesmo código ou descrição (define o peso
   da linha pendente "qual empresa"); qual a fonte de preço de serviço da SC, se houver.
 - `analyze-unified-order` busca candidatos de cliente só na conta Oben do Omie; conferir o efeito disso para
@@ -304,8 +345,12 @@ acontecer, é ligar e provar uma porta que já existe, não construir do zero.
 - **Passe adversarial próprio (2026-12-24)**, que gerou: congelamento da entrada após a primeira confirmação,
   preço relido na confirmação, ciência de pedido recente, tratamento do eco do celular, regra de pareamento da
   Sombra, expiração de rascunho e a nota sobre operadores externos.
+- **Leitura de um revisor sem contexto (2026-12-24)**, que gerou: envio pelo recibo por conta em vez do ramo
+  legado, fonte única do desfecho, ciclo de `bloqueado` e `falhou`, fechamento da entrada, via equipe sem
+  agrupamento por telefone, "abrir na tela de venda" para tinta e ordem de produção, campos do cabeçalho e o
+  ajuste da Sombra na via equipe.
 - RÉGUA do desenho, para conferir na implementação: (1) nenhum campo de dinheiro do pedido tem o modelo como
-  origem; (2) todo caminho até o Omie passa por `criar_pedido` com identidade de pessoa; (3) cada rascunho ×
+  origem; (2) todo caminho até o Omie passa por `criar_pedido` com recibo e identidade de pessoa; (3) cada rascunho ×
   empresa gera no máximo uma linha de `sales_orders`; (4) nenhuma entrada de pedido termina sem estado visível.
 
 ## 14. Decisões pendentes do Lucas
