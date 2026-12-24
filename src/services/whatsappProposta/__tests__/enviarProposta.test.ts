@@ -212,7 +212,7 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
     const r = await enviarProposta(baseParams(sb));
     expect(r.ok).toBe(false);
     if (!r.ok) {
-      expect(r.motivo).toBe('edge');
+      expect(r.motivo).toBe('incerto');
       expect(r.detalhe).toContain('resultado incerto');
       expect(r.detalhe).not.toContain('reutiliza a reserva');
     }

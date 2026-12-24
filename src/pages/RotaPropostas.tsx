@@ -24,7 +24,10 @@ import {
   type MotivoTravaGeral,
 } from '@/lib/whatsapp/proposta-cotacao';
 import { waChaveTelefone } from '@/lib/whatsapp/inbound';
-import { enviarProposta, TEMPLATE_PROPOSTA } from '@/services/whatsappProposta';
+import { propostaRecente } from '@/lib/whatsapp/proposta-recente';
+import { ResumoMotorRota } from '@/components/whatsapp/ResumoMotorRota';
+import { dedupeKeyProposta, enviarProposta, TEMPLATE_PROPOSTA } from '@/services/whatsappProposta';
+import { likePrefixPattern } from '@/lib/postgrest';
 import { comNulo } from '@/lib/rpc-args';
 import { track } from '@/lib/analytics';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
@@ -65,6 +68,8 @@ interface Revisao {
   cotacao: CotacaoProposta;
   cotadaEm: number;
   dia: string; // dia de SP em que o prazo ("amanhã (dd/mm)") foi calculado — virou, a revisão não vale
+  /** Proposta de OUTRA rota que este cliente recebeu dentro da cadência: avisa, não trava. */
+  recente: ReturnType<typeof propostaRecente>;
   envio: {
     customerUserId: string;
     account: string;
@@ -89,7 +94,9 @@ async function cotarProposta(
   ])];
   // a MESMA chave da edge e da tabela única (waChaveTelefone): '0055 …' não pode divergir do banco (Codex r6 P0-1)
   const phoneKey = waChaveTelefone(cliente.phone);
-  const [cotRes, tplRes, convRes] = await Promise.all([
+  const padraoEnvios = likePrefixPattern(dedupeKeyProposta(cliente.customerUserId, ''));
+  if (!padraoEnvios) throw new Error('cliente sem identificador');
+  const [cotRes, tplRes, convRes, enviosRes] = await Promise.all([
     // `p_account` NULL não casa linha nenhuma → cotação vazia → o avaliador TRAVA (fail-closed, como antes).
     supabase.rpc(
       'get_whatsapp_proposta_cotacao',
@@ -104,12 +111,16 @@ async function cotarProposta(
     phoneKey
       ? supabase.from('whatsapp_conversations').select('customer_user_id').eq('phone_key', phoneKey).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
+    supabase.from('whatsapp_template_sends').select('dedupe_key, status, retry_seguro, created_at, reservado_em')
+      .like('dedupe_key', padraoEnvios),
   ]);
   if (cotRes.error) throw new Error(cotRes.error.message);
   // Falha na leitura do elo NÃO pode degradar para "sem conversa": `donoConversa=null`
   // apaga a trava `conversa_de_outro_cliente` e a proposta (com preços) sairia no fio de
   // OUTRO cliente. Erro ≠ ausência — mesmo tratamento da cotação acima (fail-closed).
   if (convRes.error) throw new Error(convRes.error.message);
+  // sem ler os envios anteriores, a tela não pode dar a entender que não houve nenhum
+  if (enviosRes.error) throw new Error(enviosRes.error.message);
 
   // template ilegível (erro OU ausente) → template:null → o avaliador TRAVA (Codex P1)
   const tpl = !tplRes.error && tplRes.data
@@ -145,8 +156,13 @@ async function cotarProposta(
       }
     : null;
 
-  return { cotacao, cotadaEm: Date.now(), dia, envio };
+  const recente = propostaRecente(enviosRes.data ?? [], prazo ? dedupeKeyProposta(cliente.customerUserId, prazo.iso) : '', Date.now());
+
+  return { cotacao, cotadaEm: Date.now(), dia, recente, envio };
 }
+
+const fmtDiaMes = (iso: string) =>
+  new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: 'America/Sao_Paulo' });
 
 function PainelRevisao({ rev, onEnviar, enviando, jaEnviada }: {
   rev: Revisao;
@@ -154,10 +170,18 @@ function PainelRevisao({ rev, onEnviar, enviando, jaEnviada }: {
   enviando: boolean;
   jaEnviada: boolean;
 }) {
-  const { cotacao } = rev;
+  const { cotacao, recente } = rev;
   return (
     <div className="mt-3 space-y-2 border rounded-md p-3 bg-muted/20">
       <div className="text-xs font-medium">Recotação Omie (agora)</div>
+
+      {recente && (
+        <div className="text-xs text-status-warning">
+          {recente.incerta
+            ? `Há uma proposta em ${fmtDiaMes(recente.em)} sem confirmação de envio — confira no WhatsApp do cliente antes de mandar outra.`
+            : `Este cliente já recebeu uma proposta em ${fmtDiaMes(recente.em)}, de outra rota — confira se vale mandar outra agora.`}
+        </div>
+      )}
 
       {cotacao.travasGerais.length > 0 && (
         <div className="text-xs text-status-error">
@@ -392,6 +416,7 @@ export default function RotaPropostas() {
           {prazo ? ` · entrega ${prazo.label}` : ''}
           {' · '}recotação Omie no envio — a vendedora decide enviar
         </p>
+        <ResumoMotorRota />
       </header>
 
       {fila.length === 0 ? (

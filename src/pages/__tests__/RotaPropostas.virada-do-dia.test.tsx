@@ -18,9 +18,12 @@ const diasPedidos = vi.hoisted(() => [] as string[]);
 const warning = vi.hoisted(() => vi.fn());
 const erro = vi.hoisted(() => vi.fn());
 
+const envios = vi.hoisted(() => ({ data: [] as unknown[] | null, error: null as unknown }));
+
 const CORPO = 'Olá, {{1}}! Entrega de {{2}}: {{3}}.';
 
 function resposta(table: string): unknown {
+  if (table === 'whatsapp_template_sends') return envios;
   if (table === 'sales_orders') {
     return {
       data: [
@@ -49,7 +52,7 @@ function unica(table: string): unknown {
 
 function chain(table: string): unknown {
   const c: Record<string, unknown> = {};
-  for (const m of ['select', 'eq', 'gte', 'lte', 'is', 'not', 'in', 'order', 'range', 'limit']) c[m] = () => c;
+  for (const m of ['select', 'eq', 'gte', 'lte', 'is', 'not', 'in', 'order', 'range', 'limit', 'like']) c[m] = () => c;
   c.maybeSingle = () => ({ then: (resolve: (v: unknown) => void) => resolve(unica(table)) });
   c.then = (resolve: (v: unknown) => void) => resolve(resposta(table));
   return c;
@@ -71,7 +74,9 @@ function rpc(nome: string, a: { p_objeto_ids?: string[] }) {
 }
 
 vi.mock('@/integrations/supabase/client', () => ({ supabase: { from: (t: string) => chain(t), rpc } }));
-vi.mock('@/services/whatsappProposta', () => ({ enviarProposta, TEMPLATE_PROPOSTA: 'colacor_proposta_recompra' }));
+vi.mock('@/services/whatsappProposta', () => ({
+  enviarProposta, TEMPLATE_PROPOSTA: 'colacor_proposta_recompra', dedupeKeyProposta: (c: string, d: string) => `proposta:${c}:${d}`,
+}));
 vi.mock('@/queries/useRouteContactList', () => ({
   useRouteContactList: (dia: string) => {
     diasPedidos.push(dia);
@@ -111,6 +116,7 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     enviarProposta.mockReset().mockResolvedValue({ ok: true, conversationId: 'cv', jaEnviada: false, orcamentoId: 'o', orcamentoErro: null });
     warning.mockReset();
     erro.mockReset();
+    Object.assign(envios, { data: [], error: null });
     diasPedidos.length = 0;
   });
   afterEach(() => { vi.useRealTimers(); });
@@ -131,6 +137,29 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     await act(async () => { fireEvent.click(botao); });
     expect(canal.mock.calls).toEqual([[texto]]);
     expect(erro.mock.calls.length + warning.mock.calls.length).toBe(1);
+  });
+
+  it('cliente que recebeu proposta de outra rota há 4 dias ⇒ a revisão avisa, e a vendedora ainda decide', async () => {
+    envios.data = [{ dedupe_key: 'proposta:c1:2026-12-18', status: 'sent', retry_seguro: null, created_at: '2026-12-17T15:00:00Z', reservado_em: null }];
+    const botao = await cotarNaVespera();
+    expect(screen.getByText(/já recebeu uma proposta em 17\/12/)).toBeTruthy();
+    expect((botao as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('controle: sem proposta recente ⇒ nenhum aviso', async () => {
+    await cotarNaVespera();
+    expect(screen.queryByText(/proposta em \d/)).toBeNull();
+  });
+
+  it('não conseguiu ler os envios anteriores ⇒ não cota calado: diz que falhou', async () => {
+    Object.assign(envios, { data: null, error: { message: 'timeout' } });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={qc}><RotaPropostas /></QueryClientProvider>);
+    fireEvent.click(screen.getByText('Cliente Um'));
+    const cotar = await screen.findByRole('button', COTAR);
+    await act(async () => { fireEvent.click(cotar); });
+    expect(erro.mock.calls[0]?.[0]).toContain('Recotação falhou');
+    expect(screen.queryByRole('button', ENVIAR)).toBeNull();
   });
 
   it('clique depois da meia-noite, antes de a tela perceber ⇒ nada é enviado e a revisão some', async () => {

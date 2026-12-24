@@ -209,7 +209,7 @@ export async function enviarProposta(params: EnviarPropostaParams): Promise<Envi
       if (statusSend === 'failed' || statusSend === null) {
         // A edge só devolve 'duplicate' de um 'failed' quando o resultado foi INCERTO (rede caiu,
         // 5xx): a recusa provada (4xx) ela mesma reenvia. Reenviar às cegas pode cobrar 2×.
-        return { ok: false, motivo: 'edge', detalhe: 'o envio anterior desta proposta teve resultado incerto — confira no WhatsApp do cliente antes de mandar de novo (bloqueado para não cobrar 2×)' };
+        return { ok: false, motivo: 'incerto', detalhe: 'o envio anterior desta proposta teve resultado incerto — confira no WhatsApp do cliente antes de mandar de novo (bloqueado para não cobrar 2×)' };
       }
       // sent/delivered/read: mensagem JÁ foi. Auto-conserto: se o envio anterior gravou o
       // send mas não o orçamento (falha pós-envio), grava agora — com nota de pós-retry.
@@ -217,7 +217,7 @@ export async function enviarProposta(params: EnviarPropostaParams): Promise<Envi
         .select('conversation_id').eq('dedupe_key', dedupeKey).maybeSingle();
       const conversationId = send?.conversation_id;
       if (!conversationId) {
-        return { ok: false, motivo: 'edge', detalhe: 'proposta já enviada, mas o envio original não foi localizado (dedupe sem send legível)' };
+        return { ok: false, motivo: 'incerto', detalhe: 'proposta já enviada, mas o envio original não foi localizado (dedupe sem send legível)' };
       }
       const orc = await garantirOrcamento(params, conversationId, dedupeKey, { posRetry: true });
       return { ok: true, conversationId, jaEnviada: true, orcamentoId: orc.id, orcamentoErro: orc.erro };

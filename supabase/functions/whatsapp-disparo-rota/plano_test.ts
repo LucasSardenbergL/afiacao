@@ -184,6 +184,11 @@ Deno.test("resposta do envio: recusa da reserva comum (vaga) pula — chave/temp
     const d = classificarRespostaEnvio(409, { error: "vaga_recusada", motivo: m, reserva_liberada: true });
     assertEquals([d.decisao, d.motivo, d.parar], ["pulado", `vaga_recusada:${m}`, true]);
   }
+  // whatsapp_inbound_pendencia devolve estes dois antes de olhar o telefone: valem para TODOS
+  for (const m of ["inbound_nao_reconciliado", "parada_sem_telefone"]) {
+    assertEquals(classificarRespostaEnvio(409, { error: "vaga_recusada", motivo: m }).parar, true);
+    assertEquals(reservaParaTudo(m), true);
+  }
   // recusas de UM cliente não param o lote
   for (const m of ["cliente_divergente", "conversa_sem_cliente", "conversa_divergente", "destino_divergente", "proposta_incerta_em_voo"]) {
     assertEquals(classificarRespostaEnvio(409, { error: "vaga_recusada", motivo: m }).parar, false);
@@ -207,7 +212,8 @@ Deno.test("resposta do envio: opt_out pula; template inativo, teto e recusa do p
   assertEquals(classificarRespostaEnvio(429, null).decisao, "incerto");
   const rec = classificarRespostaEnvio(502, { error: "send_failed" });
   assertEquals([rec.decisao, rec.parar], ["falhou", "se_repetir"]);
-  assertEquals(classificarRespostaEnvio(400, { error: "x" }).parar, false);
+  // 400 pode ser do cliente (nome vazio) ou do modelo da mensagem (nº de parâmetros): para só se repetir
+  assertEquals(classificarRespostaEnvio(400, { error: "x" }).parar, "se_repetir");
   assertEquals(classificarRespostaEnvio(403, {}).parar, true);
 });
 

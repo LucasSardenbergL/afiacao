@@ -21,7 +21,9 @@ export const respostaSonda = criarRespostaSonda("whatsapp-disparo-rota");
 // não mais incerto (14 dias na cadência sem nada ter saído).
 // v1.7 (2026-12-23) — falha provada (recusa do provedor, antes da reserva, leitura) não para mais o lote na 1ª: só na 3ª
 // seguida; e quem falhou nesta rota vai para o fim da fila (um cliente com falha permanente adiava todos os outros).
-export const VERSAO = "v1.7-falha-nao-trava-fila";
+// v1.8 (2026-12-24, revisão do Fable) — erro na reserva de um cliente não derruba a execução; falhas seguidas contadas por
+// etapa; inbound não reconciliado e parada sem telefone param o lote; 400 repetido para; carteiras em rodízio no teto.
+export const VERSAO = "v1.8-falha-por-etapa-e-rodizio";
 
 /** O que um disparo (não-sonda) faz — citado no erro de sonda ambígua. */
 export const EFEITO =

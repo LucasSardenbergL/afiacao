@@ -298,9 +298,11 @@ Deno.serve(async (req) => {
       body: JSON.stringify(payload),
       // Redirect 307/308 repetiria o POST (método e corpo preservados): uma reserva = UM POST.
       redirect: "error",
+      // Provedor mudo prenderia a linha em 'queued'. Menor que os 30 s do motor: sobra tempo de gravar o desfecho.
+      signal: AbortSignal.timeout(15_000),
     });
   } catch (e) {
-    // Rede caiu: NÃO sabemos se a Meta aceitou. failed SEM retry_seguro — fica bloqueado para
+    // Rede caiu ou o tempo venceu: NÃO sabemos se a Meta aceitou. failed SEM retry_seguro — fica bloqueado para
     // conciliação, nunca reenvia sozinho (cobrar 2× é pior que não reenviar).
     await finalizar({ status: "failed", retry_seguro: false,
       erro: `incerto: ${e instanceof Error ? e.message : "falha de rede"}`.slice(0, 500) });
