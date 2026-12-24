@@ -10,6 +10,7 @@ import { chamarOmie } from "../_shared/omie-cliente.ts";
 import { hojeSP } from "../_shared/hoje-sp.ts";
 import { colunasRecebimentoCalendario, previsaoComCalendario } from "./previsao.ts";
 import { abririaEnvioNovoAoPortal, ehRecusaDefinitivaPortal, MENSAGEM_PORTAL_FECHADO, mensagemRecusaDefinitiva, portalSayerlackFechado } from "./janela-portal.ts";
+import { lerRecompra, mensagemRecomprado } from "./falha-recomprada.ts";
 import { montarProdutosIncluir } from "./produto-po.ts";
 import { esperaPermitidaMs } from "./espera-split.ts";
 import { montarObservacaoPo, transportadoraDosItensBrutos } from "./transportadora-portal.ts";
@@ -307,6 +308,8 @@ interface ProcessResult {
   split_total?: number | null;
   // Barrado pelo gate de mínimo de faturamento — benigno, não dispara o e-mail de problema.
   gate_minimo?: boolean;
+  // Pedidos mais novos com os mesmos SKUs (trava da compra em dobro, ver ./falha-recomprada.ts).
+  pedidos_novos?: number[];
   // Desfecho benigno explicado (ex.: portal Sayerlack fora do ar no fim de semana).
   aviso?: string;
 }
@@ -2075,6 +2078,41 @@ Deno.serve(async (req: Request) => {
       aprovados = seguem;
     }
 
+    // Reenvio de falha_envio cujos itens já estão em pedido mais novo = compra em dobro (o motor não conta
+    // falha_envio como a caminho). ANTES do mínimo, que regravaria a linha, do split e do portal. Sem write.
+    const barradosRecompra: ProcessResult[] = [];
+    {
+      const seguem: PedidoRow[] = [];
+      for (const p of aprovados) {
+        if (p.status !== "falha_envio") {
+          seguem.push(p);
+          continue;
+        }
+        const { data: linhas, error: recErr } = await db.rpc("reposicao_falha_recomprada", { p_pedido_ids: [p.id] });
+        const v = recErr
+          ? { tipo: "nao_conferido" as const, motivo: mensagemDeErro(recErr) ?? "sem mensagem" }
+          : lerRecompra(p.id, linhas);
+        if (v.tipo === "livre") {
+          seguem.push(p);
+          continue;
+        }
+        const aviso = v.tipo === "recomprado"
+          ? mensagemRecomprado(v.pedidosNovos, v.skus)
+          : `Não disparado: não consegui conferir se os itens já estão em pedido mais novo (${v.motivo}). Tente de novo em alguns minutos.`;
+        console.warn(`[disparar-pedidos] Pedido ${p.id}: ${aviso}`);
+        barradosRecompra.push({
+          pedido_id: p.id,
+          fornecedor: p.fornecedor_nome,
+          status_final: v.tipo === "recomprado" ? "recomprado_em_outro_pedido" : "nao_disparado",
+          valor: p.valor_total,
+          canal: p.canal_pedido ?? "—",
+          aviso,
+          ...(v.tipo === "recomprado" ? { pedidos_novos: v.pedidosNovos } : {}),
+        });
+      }
+      aprovados = seguem;
+    }
+
     const barradosGate: ProcessResult[] = [];
     {
       const { data: gateCfgRows, error: gateCfgErr } = await db
@@ -2208,7 +2246,7 @@ Deno.serve(async (req: Request) => {
     // diagnóstico (nenhuma decisão a lê): responde "qual execução abriu esta pendência" quando um
     // claim aparecer preso. `windowStart` já é o instante de início do run.
     const origemRun = `${modo}@${windowStart}`;
-    const resultados: ProcessResult[] = [...barradosRecusa, ...barradosGate, ...barradosJanela];
+    const resultados: ProcessResult[] = [...barradosRecusa, ...barradosRecompra, ...barradosGate, ...barradosJanela];
     for (const p of aprovados) {
       const r = await processarPedido(db, p, modo, creds, origemRun);
 
@@ -2345,6 +2383,7 @@ Deno.serve(async (req: Request) => {
     const portalFechado = resultados.filter((r) => r.status_final === "portal_fechado").length;
     const portalRecusaDefinitiva = resultados.filter((r) => r.status_final === "portal_recusa_definitiva").length;
     const poManualNoOmie = resultados.filter((r) => r.status_final === "po_manual_no_omie").length;
+    const recomprados = resultados.filter((r) => r.status_final === "recomprado_em_outro_pedido");
     const disparadosOk = resultados.filter((r) => STATUS_FINAL_SUCESSO.has(r.status_final)).length;
     // Desfechos que NÃO são falha de envio e também NÃO são compra registrada. Contados à parte
     // porque `upserts_count` os somava como sucesso (achado Codex): `nao_disparado` (o claim
@@ -2376,6 +2415,7 @@ Deno.serve(async (req: Request) => {
         nao_disparados: naoDisparados,
         disparados_sem_registro: semRegistro,
         po_manual_no_omie: poManualNoOmie,
+        recomprado_em_outro_pedido: recomprados.length,
         email_status: emailStatus,
         email_detail: emailDetail,
         resultados,
@@ -2404,6 +2444,9 @@ Deno.serve(async (req: Request) => {
         disparados_sem_registro: semRegistro,
         // v1.19: PO lançado à mão no Omie com o contrato do portal — o disparo NÃO criou outro.
         po_manual_no_omie: poManualNoOmie,
+        // v1.21: reenvio recusado porque os itens já estão em pedido mais novo (os ids vão junto, para a tela dizer qual).
+        recomprado_em_outro_pedido: recomprados.length,
+        pedidos_novos: recomprados.flatMap((r) => r.pedidos_novos ?? []),
         expirados,
         email_status: emailStatus,
         duration_ms: duration,

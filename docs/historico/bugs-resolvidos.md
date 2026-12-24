@@ -1399,3 +1399,11 @@ Achado na revisão dos PRs LucasSardenbergL/afiacao#4721 a #4787 pelo Fable (a c
 - **Corrigir só o gatilho criaria outro defeito:** a trava que impede o SKU cortado de voltar usa a mesma conta. Pelo dia do fornecedor, o corte de 17/12 voltaria em 18/12. Gatilho e gerador leem `oportunidade_proximo_dia_util`.
 - **O evento sai da view que o gerador lê**, não das tabelas de cadastro. SKU preso por trava de compra ainda conta: é o alerta do ciclo que avisa quem ficou fora.
 - **Prova:** `db/test-oportunidade-gatilho-recesso.sh`; a base comum das duas provas está em `db/lib/oportunidade-base.sh`.
+
+### Compra em dobro ao reenviar pedido em `falha_envio` já recomprado (2026-12-24, latente)
+
+- **Causa:** o motor normal nunca conta `falha_envio` como a caminho e recompra o SKU já na rodada seguinte; o ciclo de oportunidade faz o mesmo depois de 7 dias. O pedido antigo seguia com "Re-disparar". Em produção, 6 dos 9 pedidos com erro de disparo tiveram SKU recomprado em até 15 dias; só não dobrou porque alguém os cancelou.
+- **Trava:** a RPC `reposicao_falha_recomprada` decide para a edge e para a tela. Pedido mais novo ainda pendente também trava (decisão do Lucas). Com sinal de envio (protocolo, nº no Omie, disparo sem desfecho, portal em voo ou a conciliar) nada muda: ali o disparo é conciliação.
+- **A saída precisou existir:** a tela não cancelava `falha_envio`. Agora cancela só o que o banco confirma como recomprado e sem sinal de envio.
+- **Resíduo conhecido:** falha com `disparo_claim_em` preenchido (o Omie recusou ou não respondeu) continua reenviável, mesmo que o motor já tenha recomprado: recusar ali impediria a conciliação.
+- **Prova:** `db/test-falha-recomprada.sh`, `falha-recomprada_test.ts` (handler real da edge) e o K1 de `db/test-em-transito-erro-terminal.sh`.

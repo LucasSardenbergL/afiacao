@@ -48,6 +48,8 @@ import { PortalDrawer } from '@/components/reposicao/pedidos/PortalDrawer';
 import { CiclosAnteriores } from '@/components/reposicao/pedidos/CiclosAnteriores';
 import { OverrideMinimoButton } from '@/components/reposicao/pedidos/OverrideMinimoButton';
 import { acaoLinhaAtencao, particionarAtencao } from '@/components/reposicao/pedidos/shared';
+import { useFalhasRecompradas } from '@/components/reposicao/pedidos/falha-recomprada';
+import { AvisoRecomprado } from '@/components/reposicao/pedidos/AvisoRecomprado';
 import { AbaixoMinimoCard } from '@/components/reposicao/pedidos/AbaixoMinimoCard';
 import { PoSumidoCard } from '@/components/reposicao/pedidos/PoSumidoCard';
 import { PoABaixarCard } from '@/components/reposicao/pedidos/PoABaixarCard';
@@ -185,6 +187,8 @@ function PoSumidoCardLive({
 }
 
 /* ─── Página principal ─── */
+const SEM_PEDIDOS: PedidoSugerido[] = [];
+
 export default function AdminReposicaoPedidos() {
   const queryClient = useQueryClient();
   // Override do mínimo de faturamento é privilegiado: só gestor comercial/master. A tela é
@@ -323,6 +327,9 @@ export default function AdminReposicaoPedidos() {
     refetchInterval: intervaloDeContingencia(realtimeConectado, 30_000),
     staleTime: 15_000,
   });
+
+  // Falhas cujos itens já estão em pedido mais novo. A fila de atenção traz TODA falha_envio, inclusive a de hoje.
+  const recompradas = useFalhasRecompradas(atencao ?? SEM_PEDIDOS);
 
   // Lista "ciclo de hoje" exibida: esconde os pais de split (status='split_em_filhos').
   // O pai não tem ação útil e seu valor_total é a SOMA dos filhos → exibi-lo junto dos
@@ -924,7 +931,7 @@ export default function AdminReposicaoPedidos() {
     : { estado: 'carregando' };
 
   // Sem escrita, a linha de atenção fica só com "Detalhes" (cancelar/disparar seriam recusados).
-  const acaoDaLinhaAtencao = (p: PedidoSugerido) => (podeEscrever ? acaoLinhaAtencao(p, podeOverride) : null);
+  const acaoDaLinhaAtencao = (p: PedidoSugerido) => (podeEscrever ? acaoLinhaAtencao(p, podeOverride, !!recompradas[p.id]) : null);
 
   return (
     <div className="container mx-auto py-6 space-y-6 max-w-7xl">
@@ -1077,8 +1084,9 @@ export default function AdminReposicaoPedidos() {
                           <Button size="sm" variant="ghost" onClick={() => abrirDetalhes(p, 'atencao')}>
                             <Eye className="w-4 h-4 mr-1" />Detalhes
                           </Button>
+                          {recompradas[p.id] && <AvisoRecomprado recompra={recompradas[p.id]} />}
                           {acaoDaLinhaAtencao(p) === 'cancelar' ? (
-                            // Recusa definitiva do portal: a saída é cancelar (o ciclo regrava). NUNCA
+                            // Recusa definitiva do portal, ou itens já recomprados: a saída é cancelar. NUNCA
                             // "Disparar" aqui — ver acaoLinhaAtencao (#3169).
                             <Button size="sm" variant="outline" onClick={() => setCancelarPedido(p)}>
                               <XCircle className="w-4 h-4 mr-1" />Cancelar
@@ -1126,6 +1134,8 @@ export default function AdminReposicaoPedidos() {
           onDetalhes={(p) => abrirDetalhes(p, 'abaixo_minimo')}
           onOverride={(id) => dispararOverrideMutation.mutate(id)}
           disparandoLinha={disparandoLinha}
+          recompradas={recompradas}
+          onCancelar={podeEscrever ? setCancelarPedido : undefined}
         />
           {poSumidoPedeAcao && poSumidoCard}
         </section>
@@ -1204,6 +1214,7 @@ export default function AdminReposicaoPedidos() {
                         onAlternarItens={alternarItens}
                         colunas={7}
                         cicloDeHoje={dataHoje}
+                        recompra={recompradas[p.id]}
                       />
                     ))}
                   </TableBody>

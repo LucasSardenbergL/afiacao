@@ -40,8 +40,9 @@ import {
 } from "../_shared/wa-proposta-cotacao.ts";
 import {
   agruparPorCarteira, bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, detalheDaCotacao, FALHAS_SEGUIDAS_PARAM,
-  falhaTiraAVez, falhosPorUltimo, hhmmDeTime,
-  hhmmSP, indexarElegibilidade, intercalarCarteiras, itensDoOrcamento, lerComando, motivoInelegivel, motivosTrava, ORCAMENTO_LACO_MS,
+  falhaTiraAVez, hhmmDeTime,
+  hhmmSP, indexarElegibilidade, itensDoOrcamento, lerComando, MOTIVO_PRE_SEM_ACEITE, motivoInelegivel, motivosTrava, ORCAMENTO_LACO_MS,
+  ordemDoLaco,
   reservaParaTudo, rotaDoCliente, telefoneDestino, TEMPLATE_PROPOSTA, violacaoInvariantes, type LinhaElegibilidade, type Parar,
 } from "./plano.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
@@ -50,6 +51,7 @@ const ACAO_REGISTRO = "whatsapp.disparo_rota";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const IN_CHUNK = 200;
+const LEDGER_CHUNK = 500;
 const JANELA_HISTORICO_DIAS = 365;
 const MAX_CROSS_SELL = 2;
 const MAX_SECUNDARIOS = 3;
@@ -101,6 +103,16 @@ async function registrar(
   });
   // sem o porquê gravado, a execução não segue (o ledger é o sensor do motor)
   if (error) throw new Error(`ledger: falha ao gravar decisão (${error.code ?? "?"})`);
+}
+/** Muitas decisões sem detalhe de uma vez: uma ida ao banco por cliente estouraria a vida da edge numa rota de 2 mil. */
+async function registrarLote(ctx: Contexto, linhas: { customerUserId: string; decisao: string; motivo: string }[]): Promise<void> {
+  for (const lote of lotes(linhas, LEDGER_CHUNK)) {
+    const { error } = await ctx.db.from("whatsapp_disparo_rota_log").insert(lote.map((l) => ({
+      execucao_id: ctx.execucaoId, data_rota: ctx.dataRota, customer_user_id: l.customerUserId,
+      decisao: l.decisao, motivo: l.motivo.slice(0, 500), detalhe: {},
+    })));
+    if (error) throw new Error(`ledger: falha ao gravar decisões em lote (${error.code ?? "?"})`);
+  }
 }
 /** Fecha a vaga reservada (só a linha 'reservado' DESTA vaga). 0 linhas = falha visível. */
 async function fecharVaga(ctx: Contexto, logId: string, campos: Record<string, unknown>): Promise<boolean> {
@@ -431,11 +443,13 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
   }
   const eleg = indexarElegibilidade(ids, linhasEleg);
   const elegiveis = [];
+  const inelegiveis: Parameters<typeof registrarLote>[1] = [];
   for (const c of doPiloto) {
     const motivo = motivoInelegivel(eleg.get(c.customerUserId)!);
-    if (motivo) { await registrar(ctx, c.customerUserId, "pulado", motivo); conta("pulado"); }
+    if (motivo) { inelegiveis.push({ customerUserId: c.customerUserId, decisao: "pulado", motivo }); conta("pulado"); }
     else elegiveis.push(c);
   }
+  await registrarLote(ctx, inelegiveis);
 
   // janela de disparo (selectDisparoBatch: a mesma regra HH:MM do blueprint) + portão de envio
   const inicioJ = hhmmDeTime(rota?.disparo_inicio);
@@ -463,19 +477,41 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
     for (const l of linhas) if (falhaTiraAVez(l, bloqueios.length === 0)) falharam.add(l.customer_user_id);
   }
 
-  const t0 = Date.now();
+  // Aceite de ofertas ANTES de cotar (revisão do Fable, 24/12). Sem linha não revogada DESTE cliente a reserva sempre
+  // recusa, então cotar é tempo perdido. É condição necessária, nunca autorização: quem decide segue sendo o banco, na
+  // reserva. Só por cliente: comparar telefone aqui barraria quem aceitou pelo formato sem o 9.
+  const comAceite = new Set<string>();
+  for (const lote of lotes(elegiveis.map((c) => c.customerUserId), IN_CHUNK)) {
+    const linhas = await fetchAll<{ customer_user_id: string }>(
+      (de, ate) => db.from("whatsapp_consentimentos").select("customer_user_id")
+        .eq("finalidade", "ofertas").is("revogado_em", null).in("customer_user_id", lote)
+        .order("id", { ascending: true }).range(de, ate),
+      "whatsapp_consentimentos/disparo-rota",
+    );
+    for (const l of linhas) comAceite.add(l.customer_user_id);
+  }
+  const ordem = ordemDoLaco(elegiveis, dataRota, falharam, comAceite);
+  const envioReal = bloqueios.length === 0;
+  // a simulação cota todos: é ela que mede preço e estoque enquanto quase ninguém aceitou
+  if (envioReal) {
+    await registrarLote(ctx, ordem.semAceite.map((c) => ({ customerUserId: c.customerUserId, decisao: "pulado", motivo: MOTIVO_PRE_SEM_ACEITE })));
+    ordem.semAceite.forEach(() => conta("pulado"));
+  }
+
+  const adiados: Parameters<typeof registrarLote>[1] = [];
   let parouPor: string | null = null;
   let simuladosQueCabem = 0;
   // Falhas provadas (nada saiu), contadas POR ETAPA: cada conta zera quando a etapa dela funciona para alguém. Cliente
   // pulado ou travado prova que a leitura funciona, mas não diz nada do envio.
   const seguidas = { leitura: 0, reserva: 0, envio: 0 };
-  for (const c of falhosPorUltimo(intercalarCarteiras(elegiveis, dataRota), falharam)) {
-    if (!parouPor && Date.now() - t0 > ORCAMENTO_LACO_MS) parouPor = "orcamento_de_tempo";
+  for (const c of envioReal ? ordem.comAceite : [...ordem.comAceite, ...ordem.semAceite]) {
+    // desde o início da execução: a fila e as leituras em lote também gastam a vida da edge
+    if (!parouPor && Date.now() - agora.getTime() > ORCAMENTO_LACO_MS) parouPor = "orcamento_de_tempo";
     // a janela vale para CADA envio, não só para a entrada do lote (lote longo não atravessa o corte)
     if (!parouPor && bloqueios.length === 0 && corteJ && hhmmSP(new Date()) >= corteJ) parouPor = "fora_da_janela";
     // o lote é do dia SP `hoje` (rota de amanhã DESTE dia): virou a meia-noite, o resto do lote está vencido
     if (!parouPor && hojeSP(new Date()) !== hoje) parouPor = "data_divergente";
-    if (parouPor) { await registrar(ctx, c.customerUserId, "adiado", parouPor); conta("adiado"); continue; }
+    if (parouPor) { adiados.push({ customerUserId: c.customerUserId, decisao: "adiado", motivo: parouPor }); conta("adiado"); continue; }
 
     let p: Proposta;
     try {
@@ -504,7 +540,8 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
       // a simulação mede também o TETO do dia: quantas destas caberiam de verdade
       const cabe = simuladosQueCabem < cfg.max_envios_dia;
       if (cabe) simuladosQueCabem++;
-      await registrar(ctx, c.customerUserId, "simulado", bloqueios.join(","), { ...detalheDaCotacao(p.cotacao), cabe_no_teto_do_dia: cabe });
+      await registrar(ctx, c.customerUserId, "simulado", bloqueios.join(","), { ...detalheDaCotacao(p.cotacao), cabe_no_teto_do_dia: cabe,
+        tem_aceite_ofertas: comAceite.has(c.customerUserId) });
       conta("simulado");
       continue;
     }
@@ -568,6 +605,7 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
     if (out.parar === "se_repetir") seguidas.envio++;
     if (out.parar === true || seguidas.envio >= FALHAS_SEGUIDAS_PARAM) parouPor = `envio_${out.decisao}`;
   }
+  await registrarLote(ctx, adiados);
 
   return { ...base, avaliados: doPiloto.length, por_decisao: por, bloqueios, parou_por: parouPor,
            simulados_no_teto_do_dia: simuladosQueCabem };

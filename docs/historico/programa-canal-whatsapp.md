@@ -201,6 +201,13 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - ⚠️ **ANTES DE LIGAR O CANAL:** no envio manual, o feriado e o fim de semana só são barrados no NAVEGADOR. `whatsapp_template_reservar` não consulta o calendário (só o motor consulta), então tela com build antigo ainda prometeria sábado. Resolvido por `20261224180000` (abaixo); vale quando ela for aplicada.
 - 🧾 **DÍVIDA:** entra na mesma revisão retroativa do Codex do #4797, a partir de 26/12 18:50, antes de ligar `envio_ativo`.
 
+**O 1-toque confere o calendário no banco (2026-12-24, migration `20261224180000`, sem edge, Publish).** `whatsapp_template_reservar` recusa a proposta manual com `vaga_recusada:sem_entrega` quando a data da `dedupe_key` é dia cancelado em `route_calendar_override`, ou sábado/domingo sem rota semanal ativa em `route_schedule`: a regra de `semEntregaAmanha`. Agora ela vive em 3 lugares (`src/lib/whatsapp/route-schedule.ts`, o espelho da edge e esta função): se as diárias passarem a entregar no sábado, mude os três.
+- Lida na consulta final, depois das travas: feriado cadastrado durante a espera é visto. O retry de recusa provada passa pela mesma conferência, e a recusa desfaz o claim.
+- O motor não muda: segue com `rota_cancelada` / `rota_inativa` da leitura da vaga.
+- A edge já repassa qualquer `vaga_recusada:<motivo>`; só a tela ganhou texto. Sem o Publish, a recusa aparece com o texto genérico e o código.
+- Prova: `db/test-whatsapp-disparo-rota.sh`, CAL1–CAL15 e sabotagens SB89–SB100.
+- 🧾 **DÍVIDA:** entra na mesma revisão retroativa do Codex, antes de ligar `envio_ativo`.
+
 **Revisão do Fable sobre #4794 e #4797: o que sobrou do #4804 (edge do motor v1.9, 2026-12-24).** Veredito dos dois: aprovar com ajustes, nada grave.
 - *Envio sem confirmação fica na tela:* o aviso era um toast de segundos e o botão voltava. Agora o texto permanece e o botão trava; depois de recarregar, ou para outra vendedora, a cotação lê o envio desta rota e trava de novo.
 - *Fim da fila só para falha que pode ser do cliente:* acesso recusado, teto diário, template inativo e gravação no banco não tiram a vez. Na reserva, só erro de conexão, contenção ou sem código é geral; `22023` pode ser permanente do cliente e o manda para o fim. Falha de leitura numa simulação só vale para outra simulação.
@@ -216,9 +223,9 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - *Fica como aviso futuro:* se a conversa irmã já é de um terceiro cliente, a escolha não a toca e o motor barra os dois; a tela ainda não avisa.
 - Prova: `db/test-whatsapp-escolha-na-linha.sh`; 17 sabotagens, cada uma no conjunto exato de cenários, em C e pt_BR.
 
-**O 1-toque confere o calendário no banco (2026-12-24, migration `20261224180000`, sem edge, Publish).** `whatsapp_template_reservar` recusa a proposta manual com `vaga_recusada:sem_entrega` quando a data da `dedupe_key` é dia cancelado em `route_calendar_override`, ou sábado/domingo sem rota semanal ativa em `route_schedule`: a regra de `semEntregaAmanha`. Agora ela vive em 3 lugares (`src/lib/whatsapp/route-schedule.ts`, o espelho da edge e esta função): se as diárias passarem a entregar no sábado, mude os três.
-- Lida na consulta final, depois das travas: feriado cadastrado durante a espera é visto. O retry de recusa provada passa pela mesma conferência, e a recusa desfaz o claim.
-- O motor não muda: segue com `rota_cancelada` / `rota_inativa` da leitura da vaga.
-- A edge já repassa qualquer `vaga_recusada:<motivo>`; só a tela ganhou texto. Sem o Publish, a recusa aparece com o texto genérico e o código.
-- Prova: `db/test-whatsapp-disparo-rota.sh`, CAL1–CAL15 e sabotagens SB89–SB100.
-- 🧾 **DÍVIDA:** entra na mesma revisão retroativa do Codex, antes de ligar `envio_ativo`.
+**Fila do motor: aceite antes de cotar (2026-12-24, motor v1.10).** Quem não podia receber mantinha o lugar no topo e era recotado inteiro a cada execução; o tempo acabava antes de chegar a quem podia. Latente: `modo_geral` desligado e piloto vazio. O Fable mediu em produção de ~870 a ~2.700 candidatos com dono por rota e estimou (não cronometrou) de 150 a 450 cotações por execução.
+- *Envio real:* uma leitura em lote separa quem tem linha de aceite `ofertas` não revogada. Os outros saem `pulado`/`pre_sem_aceite_ofertas`, sem cotação nem reserva. É condição necessária, nunca autorização: a reserva confere tudo como antes. A leitura é só por cliente, porque comparar telefone barraria quem aceitou pelo formato sem o 9.
+- *Simulação:* não pula ninguém por falta de aceite (é ela que mede preço e estoque enquanto quase ninguém aceitou); cota até acabar o tempo, com quem aceitou na frente e `tem_aceite_ofertas` no detalhe. O "cabem no teto do dia" dela conta também quem não tem aceite, então superestima.
+- *Tempo:* o orçamento de 110 s conta desde o início da execução, e pulados e adiados vão ao ledger em lote de 500. Antes era uma gravação por cliente, fora do orçamento, com risco de a edge morrer no meio.
+- *Descartado:* chamar a checagem de destino do banco antes de cotar. `service_role` não tem EXECUTE nela, e ela varre os cadastros antes de olhar o aceite, então não economizaria.
+- *Ficou de fora:* mandar `travado` para o fim da fila; só pesa quando houver centenas de clientes com aceite na mesma rota.
