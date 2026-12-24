@@ -30,7 +30,10 @@ beforeEach(() => {
     return q;
   });
   rpc.mockReset().mockImplementation((nome) => {
-    if (nome === 'reposicao_falha_recomprada') return Promise.resolve(recompra);
+    if (nome === 'reposicao_falha_recomprada') {
+      const pagina = { order: () => pagina, range: () => Promise.resolve(recompra) };
+      return pagina;
+    }
     if (nome === 'cancelar_pedido_sugerido') return Promise.resolve({ data: { status: 'ok' }, error: null });
     return Promise.resolve({ data: [], error: null });
   });
@@ -49,7 +52,10 @@ describe('leitura da trava', () => {
     recompra = { data: [], error: null };
     await expect(lerRecompradas([501])).rejects.toThrow('não consegui conferir se o pedido #501');
     recompra = { data: null, error: new Error('rls') };
-    await expect(lerRecompradas([501])).rejects.toThrow('rls');
+    await expect(lerRecompradas([501])).rejects.toMatchObject({
+      message: expect.stringContaining('página 0 (0-999) falhou'),
+      cause: expect.objectContaining({ message: 'rls' }),
+    });
   });
   it('texto no singular e no plural', () => {
     expect(textoRecomprado({ pedidosNovos: [777] })).toBe('Já recomprado no pedido #777');

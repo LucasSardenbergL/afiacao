@@ -3,6 +3,7 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import { fetchAllPages } from '@/lib/postgrest';
 
 export interface Recompra {
   pedidosNovos: number[];
@@ -14,9 +15,10 @@ type Client = Pick<typeof supabase, 'rpc'>;
 /** Só os pedidos TRAVADOS, por id. Lança se a leitura falhar ou se um pedido perguntado não vier na resposta. */
 export async function lerRecompradas(ids: readonly number[], client: Client = supabase): Promise<Record<number, Recompra>> {
   if (ids.length === 0) return {};
-  const { data, error } = await client.rpc('reposicao_falha_recomprada', { p_pedido_ids: [...ids] });
-  if (error) throw error;
-  const linhas = data ?? [];
+  const linhas = await fetchAllPages(
+    (de, ate) => client.rpc('reposicao_falha_recomprada', { p_pedido_ids: [...ids] }).order('pedido_id').range(de, ate),
+    'reposicao_falha_recomprada',
+  );
   const r: Record<number, Recompra> = {};
   for (const id of ids) {
     const l = linhas.find((x) => Number(x.pedido_id) === id);
