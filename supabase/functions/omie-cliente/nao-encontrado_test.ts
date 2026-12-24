@@ -34,7 +34,8 @@ Deno.test("ausente não é não encontrado", () => {
 Deno.test("index.ts: as faultstrings do ListarClientes passam pelo omieNaoEncontrou, sem marcador solto", async () => {
   const fonte = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
   const usos = [...fonte.matchAll(/omieNaoEncontrou\((result\.faultstring|error\.message)\)/g)].length;
-  assertEquals(usos, 4, `esperava 4 usos do omieNaoEncontrou (2 faultstring + 2 catch), achei ${usos}`);
+  // Eram 4: os 2 da busca pública por documento saíram com ela (lote 10).
+  assertEquals(usos, 2, `esperava 2 usos do omieNaoEncontrou (1 faultstring + 1 catch), achei ${usos}`);
   const soltos = [...fonte.matchAll(/\.includes\("(Nenhum registro|não encontrado|não localizado)"\)/g)].length;
   assertEquals(soltos, 0, `marcador de não-encontrado solto no index.ts: ${soltos}`);
 });

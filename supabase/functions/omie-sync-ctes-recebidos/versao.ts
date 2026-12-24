@@ -62,7 +62,7 @@ export const EDGE = "omie-sync-ctes-recebidos";
  * mudou para candidatas.ts (testada em Deno) e a falha de leitura passou a LANÇAR: antes virava
  * "nenhuma candidata" e o CT-e contava como órfão. O resumo ganha `candidatas_cte_excluidas`.
  */
-export const VERSAO = "v1.3-gate-auth-canonico";
+export const VERSAO = "v1.4-humano-so-master";
 
 /**
  * O fingerprint da FONTE, para o ECO carregá-lo também — não só a sonda.

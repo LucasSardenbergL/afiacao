@@ -6,11 +6,9 @@ import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import { ehDocumentoPessoaJuridica } from '@/lib/omie/documento-cliente';
 import { z } from 'zod';
-import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import {
   documentSchema, signupSchema, BRAZILIAN_STATES,
-  formatPhone, formatZipCode,
 } from './authSchemas';
 import type { AuthFormData, OmieClienteData, SignupStep } from './authSchemas';
 
@@ -31,14 +29,12 @@ interface SignupFormProps {
 
 export function SignupForm({ formData, onInputChange, isLoading, onFinalSubmit, toolCategories }: SignupFormProps) {
   const [signupStep, setSignupStep] = useState<SignupStep>('document');
-  const [isCheckingDocument, setIsCheckingDocument] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [omieCliente, setOmieCliente] = useState<OmieClienteData | null>(null);
   const [isIndustrial, setIsIndustrial] = useState(false);
   const [isEmployee, setIsEmployee] = useState(false);
   const [cnae, setCnae] = useState<string | null>(null);
-  const [cnaeDescricao, setCnaeDescricao] = useState<string | null>(null);
   const [selectedTools, setSelectedTools] = useState<string[]>([]);
 
   const filteredTools = toolCategories.filter(tool =>
@@ -60,56 +56,18 @@ export function SignupForm({ formData, onInputChange, isLoading, onFinalSubmit, 
     ].forEach(f => onInputChange(f, ''));
   };
 
-  const checkDocumentInOmie = async () => {
+  const avancarParaOFormulario = () => {
     try {
       documentSchema.parse({ document: formData.document });
     } catch (error) {
       if (error instanceof z.ZodError) setErrors({ document: error.issues[0].message });
       return;
     }
-    setIsCheckingDocument(true);
+    // Sem consulta ao servidor: dizer aqui se o documento já é cliente entregava a base a quem nem fez
+    // login. A equipe confere o vínculo com o Omie na aprovação do cadastro.
     setErrors({});
-    try {
-      // Onda D fatia 3: o "documento já cadastrado" que morava aqui lia profiles.document como ANON — a RLS
-      // nunca deixou o anon ver linha alheia (a checagem jamais disparou) e, com o grant de coluna, a
-      // leitura dá 42501. A resposta pública fica uniforme; duplicidade é problema do servidor (spec).
-      const { data, error } = await supabase.functions.invoke('omie-cliente', {
-        body: { action: 'buscar_por_documento', documento: formData.document },
-      });
-      if (error) throw error;
-      setIsIndustrial(data.isIndustrial || false);
-      setIsEmployee(data.isEmployee || false);
-      setCnae(data.cnae || null);
-      setCnaeDescricao(data.cnaeDescricao || null);
-      if (data.isEmployee) {
-        toast.success('Funcionário identificado!', { description: 'Você terá acesso ao painel administrativo após o cadastro.' });
-      }
-      if (data.cliente) {
-        const cliente = data.cliente as OmieClienteData;
-        setOmieCliente(data.found ? cliente : null);
-        onInputChange('name', cliente.razao_social || '');
-        onInputChange('tradeName', cliente.nome_fantasia || '');
-        onInputChange('email', cliente.email || '');
-        onInputChange('phone', cliente.telefone ? formatPhone(cliente.telefone) : '');
-        onInputChange('street', cliente.endereco || '');
-        onInputChange('number', cliente.endereco_numero || '');
-        onInputChange('complement', cliente.complemento || '');
-        onInputChange('neighborhood', cliente.bairro || '');
-        onInputChange('city', cliente.cidade || '');
-        onInputChange('state', cliente.estado || '');
-        onInputChange('zipCode', cliente.cep ? formatZipCode(cliente.cep) : '');
-        toast.success(data.found ? 'Cliente encontrado!' : 'Dados carregados', { description: data.found ? 'Seus dados foram carregados do cadastro existente.' : 'Dados da empresa carregados. Complete o cadastro.' });
-      } else {
-        setOmieCliente(null);
-        toast.success('Novo cadastro', { description: 'Preencha seus dados para criar uma conta.' });
-      }
-      setSignupStep('form');
-    } catch (error) {
-      console.error('Erro ao verificar documento:', error);
-      toast.error('Erro ao verificar documento', { description: 'Não foi possível verificar o documento. Tente novamente.' });
-    } finally {
-      setIsCheckingDocument(false);
-    }
+    toast.success('Novo cadastro', { description: 'Preencha seus dados para criar uma conta.' });
+    setSignupStep('form');
   };
 
   const handleFormSubmit = (e: React.FormEvent) => {
@@ -158,15 +116,13 @@ export function SignupForm({ formData, onInputChange, isLoading, onFinalSubmit, 
               <FileText className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
               <Input id="document" type="text" placeholder="000.000.000-00" value={formData.document}
                 onChange={(e) => onInputChange('document', e.target.value)}
-                className={cn('pl-10', errors.document && 'border-destructive')}
-                disabled={isCheckingDocument} maxLength={18} />
+                className={cn('pl-10', errors.document && 'border-destructive')} maxLength={18} />
             </div>
             {errors.document && <p className="text-xs text-destructive mt-1">{errors.document}</p>}
-            <p className="text-xs text-muted-foreground mt-2">Verificaremos se você já possui cadastro</p>
           </div>
           <Button type="button" className="w-full h-12 text-base font-semibold shadow-glow"
-            disabled={isCheckingDocument || !formData.document} onClick={checkDocumentInOmie}>
-            {isCheckingDocument ? (<><Loader2 className="w-5 h-5 mr-2 animate-spin" />Verificando...</>) : 'Continuar'}
+            disabled={!formData.document} onClick={avancarParaOFormulario}>
+            Continuar
           </Button>
         </div>
       )}
@@ -185,7 +141,6 @@ export function SignupForm({ formData, onInputChange, isLoading, onFinalSubmit, 
               </div>
             </div>
             {omieCliente && <p className="text-xs text-primary mt-1">✓ Cliente existente no Omie</p>}
-            {cnaeDescricao && <p className="text-xs text-muted-foreground mt-1">CNAE: {cnae} - {cnaeDescricao}</p>}
             <p className="text-xs text-status-success mt-1">✓ Frete gratuito em todos os pedidos</p>
           </div>
 
