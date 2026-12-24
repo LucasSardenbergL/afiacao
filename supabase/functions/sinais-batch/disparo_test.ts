@@ -32,7 +32,10 @@ function igual(a: unknown, b: unknown, m: string) {
 
 // deno-lint-ignore no-explicit-any
 (Deno as any).serve = (h: typeof handler) => { handler = h; return {}; };
+// `_shared/auth.ts` lê o ambiente já na importação, e a suíte do CI roda sem `--allow-env`.
+Deno.env.get = (k: string) => ENV[k];
 await import("./index.ts");
+Deno.env.get = envReal;
 // deno-lint-ignore no-explicit-any
 (Deno as any).serve = serveReal;
 

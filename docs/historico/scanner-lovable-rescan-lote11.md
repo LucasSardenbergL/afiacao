@@ -28,3 +28,7 @@ Quando a telefonia voltar (última ligação em 09/06/2026): 4 avisos de `call_l
 - **`omie-sonda-recebimento`:** já é só master desde o lote 10.
 - **`kb_documents`:** já corrigido; a policy exige `created_by = auth.uid()` na inserção e na edição.
 - **Nota de outro armazém, busca na URL, execução registrada pelo próprio usuário, campo extra em item de OS:** risco baixo, sem efeito em dinheiro nem dado novo a quem já é da equipe.
+
+## Painel
+
+Por ordem do founder, 19 aceitos com motivo: os 17 de "Sem mudança" que não são correção e os 2 já corrigidos (`omie-sonda-recebimento`, `kb_documents`). Ficaram 10 ativos: os 3 deste lote (saem no próximo scan), 3 para 26/12 e 4 da telefonia.
