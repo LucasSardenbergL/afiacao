@@ -35,8 +35,10 @@ export const respostaSonda = criarRespostaSonda("sayerlack-captura-precos");
  *
  * `v1.4-espera-loader`: login e Novo Pedido esperam o div#loader do portal sair de cima antes do clique (2026-12-24:
  * 2 de 2 capturas morriam no login com "Node is covered by <div#loader>").
+ *
+ * `v1.5-le-item-escolhido`: a conferência do item lê só a opção escolhida da linha, não a lista inteira de produtos.
  */
-export const VERSAO = "v1.4-espera-loader";
+export const VERSAO = "v1.5-le-item-escolhido";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

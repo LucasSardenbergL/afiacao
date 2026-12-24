@@ -166,7 +166,14 @@ export default async ({ page, context }) => {
       if (input && typeof input.value === 'string' && input.value.trim() !== '') return input.value.trim();
       return (td.innerText || '').trim();
     }
-    var textoLinha = (tr.innerText || '');
+    // O innerText de um <select> traz TODAS as opções: o catálogo inteiro entrava no texto e o corte de 600 letras jogava
+    // fora o item escolhido, que vem no fim (captura de 2026-12-24, 2 de 2 recusadas). Pior sem o corte: qualquer SKU
+    // "conferiria". Aqui a lista sai, e só a opção ESCOLHIDA volta abaixo.
+    var textoLinha = tds.map(function(td) {
+      var copia = td.cloneNode(true);
+      Array.from(copia.querySelectorAll('select, script, style')).forEach(function(el) { el.remove(); });
+      return (copia.textContent || '').trim();
+    }).join(' ');
     Array.from(tr.querySelectorAll('input, select')).forEach(function(el) {
       if (typeof el.value === 'string') textoLinha += ' ' + el.value;
       if (el.tagName === 'SELECT' && el.selectedOptions && el.selectedOptions.length) {
