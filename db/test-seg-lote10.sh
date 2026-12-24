@@ -93,7 +93,7 @@ semeia route_contact_log farmer_id $F $C1; semeia route_contact_log farmer_id $G
 A1=00000000-0000-0000-0000-00000000ad01; A2=00000000-0000-0000-0000-00000000ad02
 semeia addresses user_id $C1 $C1; R -c "UPDATE public.addresses SET id = '$A1' WHERE user_id = '$C1'"
 semeia addresses user_id $C2 $C2; R -c "UPDATE public.addresses SET id = '$A2' WHERE user_id = '$C2'"
-for u in $D $F; do semeia standard_processes created_by $u $C1; R -c "UPDATE public.standard_processes SET status = 'draft' WHERE created_by = '$u'"; done
+for u in $D $F; do semeia standard_processes created_by "$u" $C1; R -c "UPDATE public.standard_processes SET status = 'draft' WHERE created_by = '$u'"; done
 semeia recurring_schedules user_id $C1 $C1; R -c "UPDATE public.recurring_schedules SET address_id = '$A1'"
 semeia cliente_grupos created_by $G $C1; semeia cliente_grupo_membros confirmed_by $G $C1
 semeia pedidos_programados created_by $G $C1
