@@ -22,7 +22,7 @@ export const respostaSonda = criarRespostaSonda("cmc-snapshot-backfill");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
 // v1.1 (2026-11-28, item 6 da DRE): grava também o nSaldo (cmc_snapshot.saldo) da mesma dDataPosicao.
-export const VERSAO = "v1.1-saldo-historico";
+export const VERSAO = "v1.2-humano-so-master";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

@@ -1,0 +1,147 @@
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+vi.mock('@/integrations/supabase/client', () => ({ supabase: { rpc: vi.fn(), from: vi.fn() } }));
+
+import { supabase } from '@/integrations/supabase/client';
+import { lerRecompradas, textoRecomprado } from '../falha-recomprada';
+import { acaoLinhaAtencao, interpretarRespostaDisparo } from '../shared';
+import { rejeitarPedidos } from '../rejeitar-pedido';
+import { PedidoRow } from '../PedidoRow';
+import { AbaixoMinimoCard } from '../AbaixoMinimoCard';
+import type { PedidoSugerido } from '../types';
+
+const rpc = vi.mocked(supabase.rpc) as unknown as Mock<(...a: unknown[]) => unknown>;
+const from = vi.mocked(supabase.from) as unknown as Mock<(...a: unknown[]) => unknown>;
+const TRAVA = { pedido_id: 501, bloqueado: true, pedidos_novos: [777], skus: ['7614'] };
+const LIVRE = { pedido_id: 501, bloqueado: false, pedidos_novos: [], skus: [] };
+let recompra: { data: unknown; error: unknown };
+let status: string;
+
+beforeEach(() => {
+  recompra = { data: [TRAVA], error: null };
+  status = 'falha_envio';
+  from.mockReset().mockImplementation(() => {
+    const q: Record<string, unknown> = {};
+    for (const m of ['select', 'order', 'range', 'eq']) q[m] = () => q;
+    q.in = () => Promise.resolve({ data: [{ id: 501, status }], error: null });
+    q.then = (ok: (r: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(ok);
+    return q;
+  });
+  rpc.mockReset().mockImplementation((nome) => {
+    if (nome === 'reposicao_falha_recomprada') {
+      const pagina = { order: () => pagina, range: () => Promise.resolve(recompra) };
+      return pagina;
+    }
+    if (nome === 'cancelar_pedido_sugerido') return Promise.resolve({ data: { status: 'ok' }, error: null });
+    return Promise.resolve({ data: [], error: null });
+  });
+});
+
+const ped = (p: Partial<PedidoSugerido> = {}) =>
+  ({ id: 501, status: 'falha_envio', fornecedor_nome: 'FORN F', num_skus: 1, valor_total: 100, data_ciclo: '2026-12-01', ...p }) as unknown as PedidoSugerido;
+const GATE = { resposta_canal: { gate: 'minimo_faturamento' } } as unknown as Partial<PedidoSugerido>;
+
+describe('leitura da trava', () => {
+  it('devolve só os travados', async () => {
+    recompra.data = [TRAVA, { ...LIVRE, pedido_id: 502 }];
+    expect(await lerRecompradas([501, 502])).toEqual({ 501: { pedidosNovos: [777], skus: ['7614'] } });
+  });
+  it('pedido ausente na resposta ou erro ⇒ lança, nunca "livre"', async () => {
+    recompra = { data: [], error: null };
+    await expect(lerRecompradas([501])).rejects.toThrow('não consegui conferir se o pedido #501');
+    recompra = { data: null, error: new Error('rls') };
+    await expect(lerRecompradas([501])).rejects.toMatchObject({
+      message: expect.stringContaining('página 0 (0-999) falhou'),
+      cause: expect.objectContaining({ message: 'rls' }),
+    });
+  });
+  it('texto no singular e no plural', () => {
+    expect(textoRecomprado({ pedidosNovos: [777] })).toBe('Já recomprado no pedido #777');
+    expect(textoRecomprado({ pedidosNovos: [777, 778] })).toBe('Já recomprado nos pedidos #777, #778');
+  });
+});
+
+describe('ação e resposta do disparo', () => {
+  it('recomprado vence o disparo, o override do mínimo e a recusa definitiva', () => {
+    const p = { status: 'falha_envio', status_envio_portal: 'nao_aplicavel' as const, resposta_canal: null };
+    expect(acaoLinhaAtencao(p, true, true)).toBe('cancelar');
+    expect(acaoLinhaAtencao({ ...p, resposta_canal: { gate: 'minimo_faturamento' } }, true, true)).toBe('cancelar');
+    expect(acaoLinhaAtencao({ ...p, status_envio_portal: 'erro_nao_retentavel' }, true, true)).toBe('cancelar');
+    expect(acaoLinhaAtencao(p, true, false)).toBe('disparar');
+  });
+  it('a recusa do servidor vira aviso com o pedido novo', () => {
+    const r = interpretarRespostaDisparo({ disparados: 0, falhas: 0, recomprado_em_outro_pedido: 1, pedidos_novos: [777] }, 501);
+    expect(r.tone).toBe('warning');
+    expect(r.message).toContain('já recomprado no pedido #777');
+  });
+});
+
+describe('cancelar um pedido em falha', () => {
+  const opts = { usuario: 'a@b.c', justificativa: 'x', via: 'falha_recomprada' as const };
+  const cancelou = () => rpc.mock.calls.some(([n]) => n === 'cancelar_pedido_sugerido');
+  it('cancela quando o banco confirma a recompra', async () => {
+    expect((await rejeitarPedidos([ped()], opts)).rejeitados).toEqual([501]);
+    expect(cancelou()).toBe(true);
+  });
+  it('não cancela se o banco não confirma, se a leitura falha ou se o status mudou', async () => {
+    recompra = { data: [LIVRE], error: null };
+    expect((await rejeitarPedidos([ped()], opts)).pulados).toHaveLength(1);
+    recompra = { data: null, error: new Error('caiu') };
+    expect((await rejeitarPedidos([ped()], opts)).falhas).toHaveLength(1);
+    recompra = { data: [TRAVA], error: null };
+    status = 'aprovado_aguardando_disparo';
+    expect((await rejeitarPedidos([ped()], opts)).pulados).toHaveLength(1);
+    expect(cancelou()).toBe(false);
+  });
+  it('a via individual segue recusando falha_envio', async () => {
+    expect((await rejeitarPedidos([ped()], { ...opts, via: 'individual' })).pulados).toHaveLength(1);
+    expect(cancelou()).toBe(false);
+  });
+});
+
+describe('na tela', () => {
+  const linha = (props: Partial<Parameters<typeof PedidoRow>[0]>) => {
+    const onCancelar = vi.fn();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <table><tbody>
+          <PedidoRow p={ped()} onVerDetalhes={() => {}} onCancelar={onCancelar} onVerPortal={() => {}} onDisparar={() => {}}
+            onDispararIgnorandoMinimo={() => {}} disparando={false} {...props} />
+        </tbody></table>
+      </QueryClientProvider>,
+    );
+    return onCancelar;
+  };
+  const R = { pedidosNovos: [777], skus: ['7614'] };
+
+  it('recomprado: avisa, oferece Cancelar e esconde os dois disparos', () => {
+    const onCancelar = linha({ recompra: R, p: ped(GATE) });
+    expect(screen.getByText('Já recomprado no pedido #777')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /dispar/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar pedido' }));
+    expect(onCancelar).toHaveBeenCalledTimes(1);
+  });
+  it('falha sem recompra: Re-disparar como sempre, sem Cancelar', () => {
+    linha({});
+    expect(screen.getByRole('button', { name: 'Re-disparar' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancelar pedido' })).toBeNull();
+  });
+  it('só leitura: avisa, sem Cancelar', () => {
+    linha({ recompra: R, somenteLeitura: true });
+    expect(screen.getByText('Já recomprado no pedido #777')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancelar pedido' })).toBeNull();
+  });
+  it('card do mínimo: o travado troca "Disparar mesmo assim" por Cancelar; o outro não muda', () => {
+    const onCancelar = vi.fn();
+    render(
+      <AbaixoMinimoCard pedidos={[ped(GATE), ped({ ...GATE, id: 502 })]} podeOverride onDetalhes={() => {}} onOverride={() => {}}
+        disparandoLinha={() => false} recompradas={{ 501: R }} onCancelar={onCancelar} />,
+    );
+    fireEvent.click(screen.getByText(/Barrados pelo mínimo/));
+    expect(screen.getAllByRole('button', { name: /Disparar mesmo assim/ })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+    expect(onCancelar.mock.calls[0][0].id).toBe(501);
+  });
+});

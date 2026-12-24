@@ -33,6 +33,10 @@ const EDGES: { nome: string; acao: string; corpo: unknown; ia?: boolean; cronBar
   { nome: "omie-sync-pedidos-compra", acao: "sincronizar os pedidos de compra", corpo: { empresa: "OBEN", dias: 1 } },
   { nome: "omie-sync-vendas-items", acao: "sincronizar os itens de venda", corpo: { empresa: "OBEN", dias: 1 } },
   { nome: "omie-sync-sku-items", acao: "sincronizar os itens por SKU", corpo: { empresa: "OBEN", dias: 1 } },
+  // Lote 11 do scanner (24/12/2026): escrita ou processamento em massa que nenhuma tela chama.
+  { nome: "cmc-snapshot-backfill", acao: "regravar o histórico de custo", corpo: { modo: "grade", account: "vendas" } },
+  { nome: "reposicao-depara-sayerlack-auto", acao: "gravar o de-para", corpo: {} },
+  { nome: "sinais-batch", acao: "analisar as ligações", corpo: {} },
   { nome: "carteira-positivacao-snapshot", acao: "regravar o retrato mensal", corpo: { mes: "2026-01-01" } },
   // Os dois abaixo só têm gate no ramo que escreve; o corpo é o do ramo (no monthly-report, por omissão).
   { nome: "monthly-report", acao: "enviar", corpo: {} },
