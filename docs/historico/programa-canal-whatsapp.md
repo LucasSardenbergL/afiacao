@@ -206,3 +206,4 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - *Fim da fila só para falha que pode ser do cliente:* acesso recusado, teto diário, template inativo e gravação no banco não tiram a vez. Na reserva, só erro de conexão, contenção ou sem código é geral; `22023` pode ser permanente do cliente e o manda para o fim. Falha de leitura numa simulação só vale para outra simulação.
 - *Cidade que não grava na vaga para o lote*, como a cotação que não grava.
 - *De propósito:* `conflito_payload` segue fora da conta de falhas seguidas (é sempre de um cliente); recusa do provedor cuja finalização não grava continua sem aviso no ledger do motor (a edge de envio loga).
+- 🧾 **DÍVIDA:** #4809 `sem-codex` (Caminho B do founder, junto com o #4804, em 2026-12-24); mesma revisão retroativa, a partir de 26/12 18:50, antes de ligar `envio_ativo`.
