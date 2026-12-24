@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-23T16:05:28.782Z",
-  "sourceHead": "6164abd3117c7d1e934bf42733b6fb2e03f04a6f",
+  "medidoEm": "2026-12-23T16:55:25.766Z",
+  "sourceHead": "f6074152f64ab33a22a4e8ca57b95450f2a453be",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -29,37 +29,12 @@
     },
     "audit": {
       "script": "authz:audit:prod",
-      "exit": 1,
-      "resumo": "authz:audit:prod — 4 divergência(s).",
+      "exit": 0,
+      "resumo": "✅ gate do manifest vale no corpo VIVO das 43 funções, e as 0 reescritas baselinadas batem no md5 de prod.",
       "denominador": "🔎 authz:audit:prod — 44 definição(ões) lida(s) para 43 chave(s) do manifest.",
       "contratoFingerprint": "b4a98226dfb4ee043a6ed03c89eb261dc3e764049b6788f58ebc9f331243d76f",
       "auditorFingerprint": "8243bb07ec22b02ca36694989777a7859c086994435fe38f9e48b649907e8909",
-      "achados": [
-        {
-          "id": "ba08b5d5e2ed7c2c",
-          "linha": "❌ GATE_VIVO_FALHOU: consolidar_demanda_sku(text,text,text) — falta cap_compras_escrever",
-          "primeiraVez": "2026-12-23",
-          "ultimaVez": "2026-12-23"
-        },
-        {
-          "id": "b0313cb85ee1a527",
-          "linha": "❌ GATE_VIVO_FALHOU: promover_candidato_primeira_compra(text,bigint) — falta cap_compras_escrever",
-          "primeiraVez": "2026-12-23",
-          "ultimaVez": "2026-12-23"
-        },
-        {
-          "id": "041d5b9f51c1dca1",
-          "linha": "❌ GATE_VIVO_FALHOU: converter_sugestao_em_campanha_flat(bigint,numeric,numeric,text,date,text,text,text,text) — falta cap_compras_escrever",
-          "primeiraVez": "2026-12-23",
-          "ultimaVez": "2026-12-23"
-        },
-        {
-          "id": "18a126f5c036afbc",
-          "linha": "❌ GATE_VIVO_FALHOU: reposicao_sincronizar_embalagem_wp(text) — falta cap_compras_escrever",
-          "primeiraVez": "2026-12-23",
-          "ultimaVez": "2026-12-23"
-        }
-      ]
+      "achados": []
     },
     "claudeRo": {
       "script": "authz:claude-ro:prod",
@@ -83,7 +58,7 @@
       "script": "deriva:corpo:prod",
       "exit": 1,
       "resumo": "deriva-corpo — 2 divergência(s) em prod (2 SEM_PAR) — ver as linhas ❌",
-      "denominador": "🔎 deriva-corpo — 805 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@2d608c6be (fetch ok) · prod 2026-12-23 16:06:03.561634Z",
+      "denominador": "🔎 deriva-corpo — 806 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@f6074152f (fetch ok) · prod 2026-12-23 16:56:00.182184Z",
       "contratoFingerprint": "f6f2be9edb25393a61bb3895a5995c8aea9d23dd64b9104bb59dcc9df848169b",
       "auditorFingerprint": "7764343ba1885e8e089dbb3d983d58745313d0d5c10e5890cb624d1b8eb31af6",
       "achados": [

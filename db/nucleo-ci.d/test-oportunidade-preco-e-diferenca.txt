@@ -1,0 +1,3 @@
+# O aumento evitado não baixa o preço do pedido de oportunidade, e a compra anterior desconta da nova (compra só a
+# diferença). Controle ANTES mostra o defeito; 13 sabotagens INLINE com o estado real ao fim.
+db/test-oportunidade-preco-e-diferenca.sh 34

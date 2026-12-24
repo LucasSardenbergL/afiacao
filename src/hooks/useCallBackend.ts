@@ -5,8 +5,7 @@ import { useWebRTCCall, useWebRTCCallOpcional } from '@/hooks/useWebRTCCall';
  *
  * WebRTC in-browser é o ÚNICO caminho ativo: o vendedor liga direto pelo navegador
  * (grava + copiloto/transcrição ao vivo, funciona no celular). O click-to-call da
- * Nvoip foi DESCONTINUADO da interface — `useNvoipCall`/`NvoipDialer` viram código
- * dormente (mantidos por ora p/ revert fácil; remoção futura como faxina).
+ * Nvoip foi removido, e a edge `nvoip-calls` está desligada (410) desde 2026-12-23.
  *
  * Mantém o campo `backend` no retorno por compatibilidade com os consumidores
  * (CallDialerView, FarmerCalls) que checam 'webrtc' | 'nvoip'.

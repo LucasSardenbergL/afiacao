@@ -94,6 +94,10 @@ Deno.test("desfecho: só libera o que provadamente não saiu (teto, template ina
   eq(desfechoDoEnvio(429, { error: "teto_diario" }), { desfecho: null, motivo: "teto_diario" });
   // virada do dia na reserva: motivo PRÓPRIO, retentável (não fingir teto estourado)
   eq(desfechoDoEnvio(429, { error: "virada_do_dia" }), { desfecho: null, motivo: "virada_do_dia" });
+  // falha antes da reserva, provada pela edge: o próximo ciclo tenta. Sem a marca, 500 segue terminal.
+  eq(desfechoDoEnvio(500, { error: "falha ao ler carteira", nada_reservado: true }), { desfecho: null, motivo: "antes_da_reserva" });
+  eq(desfechoDoEnvio(500, { error: "falha ao reservar envio" }), { desfecho: "falhou", motivo: "http_500: falha ao reservar envio" });
+  eq(desfechoDoEnvio(500, { error: "x", nada_reservado: "true" }), { desfecho: "falhou", motivo: "http_500: x" });
   eq(desfechoDoEnvio(409, { error: "template inativo (aguardando aprovação Meta?)" }), { desfecho: null, motivo: "template_inativo" });
 });
 

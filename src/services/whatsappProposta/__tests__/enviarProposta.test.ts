@@ -219,6 +219,24 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
     expect(calls.inserts).toHaveLength(0);
   });
 
+  it.each([
+    ['prazo_divergente', undefined, 'recarregue a página e recote'],
+    ['data_divergente', 'o dia virou durante o envio', 'o dia virou durante o envio'], // o detail da edge vence
+    ['conversa_sem_cliente', undefined, 'não está ligada a nenhum cliente'],
+    ['motivo_novo', undefined, 'nada foi enviado — avise a gestão (código: motivo_novo)'], // desconhecido: texto legível + código
+  ])('409 vaga_recusada/%s → diz o motivo e nada é gravado', async (motivo, detail, esperado) => {
+    const { sb, calls } = mkSb({
+      invoke: { data: null, error: edgeErrorCtx(409, { error: 'vaga_recusada', motivo, detail }) },
+    });
+    const r = await enviarProposta(baseParams(sb));
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.motivo).toBe('edge');
+      expect(r.detalhe).toContain(esperado);
+    }
+    expect(calls.inserts).toHaveLength(0);
+  });
+
   it('409 opt_out → erro claro, NADA gravado (LGPD enforced na edge)', async () => {
     const { sb, calls } = mkSb({
       invoke: { data: null, error: edgeErrorCtx(409, { error: 'opt_out', detail: 'cliente pediu PARAR' }) },
@@ -227,18 +245,104 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.motivo).toBe('edge');
-      expect(r.detalhe).toContain('opt_out');
+      expect(r.detalhe).toContain('PARAR');
     }
     expect(calls.inserts).toHaveLength(0);
   });
 
-  it('edge falha (502) → não grava orçamento (proposta NÃO saiu)', async () => {
-    const { sb, calls } = mkSb({
-      invoke: { data: null, error: edgeErrorCtx(502, { error: 'send_failed', status: 502 }) },
-    });
+  // Corpo REAL do 502: `detail` é o JSON do provedor (OBJETO). A tela mostrava "send_failed — [object Object]".
+  const DETALHE_PROVEDOR = { error: { message: '(#131008) Required parameter is missing', code: 131008 } };
+  const recusar = async (status: number, body: unknown) => {
+    const { sb, calls } = mkSb({ invoke: { data: null, error: edgeErrorCtx(status, body) } });
     const r = await enviarProposta(baseParams(sb));
-    expect(r.ok).toBe(false);
+    expect(calls.invokes).toHaveLength(1); // nunca reenvia sozinho
     expect(calls.inserts).toHaveLength(0);
+    if (r.ok) throw new Error('recusa virou sucesso');
+    expect(r.detalhe).not.toContain('[object');
+    return r;
+  };
+
+  it('502 send_failed (recusa provada) → diz que não saiu, sem objeto na tela', async () => {
+    const r = await recusar(502, { error: 'send_failed', status: 400, detail: DETALHE_PROVEDOR });
+    expect(r.motivo).toBe('edge');
+    expect(r.detalhe).toContain('o WhatsApp recusou a mensagem e ela não foi enviada');
+  });
+
+  it.each([
+    ['objeto do provedor', DETALHE_PROVEDOR],
+    ['corpo ilegível (null)', null],
+    ['texto da edge', 'falha de rede ao enviar — confira antes de reenviar'],
+  ])('502 send_incerto com detail = %s → pode ter saído; não é "recusado" nem sugere reenvio', async (_nome, detail) => {
+    const r = await recusar(502, { error: 'send_incerto', status: 500, detail });
+    expect(r.motivo).toBe('incerto');
+    expect(r.detalhe).toContain('pode ter saído');
+    expect(r.detalhe).toContain('confira no WhatsApp do cliente');
+    expect(r.detalhe).not.toMatch(/tente de novo|não foi enviada|recusou/);
+  });
+
+  it.each([
+    // o que a send-template devolve por conta própria (index.ts)
+    [500, { error: 'falha ao ler template', nada_reservado: true }, 'nada foi enviado'],
+    [500, { error: 'falha ao conferir opt-out', nada_reservado: true, detail: 'canceling statement' }, 'nada foi enviado'],
+    [500, { error: 'falha ao reservar envio', detail: 'reserva ambígua' }, 'nada foi enviado'],
+    [429, { error: 'virada_do_dia', detail: 'x' }, 'o dia virou'],
+    [429, { error: 'teto_diario', detail: 'x' }, 'limite diário de mensagens'],
+    [429, { error: 'cap_meta', detail: 'x' }, 'limite diário de destinatários'],
+    [409, { error: 'conflito_payload', detail: 'x' }, 'outro telefone ou conversa'],
+    [409, { error: 'template inativo (aguardando aprovação Meta?)' }, 'ainda não foi aprovado'],
+    [404, { error: 'template não encontrado' }, 'não está cadastrado'],
+    [404, { error: 'conversa não encontrada' }, 'conversa'],
+    [400, { error: 'telefone inválido' }, 'telefone'],
+    [400, { error: 'telefone da conversa ilegível' }, 'telefone'],
+    [400, { error: 'template exige 3 parâmetro(s) de body; recebeu 2' }, 'a mensagem ficou incompleta'],
+    [400, { error: 'parâmetro 1 vazio pós-sanitize' }, 'a mensagem ficou incompleta'],
+    [401, { error: 'Unauthorized' }, 'entre de novo'],
+    [401, { error: 'Forbidden' }, 'entre de novo'],
+    // motivos da reserva (whatsapp_template_reservar e as funções que ela chama)
+    ...([
+      ['sem_consentimento_ofertas', 'não autorizou receber ofertas'],
+      ['opt_out', 'PARAR'],
+      ['opt_out_cliente', 'PARAR'],
+      ['proposta_incerta_em_voo', 'sem confirmação de envio'],
+      ['cliente_divergente', 'outro cliente'],
+      ['destino_divergente', 'número brasileiro'],
+      ['conversa_divergente', 'não é o desta conversa'],
+      ['origem_incompativel', 'avise a gestão'],
+      ['inbound_nao_reconciliado', 'ainda não foi liberado'],
+      ['parada_sem_telefone', 'ainda não processada'],
+      ['parada_sem_fato', 'ainda não processada'],
+      ['parada_sem_fato_cliente', 'ainda não processada'],
+      ['telefone_ilegivel', 'telefone'],
+      ['linha_incoerente', 'autorização'],
+    ] as const).map(([motivo, trecho]) => [409, { error: 'vaga_recusada', motivo }, trecho] as const),
+  ] as Array<[number, Record<string, unknown>, string]>)('%i %j → texto em português, sem o código', async (status, body, trecho) => {
+    const r = await recusar(status, body);
+    expect(r.motivo).toBe('edge');
+    expect(r.detalhe).toContain(trecho);
+    expect(r.detalhe).not.toMatch(/[a-z]_[a-z]|código:/); // nenhum código interno na tela
+  });
+
+  it.each([
+    ['código novo da edge', { error: 'coisa_nova', detail: { a: 1 } }, '(código: coisa_nova)'],
+    ['error que não é texto', { error: { code: 1 } }, 'sem resposta reconhecível'],
+    ['corpo sem error', {}, 'sem resposta reconhecível'],
+    ['corpo não-JSON', null, 'sem resposta reconhecível'],
+  ])('resposta desconhecida (%s) → texto legível que não afirma que nada saiu', async (_nome, body, trecho) => {
+    const r = await recusar(500, body);
+    expect(r.motivo).toBe('incerto');
+    expect(r.detalhe).toContain(trecho);
+    expect(r.detalhe).toContain('confira no WhatsApp do cliente');
+  });
+
+  it('nada_reservado só vale como prova quando é true: 500 com a frase de falha sem a marca não some com a dúvida', async () => {
+    const r = await recusar(500, { error: 'falha nova', nada_reservado: 'sim' });
+    expect(r.motivo).toBe('incerto');
+  });
+
+  it('nada_reservado: true com frase desconhecida → nada foi enviado, pode tentar de novo', async () => {
+    const r = await recusar(500, { error: 'falha nova', nada_reservado: true });
+    expect(r.motivo).toBe('edge');
+    expect(r.detalhe).toContain('nada foi enviado');
   });
 
   it('mensagem enviada mas INSERT falha (não-23505) → ok com orcamentoErro (não mentir que o envio falhou)', async () => {

@@ -1,6 +1,5 @@
 // Dialog de preço manual de embalagem (do portal Sayerlack).
-// Compartilhado entre o EmbalagemPanel (modal de pedido sugerido) e a tela avulsa
-// de consulta de compra manual (AdminReposicaoEmbalagem).
+// Usado pela tela de consulta de compra manual (AdminReposicaoEmbalagem).
 // Spec: docs/superpowers/specs/2026-06-04-embalagem-economica-design.md
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -54,7 +53,6 @@ export function PrecoEmbalagemDialog({
       toast.success('Preços atualizados');
       // cobre os dois consumidores (tela avulsa + card do pedido)
       qc.invalidateQueries({ queryKey: ['embalagem-consulta'] });
-      qc.invalidateQueries({ queryKey: ['embalagem-pedido'] });
       onOpenChange(false);
       setPrecos({});
     },

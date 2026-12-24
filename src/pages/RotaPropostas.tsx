@@ -214,6 +214,8 @@ function PainelRevisao({ rev, onEnviar, enviando, jaEnviada }: {
   );
 }
 
+const AVISO_DIA_VELHO = 'O dia virou e esta tela ainda está no dia anterior — ela se atualiza em até 1 minuto. Se não mudar, recarregue a página.';
+
 function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo: PrazoEntrega; dia: string }) {
   const [aberto, setAberto] = useState(false);
   const { data, isLoading, status, fetchStatus, refetch } = usePropostaPreview(cliente.customerUserId, { enabled: aberto });
@@ -229,6 +231,11 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
   const cotar = async () => {
     // só sobre uma leitura PRONTA: com o refetch em falha, `data` é a cesta ANTIGA
     if (!data || estadoPreview !== 'pronta') return;
+    // a tela ainda não percebeu a virada (aparelho recém-acordado): cotar agora montaria a revisão com o prazo de ontem
+    if (hojeSP() !== dia) {
+      toast.warning(AVISO_DIA_VELHO);
+      return;
+    }
     setCotando(true);
     try {
       const r = await cotarProposta(data, cliente, prazo, dia);
@@ -279,6 +286,8 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
         track('whatsapp.proposta_enviada', { jaEnviada: r.jaEnviada, comOrcamento: !!r.orcamentoId });
       } else if (r.motivo === 'envio_em_andamento') {
         toast.warning(r.detalhe);
+      } else if (r.motivo === 'incerto') {
+        toast.warning('Envio sem confirmação: ' + r.detalhe); // pode ter saído: nunca "recusado"
       } else {
         toast.error(r.motivo === 'travada' ? 'Proposta travada: ' + r.detalhe : 'Envio recusado: ' + r.detalhe);
       }

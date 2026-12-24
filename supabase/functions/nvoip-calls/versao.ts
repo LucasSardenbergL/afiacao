@@ -16,8 +16,8 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 export const respostaSonda = criarRespostaSonda("nvoip-calls");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.3-numero-destino-validado";
+export const VERSAO = "v2.0-desligada";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
-  "esta edge origina ligação telefônica e opera credenciais na central Nvoip";
+  "esta edge está desligada (410) e não faz nada; um bundle anterior ao v2.0 origina ligação telefônica";

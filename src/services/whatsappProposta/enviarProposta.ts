@@ -52,11 +52,15 @@ export interface EnviarPropostaParams {
 
 export type EnviarPropostaResult =
   | { ok: true; conversationId: string; jaEnviada: boolean; orcamentoId: string | null; orcamentoErro: string | null }
-  | { ok: false; motivo: 'travada' | 'edge' | 'envio_em_andamento'; detalhe: string };
+  // 'incerto' = a mensagem PODE ter saído: a tela não pode dizer "recusado" nem sugerir reenvio.
+  | { ok: false; motivo: 'travada' | 'edge' | 'envio_em_andamento' | 'incerto'; detalhe: string };
 
+/** Corpo de erro da edge como ele CHEGA: `detail` do 502 é o JSON do provedor (objeto), não texto. */
 interface EdgeErrorBody {
-  error?: string;
-  detail?: string;
+  error?: unknown;
+  detail?: unknown;
+  motivo?: unknown;
+  nada_reservado?: unknown;
   existing?: { id?: string; status?: string; wa_message_id?: string | null };
 }
 
@@ -72,6 +76,83 @@ async function lerCorpoErroEdge(err: unknown): Promise<EdgeErrorBody | null> {
   } catch {
     return null; // corpo não-JSON — fallback genérico
   }
+}
+
+const DIA_VIROU = 'o prazo de entrega não vale mais para hoje — recarregue a página e recote';
+const PEDIU_PARAR = 'o cliente pediu PARAR e não recebe mais mensagens automáticas';
+const TELEFONE_INVALIDO = 'o telefone de destino não é um número brasileiro válido — confira o cadastro e recote';
+const SEM_ACESSO = 'sua sessão expirou ou não tem permissão de envio — entre de novo e recote';
+const MENSAGEM_PARADA = 'há mensagem recebida ainda não processada, e ela pode ser um pedido de PARAR — avise a gestão';
+
+/**
+ * `vaga_recusada`: nada saiu. Motivos da RPC whatsapp_template_reservar (e das funções que ela chama) que alcançam o
+ * envio MANUAL de proposta. Os do motor de rota e os do aviso de pedido não chegam aqui e caem no texto genérico.
+ */
+const TEXTO_RECUSA: ReadonlyMap<string, string> = new Map([
+  ['prazo_divergente', DIA_VIROU],
+  ['data_divergente', DIA_VIROU],
+  ['proposta_incerta_em_voo', 'outra proposta a este cliente está sem confirmação de envio nas últimas 24 h — confira no WhatsApp dele antes de tentar de novo'],
+  ['conversa_sem_cliente', 'a conversa deste telefone não está ligada a nenhum cliente — avise a gestão'],
+  ['conversa_divergente', 'o telefone de destino não é o desta conversa — recarregue a página e recote'],
+  ['cliente_divergente', 'a conversa deste telefone está ligada a outro cliente — avise a gestão'],
+  ['destino_divergente', TELEFONE_INVALIDO],
+  ['telefone_ilegivel', TELEFONE_INVALIDO],
+  ['sem_consentimento_ofertas', 'o cliente ainda não autorizou receber ofertas neste telefone — registre a autorização na ficha do cliente antes de enviar'],
+  ['opt_out', PEDIU_PARAR],
+  ['opt_out_cliente', `${PEDIU_PARAR} (o pedido veio de outro telefone dele)`],
+  ['origem_incompativel', 'esta mensagem não pode ser enviada por esta tela — avise a gestão'],
+  ['inbound_nao_reconciliado', 'o envio de propostas ainda não foi liberado — avise a gestão'],
+  ['parada_sem_telefone', MENSAGEM_PARADA],
+  ['parada_sem_fato', MENSAGEM_PARADA],
+  ['parada_sem_fato_cliente', MENSAGEM_PARADA],
+  ['linha_incoerente', 'a autorização registrada para este telefone não bate com as mensagens recebidas — avise a gestão'],
+]);
+
+/** Os outros `error` da edge que PROVAM que nada saiu. `duplicate` é tratado em enviarProposta. */
+const TEXTO_ERRO: ReadonlyMap<string, string> = new Map([
+  ['send_failed', 'o WhatsApp recusou a mensagem e ela não foi enviada — se acontecer de novo, avise a gestão'],
+  ['opt_out', PEDIU_PARAR],
+  ['virada_do_dia', 'o dia virou durante o envio e nada foi enviado — recarregue a página e recote'],
+  ['teto_diario', 'o limite diário de mensagens foi atingido e nada foi enviado — tente amanhã'],
+  ['cap_meta', 'o limite diário de destinatários do WhatsApp foi atingido e nada foi enviado — tente amanhã'],
+  ['conflito_payload', 'já existe uma proposta desta rota para este cliente, feita para outro telefone ou conversa — avise a gestão'],
+  // a edge devolve este 500 antes do POST; repetir é seguro (mesma dedupe), mas a reserva pode ter ficado gravada
+  ['falha ao reservar envio', 'o servidor não confirmou a reserva e nada foi enviado — tente de novo em instantes; se continuar, avise a gestão'],
+  ['template inativo (aguardando aprovação Meta?)', 'o modelo da mensagem ainda não foi aprovado pelo WhatsApp — avise a gestão'],
+  ['template não encontrado', 'o modelo da mensagem não está cadastrado — avise a gestão'],
+  ['conversa não encontrada', 'a conversa deste cliente não foi encontrada — recarregue a página e recote'],
+  ['telefone inválido', TELEFONE_INVALIDO],
+  ['telefone da conversa ilegível', TELEFONE_INVALIDO],
+  ['Unauthorized', SEM_ACESSO],
+  ['Forbidden', SEM_ACESSO],
+]);
+
+const texto = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);
+
+/** Resposta de erro da edge → o que a vendedora lê. Só interpola texto; na dúvida, não afirma que nada saiu. */
+function lerRecusa(corpo: EdgeErrorBody | null): { motivo: 'edge' | 'incerto'; detalhe: string } {
+  const error = texto(corpo?.error);
+  // a edge falhou ANTES da reserva e disse isso (a marca é prova; ver falhaAntesDaReserva na send-template)
+  if (corpo?.nada_reservado === true) {
+    return { motivo: 'edge', detalhe: 'falha no servidor antes do envio — nada foi enviado; tente de novo em instantes' };
+  }
+  if (error === 'vaga_recusada') {
+    const motivo = texto(corpo?.motivo);
+    const detalhe = texto(corpo?.detail) ?? TEXTO_RECUSA.get(motivo ?? '')
+      ?? `o envio foi recusado e nada foi enviado — avise a gestão (código: ${motivo ?? 'vaga_recusada'})`;
+    return { motivo: 'edge', detalhe };
+  }
+  if (error === 'send_incerto') {
+    return { motivo: 'incerto', detalhe: 'o WhatsApp não confirmou: a proposta pode ter saído — confira no WhatsApp do cliente e não reenvie sem conferir' };
+  }
+  const conhecido = TEXTO_ERRO.get(error ?? '');
+  if (conhecido) return { motivo: 'edge', detalhe: conhecido };
+  // 400 de validação dos parâmetros, antes da reserva (o número do parâmetro varia)
+  if (error && /^(templateNome, |template exige |parâmetro \d)/.test(error)) {
+    return { motivo: 'edge', detalhe: 'a mensagem ficou incompleta e nada foi enviado — recote; se continuar, avise a gestão' };
+  }
+  return { motivo: 'incerto', detalhe: `${error ? 'o servidor respondeu algo inesperado' : 'o envio ficou sem resposta reconhecível do servidor'}: `
+    + `a proposta pode ter saído — confira no WhatsApp do cliente e avise a gestão${error ? ` (código: ${error})` : ''}` };
 }
 
 /** Defesa em profundidade: revalida as invariantes money-path independentemente do avaliador. */
@@ -123,7 +204,7 @@ export async function enviarProposta(params: EnviarPropostaParams): Promise<Envi
       const statusSend = corpo.existing?.status ?? null;
       if (statusSend === 'queued') {
         // Outra aba/tentativa está COM o envio em voo agora — não é "já enviada".
-        return { ok: false, motivo: 'envio_em_andamento', detalhe: 'outro envio desta proposta está em andamento — aguarde alguns segundos e recote' };
+        return { ok: false, motivo: 'envio_em_andamento', detalhe: 'outro envio desta proposta está em andamento — aguarde alguns segundos e recote. Se continuar assim por mais de alguns minutos, avise a gestão: a reserva pode ter ficado presa' };
       }
       if (statusSend === 'failed' || statusSend === null) {
         // A edge só devolve 'duplicate' de um 'failed' quando o resultado foi INCERTO (rede caiu,
@@ -141,10 +222,7 @@ export async function enviarProposta(params: EnviarPropostaParams): Promise<Envi
       const orc = await garantirOrcamento(params, conversationId, dedupeKey, { posRetry: true });
       return { ok: true, conversationId, jaEnviada: true, orcamentoId: orc.id, orcamentoErro: orc.erro };
     }
-    const detalhe = corpo?.error
-      ? `${corpo.error}${corpo.detail ? ` — ${corpo.detail}` : ''}`
-      : (error as { message?: string }).message ?? 'falha ao chamar a edge';
-    return { ok: false, motivo: 'edge', detalhe };
+    return { ok: false, ...lerRecusa(corpo) };
   }
 
   const conversationId = (data as { conversationId?: string } | null)?.conversationId;

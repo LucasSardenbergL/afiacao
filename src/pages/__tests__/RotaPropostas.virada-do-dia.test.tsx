@@ -16,6 +16,7 @@ const VIROU = new Date('2026-12-22T03:02:00Z'); // 22/12 00:02 em SP
 const enviarProposta = vi.hoisted(() => vi.fn());
 const diasPedidos = vi.hoisted(() => [] as string[]);
 const warning = vi.hoisted(() => vi.fn());
+const erro = vi.hoisted(() => vi.fn());
 
 const CORPO = 'Olá, {{1}}! Entrega de {{2}}: {{3}}.';
 
@@ -86,17 +87,18 @@ vi.mock('@/queries/useRouteContactList', () => ({
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));
 vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: false }) }));
 vi.mock('@/lib/analytics', () => ({ track: vi.fn(), captureException: vi.fn() }));
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning, message: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: erro, success: vi.fn(), warning, message: vi.fn() } }));
 
 import RotaPropostas from '../RotaPropostas';
 
+const COTAR = { name: /Cotar & revisar envio/ };
 const ENVIAR = { name: /Enviar via WhatsApp/ };
 
 async function cotarNaVespera() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={qc}><RotaPropostas /></QueryClientProvider>);
   fireEvent.click(screen.getByText('Cliente Um'));
-  fireEvent.click(await screen.findByRole('button', { name: /Cotar & revisar envio/ }));
+  fireEvent.click(await screen.findByRole('button', COTAR));
   const botao = await screen.findByRole('button', ENVIAR);
   expect(screen.getByText(/Entrega de amanhã \(22\/12\)/)).toBeTruthy();
   return botao;
@@ -108,6 +110,7 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     vi.setSystemTime(VESPERA);
     enviarProposta.mockReset().mockResolvedValue({ ok: true, conversationId: 'cv', jaEnviada: false, orcamentoId: 'o', orcamentoErro: null });
     warning.mockReset();
+    erro.mockReset();
     diasPedidos.length = 0;
   });
   afterEach(() => { vi.useRealTimers(); });
@@ -119,6 +122,17 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     expect(enviarProposta.mock.calls[0][0].prazo).toEqual({ iso: '2026-12-22', label: 'amanhã (22/12)' });
   });
 
+  it.each([
+    ['edge', 'o WhatsApp recusou', erro, 'Envio recusado: o WhatsApp recusou'],
+    ['incerto', 'a proposta pode ter saído', warning, 'Envio sem confirmação: a proposta pode ter saído'],
+  ])('falha com motivo "%s" ⇒ o aviso só diz "recusado" quando é recusa', async (motivo, detalhe, canal, texto) => {
+    enviarProposta.mockResolvedValue({ ok: false, motivo, detalhe });
+    const botao = await cotarNaVespera();
+    await act(async () => { fireEvent.click(botao); });
+    expect(canal.mock.calls).toEqual([[texto]]);
+    expect(erro.mock.calls.length + warning.mock.calls.length).toBe(1);
+  });
+
   it('clique depois da meia-noite, antes de a tela perceber ⇒ nada é enviado e a revisão some', async () => {
     const botao = await cotarNaVespera();
     vi.setSystemTime(VIROU); // 4 min: a trava dos 10 min NÃO pega
@@ -126,6 +140,22 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     expect(enviarProposta).not.toHaveBeenCalled();
     expect(warning.mock.calls[0][0]).toContain('O dia virou desde a cotação');
     expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+  });
+
+  it('recotar com a tela ainda no dia anterior ⇒ não monta revisão com o prazo de ontem; quando a tela percebe, cota', async () => {
+    const botao = await cotarNaVespera();
+    vi.setSystemTime(VIROU);
+    await act(async () => { fireEvent.click(botao); });
+    warning.mockReset();
+    await act(async () => { fireEvent.click(screen.getByRole('button', COTAR)); });
+    expect(warning.mock.calls[0][0]).toContain('esta tela ainda está no dia anterior');
+    expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    fireEvent.click(screen.getByText('Cliente Um')); // a linha remonta fechada no dia novo
+    fireEvent.click(await screen.findByRole('button', COTAR));
+    await screen.findByRole('button', ENVIAR);
+    expect(screen.getByText(/Entrega de amanhã \(23\/12\)/)).toBeTruthy();
   });
 
   it('a aba volta a ficar visível no dia novo ⇒ pede a rota do dia novo e descarta a revisão', async () => {

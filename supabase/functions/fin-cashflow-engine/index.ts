@@ -37,6 +37,7 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 import { comRegistro, type DbRegistro } from "../_shared/registro-execucao.ts";
 import { hojeSP, somarDias } from "../_shared/hoje-sp.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 // PME honesto (2026-10-18): estoque = inventário manual recente OU estoque de GIRO do Omie
 // (sem imobilizado/uso e consumo); CMV = 12 meses fechados exigidos. Ausente → null + motivo.
 import { calcularPme, cmvTtmFechado, colunasSerieEstoque, resolverEstoque, type EstoqueOmie } from "./estoque-pme.ts";
@@ -169,6 +170,15 @@ Deno.serve(async (req: Request) => {
   const cenario: Cenario = payload.cenario ?? 'realista';
   const horizon = payload.horizon_weeks ?? 13;
   const save = payload.save_snapshot ?? false;
+  if (!Number.isInteger(horizon) || horizon < 1 || horizon > 52) {
+    return jsonResponse({ error: 'horizon_weeks inválido: use um inteiro de 1 a 52' }, 400);
+  }
+  // Salvar vira a foto oficial do dia e abre ou dispensa alerta de caixa: humano, só master. A tela
+  // só projeta (nunca manda save_snapshot); quem salva é o cron.
+  if (save) {
+    const recusa = await recusarHumanoNaoMaster(req, auth, 'salvar a projeção de caixa');
+    if (recusa) return recusa;
+  }
 
   const supabase = createClient(SUPABASE_URL, SERVICE_ROLE);
 
