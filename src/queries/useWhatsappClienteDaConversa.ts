@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import { fetchAllPages } from '@/lib/postgrest';
 import { lerCandidatos, type CandidatoConversa } from '@/lib/whatsapp/cliente-da-conversa';
 
 const chave = (conversaId: string) => ['whatsapp', 'candidatos', conversaId];
@@ -11,9 +12,15 @@ export function useCandidatosDaConversa(conversaId: string, aberto: boolean) {
     enabled: aberto,
     staleTime: 0, // a escolha vale pelos cadastros que a pessoa VIU: reabrir relê
     queryFn: async (): Promise<CandidatoConversa[]> => {
-      const { data, error } = await supabase.rpc('get_whatsapp_conversa_candidatos', { p_conversa: conversaId });
-      if (error) throw new Error(error.message);
-      return lerCandidatos(data);
+      // compra mais recente primeiro (a ordem do banco); cliente_id desempata para a página ser estável
+      return lerCandidatos(await fetchAllPages(
+        (de, ate) => supabase.rpc('get_whatsapp_conversa_candidatos', { p_conversa: conversaId })
+          .order('ultima_compra', { ascending: false, nullsFirst: false })
+          .order('nome', { ascending: true, nullsFirst: false })
+          .order('cliente_id', { ascending: true })
+          .range(de, ate),
+        'get_whatsapp_conversa_candidatos/conversa',
+      ));
     },
   });
 }

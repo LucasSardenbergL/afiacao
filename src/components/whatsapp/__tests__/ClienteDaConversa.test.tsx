@@ -32,7 +32,11 @@ beforeEach(() => {
   h.lente = false;
   lista = { data: [linha('a'), linha('b', { documento_tipo: 'CPF', documento_final: '8901', ultima_compra: null })], error: null };
   vinculo = { data: 'vinculado', error: null };
-  h.rpc.mockImplementation(async (nome: string) => (nome === 'whatsapp_conversa_vincular' ? vinculo : lista));
+  h.rpc.mockImplementation((nome: string) => {
+    if (nome === 'whatsapp_conversa_vincular') return Promise.resolve(vinculo);
+    const q = { order: () => q, range: async () => lista };
+    return q;
+  });
 });
 
 describe('ClienteDaConversa', () => {
