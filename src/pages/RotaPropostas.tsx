@@ -403,16 +403,18 @@ export default function RotaPropostas() {
     );
   }
 
-  const fila = data?.whatsappQueue ?? [];
+  // Feriado: a proposta promete entrega "amanhã", e nem a diária entrega.
+  const semEntrega = data?.semEntregaAmanha === true;
+  const fila = semEntrega ? [] : data?.whatsappQueue ?? [];
   const cidadesLabel = data?.cidades?.length ? data.cidades.join(', ') : null;
-  const prazo = data ? formatarPrazoEntrega(workday, data.routeDate, data.dailyOnly) : null;
+  const prazo = data && !semEntrega ? formatarPrazoEntrega(workday, data.routeDate, data.dailyOnly) : null;
 
   return (
     <div className="p-4 space-y-4">
       <header>
         <h1 className="font-display text-2xl">Propostas por WhatsApp</h1>
         <p className="text-sm text-muted-foreground">
-          {data?.dailyOnly ? 'Motor diário (Divinópolis + Carmo do Cajuru)' : cidadesLabel ? `Rota de amanhã — ${cidadesLabel}` : 'Sem rota para amanhã'}
+          {semEntrega ? 'Amanhã não há entrega' : data?.dailyOnly ? 'Motor diário (Divinópolis + Carmo do Cajuru)' : cidadesLabel ? `Rota de amanhã — ${cidadesLabel}` : 'Sem rota para amanhã'}
           {prazo ? ` · entrega ${prazo.label}` : ''}
           {' · '}recotação Omie no envio — a vendedora decide enviar
         </p>
@@ -423,8 +425,10 @@ export default function RotaPropostas() {
         <EmptyState
           icon={MessageSquareText}
           tone="operational"
-          title="Nenhum cliente na fila de WhatsApp"
-          description="A fila de proposta (accept-a-proposal) vem dos clientes com recompra previsível nas cidades de amanhã."
+          title={semEntrega ? 'Propostas pausadas pelo feriado' : 'Nenhum cliente na fila de WhatsApp'}
+          description={semEntrega
+            ? 'Toda proposta promete entrega para o dia seguinte. A fila volta quando houver entrega no dia seguinte.'
+            : 'A fila de proposta (accept-a-proposal) vem dos clientes com recompra previsível nas cidades de amanhã.'}
         />
       ) : (
         <div className="space-y-2">

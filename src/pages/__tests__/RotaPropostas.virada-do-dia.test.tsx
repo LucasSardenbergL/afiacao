@@ -20,6 +20,8 @@ const erro = vi.hoisted(() => vi.fn());
 
 const envios = vi.hoisted(() => ({ data: [] as unknown[] | null, error: null as unknown }));
 
+const agenda = vi.hoisted(() => ({ semEntregaAmanha: false }));
+
 const CORPO = 'Olá, {{1}}! Entrega de {{2}}: {{3}}.';
 
 function resposta(table: string): unknown {
@@ -83,7 +85,7 @@ vi.mock('@/queries/useRouteContactList', () => ({
     return {
       data: {
         whatsappQueue: [{ customerUserId: 'c1', name: 'Cliente Um', phone: '+5537999990000', cityKey: { city: 'Divinópolis' }, valorDaLigacao: 1000 }],
-        callQueue: [], resolvidosQueue: [], excluidos: [], routeDate: null, cidades: [], dailyOnly: true,
+        callQueue: [], resolvidosQueue: [], excluidos: [], routeDate: null, cidades: [], dailyOnly: true, ...agenda,
       },
       isLoading: false,
     };
@@ -118,6 +120,7 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     erro.mockReset();
     Object.assign(envios, { data: [], error: null });
     diasPedidos.length = 0;
+    agenda.semEntregaAmanha = false;
   });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -144,6 +147,14 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     const botao = await cotarNaVespera();
     expect(screen.getByText(/já recebeu uma proposta em 17\/12/)).toBeTruthy();
     expect((botao as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('amanhã é feriado sem entrega ⇒ nem as diárias aparecem para proposta, e a tela diz por quê', () => {
+    agenda.semEntregaAmanha = true;
+    render(<QueryClientProvider client={new QueryClient()}><RotaPropostas /></QueryClientProvider>);
+    expect(screen.queryByText('Cliente Um')).toBeNull();
+    expect(screen.getByText(/Amanhã não há entrega/)).toBeTruthy();
+    expect(screen.queryByText(/amanhã \(22\/12\)/)).toBeNull();
   });
 
   it('controle: sem proposta recente ⇒ nenhum aviso', async () => {

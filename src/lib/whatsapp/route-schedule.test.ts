@@ -46,6 +46,12 @@ describe('resolvePrepForWorkday (D-1)', () => {
     expect(r.dailyOnly).toBe(true);
     expect(r.routeDate).toBeNull();
     expect(r.cities.map(c => c.city).sort()).toEqual(['CARMO DO CAJURU', 'DIVINOPOLIS']);
+    expect(r.semEntregaAmanha).toBe(true); // a lista de ligação segue com as diárias; a proposta, não
+  });
+  it('dia sem rota que NÃO é feriado: a diária entrega; feriado de outra data não interfere', () => {
+    expect(resolvePrepForWorkday('2026-05-29', SCHEDULE, []).semEntregaAmanha).toBe(false);
+    expect(resolvePrepForWorkday('2026-05-29', SCHEDULE, [{ data: '2026-06-04', cancela_rota: true }]).semEntregaAmanha).toBe(false);
+    expect(resolvePrepForWorkday('2026-05-29', SCHEDULE, [{ data: '2026-05-30', cancela_rota: false }]).semEntregaAmanha).toBe(false);
   });
   it('não duplica cidade que é diária E da rota', () => {
     const sched = [...SCHEDULE, { weekday: 2, city: 'DIVINOPOLIS', uf: 'MG', is_daily: false, ativo: true }];

@@ -19,6 +19,7 @@ export interface PrepResult {
   routeDate: string | null; // data da rota preparada (D+1 útil) ou null
   cities: PrepCity[];       // alvos do contato de hoje (rota D+1 + diárias), deduplicado
   dailyOnly: boolean;       // true quando não há rota amanhã
+  semEntregaAmanha: boolean; // feriado cadastrado: nem a diária entrega (a lista de ligação segue; a proposta não)
 }
 
 // UTC determinístico (sem Date.now()/argless new Date()).
@@ -59,5 +60,6 @@ export function resolvePrepForWorkday(
     routeDate: hasRoute ? routeDate : null,
     cities,
     dailyOnly: !hasRoute,
+    semEntregaAmanha: cancelled,
   };
 }
