@@ -27,6 +27,7 @@ F=00000000-0000-0000-0000-0000000000f1   # vendedor, dono da carteira de C1
 G=00000000-0000-0000-0000-0000000000f2   # vendedor colega, dono da carteira de C2
 C1=00000000-0000-0000-0000-0000000000c1  # cliente
 C2=00000000-0000-0000-0000-0000000000c2  # outro cliente
+C3=00000000-0000-0000-0000-0000000000c3  # cliente que ficou na carteira do ex-funcionário
 D=00000000-0000-0000-0000-0000000000d1   # ex-funcionário: sem papel, dono de linhas antigas
 P -q <<SQL
 GRANT USAGE ON SCHEMA public, private, auth TO anon, authenticated, service_role;
@@ -46,7 +47,7 @@ SQL
 P -q --single-transaction -f "$REPO_ROOT/supabase/migrations/20261127120000_desligamento_funcionario.sql" >/dev/null
 P -q <<SQL
 SET session_replication_role = replica;
-INSERT INTO auth.users(id) VALUES ('$M'),('$F'),('$G'),('$C1'),('$C2'),('$D');
+INSERT INTO auth.users(id) VALUES ('$M'),('$F'),('$G'),('$C1'),('$C2'),('$C3'),('$D');
 INSERT INTO public.user_roles(user_id, role) VALUES ('$M','master'),('$F','employee'),('$G','employee'),('$C1','customer'),('$C2','customer');
 INSERT INTO public.profiles(user_id, name, is_employee) VALUES
   ('$M','Master',true),('$F','Func',true),('$G','Colega',true),('$C1','Um',false),('$C2','Dois',false),('$D','Saiu',false);
@@ -89,6 +90,11 @@ LIDAS="call_log farmer_calls farmer_mixgap_feedback farmer_copilot_sessions farm
 for t in $LIDAS; do semeia "$t" "$(dono "$t")" $D $C2; semeia "$t" "$(dono "$t")" $F $C1; done
 semeia carteira_assignments owner_user_id $F $C1; semeia carteira_assignments owner_user_id $G $C2
 R -c "UPDATE public.carteira_assignments SET eligible = true"
+semeia carteira_assignments owner_user_id $D $C3
+R -c "UPDATE public.carteira_assignments SET eligible = true"
+SCORES="farmer_client_scores customer_visit_scores"
+for t in $SCORES; do semeia "$t" farmer_id $D $C3; semeia "$t" farmer_id $F $C1; done
+semeia route_queue_snapshot farmer_id $F $C1; semeia route_queue_snapshot farmer_id $G $C2
 semeia route_contact_log farmer_id $F $C1; semeia route_contact_log farmer_id $G $C2
 A1=00000000-0000-0000-0000-00000000ad01; A2=00000000-0000-0000-0000-00000000ad02
 semeia addresses user_id $C1 $C1; R -c "UPDATE public.addresses SET id = '$A1' WHERE user_id = '$C1'"
@@ -126,6 +132,8 @@ n() { como "$1" authenticated "SELECT count(*) FROM public.$2 WHERE $3"; }
 COB="INSERT INTO public.carteira_coverage(covering_user_id, covered_user_id, created_by) VALUES"
 AGE() { P -qAt -c "SELECT replace(public.t_insert('recurring_schedules','user_id','$1','$1'), 'public.recurring_schedules(', 'public.recurring_schedules(address_id,')" | sed "s/VALUES (/VALUES ('$2',/"; }
 PP="$(P -qAt -c "SELECT public.t_insert('pedidos_programados','created_by','$G','$C1')")"
+FQ="$(P -qAt -c "SELECT public.t_insert('route_queue_snapshot','farmer_id','$F','$C2')")"
+MB="INSERT INTO public.cliente_grupo_membros(grupo_id, documento, relation_type, confirmed_by) SELECT id, '11222333000181', 'filial', '$G' FROM public.cliente_grupos"
 GR="INSERT INTO public.cliente_grupos(nome, created_by) VALUES ('x','$G') RETURNING created_by"
 AE="INSERT INTO public.acoes_execucoes(acao, origem, executado_por, executado_por_nome, status) VALUES ('a.b','manual','$F','Outra Pessoa','ok') RETURNING executado_por_nome"
 
@@ -133,6 +141,12 @@ furos() { # $1 = ANTES|DEPOIS: o que o furo deixava e o que tem de passar a dar
   local a=$1 t
   for t in $LIDAS; do eq "$a $t: ex-funcionário lê linha antiga" "$(n $D "$t" "$(dono "$t") = '$D'")" "$([ "$a" = ANTES ] && echo 1 || echo 0)"; done
   eq "$a rota: vendedor vê contato do colega" "$(n $F route_contact_log "farmer_id = '$G'")" "$([ "$a" = ANTES ] && echo 1 || echo 0)"
+  for t in $SCORES; do eq "$a $t: ex-funcionário lê a carteira que ficou" "$(n $D "$t" "customer_user_id = '$C3'")" "$([ "$a" = ANTES ] && echo 1 || echo 0)"; done
+  eq "$a fila: vendedor vê a do colega" "$(n $F route_queue_snapshot "farmer_id = '$G'")" "$([ "$a" = ANTES ] && echo 1 || echo 0)"
+  eq "$a cobertura: passa a de alguém para CLIENTE" "$(como $F authenticated "UPDATE public.carteira_coverage SET covering_user_id = '$C1', active = true WHERE covered_user_id = '$F'; SELECT 'gravou'")" "$([ "$a" = ANTES ] && echo gravou || echo ERR:42501)"
+  eq "$a cobertura: regrava quem liberou" "$(como $F authenticated "RESET ROLE; SET LOCAL session_replication_role = replica; UPDATE public.carteira_coverage SET created_by = '$F', covering_user_id = '$G'; SET LOCAL session_replication_role = origin; SET LOCAL ROLE authenticated; UPDATE public.carteira_coverage SET created_by = '$M' WHERE covered_user_id = '$F' RETURNING created_by")" "$([ "$a" = ANTES ] && echo $M || echo $F)"
+  eq "$a processo: ex-funcionário edita o rascunho" "$(como $D authenticated "WITH u AS (UPDATE public.standard_processes SET updated_at = now() WHERE created_by = '$D' RETURNING 1) SELECT count(*) FROM u")" "$([ "$a" = ANTES ] && echo 1 || echo 0)"
+  eq "$a grupo: inclui membro em nome do colega" "$(como $F authenticated "DELETE FROM public.cliente_grupo_membros; $MB RETURNING confirmed_by")" "$([ "$a" = ANTES ] && echo $G || echo $F)"
   eq "$a cobertura: vendedor libera para CLIENTE" "$(como $F authenticated "$COB ('$C1','$F','$F'); SELECT 'gravou'")" "$([ "$a" = ANTES ] && echo gravou || echo ERR:42501)"
   eq "$a cobertura: vendedor assina como colega" "$(como $F authenticated "$COB ('$G','$F','$G'); SELECT 'gravou'")" "$([ "$a" = ANTES ] && echo gravou || echo ERR:42501)"
   eq "$a processo: ex-funcionário lê o rascunho" "$(n $D standard_processes "created_by = '$D'")" "$([ "$a" = ANTES ] && echo 1 || echo 0)"
@@ -156,6 +170,10 @@ controles() { # tem de valer SEMPRE depois
   done
   eq "ctl rota: vendedor vê a própria" "$(n $F route_contact_log "farmer_id = '$F'")" 1
   eq "ctl rota: vendedor vê contato de outro com cliente DELE" "$(como $F authenticated "RESET ROLE; UPDATE public.route_contact_log SET farmer_id = '$G' WHERE customer_user_id = '$C1'; SET LOCAL ROLE authenticated; SELECT count(*) FROM public.route_contact_log")" 1
+  for t in $SCORES; do eq "ctl $t: vendedor lê a própria" "$(n $F "$t" "customer_user_id = '$C1'")" 1; done
+  eq "ctl fila: vendedor vê a própria" "$(n $F route_queue_snapshot "farmer_id = '$F'")" 1
+  eq "ctl fila: master vê tudo" "$(n $M route_queue_snapshot true)" 2
+  eq "ctl fila: regravar o dia (upsert da tela) não falha" "$(como $F authenticated "$FQ ON CONFLICT (data_rota,farmer_id,customer_user_id) DO NOTHING; $FQ ON CONFLICT (data_rota,farmer_id,customer_user_id) DO NOTHING; SELECT 'gravou'")" gravou
   eq "ctl rota: master vê tudo" "$(n $M route_contact_log true)" 2
   eq "ctl rota: cliente não vê" "$(n $C1 route_contact_log true)" 0
   eq "ctl cobertura: vendedor libera para colega" "$(como $F authenticated "$COB ('$G','$F','$F'); SELECT 'gravou'")" gravou
@@ -189,9 +207,16 @@ sabota() { # nome · sql
   "$PGBIN/dropdb" -p "$PORT" -h /tmp -U postgres sab
   if [ "$v" -gt 0 ]; then SAB=$((SAB+1)); echo "OK   sabotagem pega ($v): $1"; else echo "FALHOU sabotagem passou: $1"; FALHAS=$((FALHAS+1)); fi
 }
-for t in $LIDAS; do sabota "$t sem so_equipe_le" "DROP POLICY so_equipe_le ON public.$t"; done
+"$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres -T virgem nula; DB=nula   # controle: clone sem sabotagem fica verde
+P -q --single-transaction -f "$MIG" >/dev/null; ANTES_OK=$OKS; MUDO=1; furos DEPOIS; controles; MUDO=0; DB=base; OKS=$ANTES_OK
+[ "$FALHAS" = 0 ] || { echo "REPROVADO: clone sem sabotagem deu $FALHAS falha(s)"; exit 1; }
+for t in $LIDAS $SCORES; do sabota "$t sem so_equipe_le" "DROP POLICY so_equipe_le ON public.$t"; done
 sabota "rota aberta à equipe" "CREATE POLICY volta ON public.route_contact_log FOR SELECT TO authenticated USING (public.has_role(auth.uid(),'employee'))"
 sabota "cobertura sem trava de INSERT" "DROP POLICY cobertura_so_para_equipe_insere ON public.carteira_coverage"
+sabota "cobertura sem trava de UPDATE" "DROP POLICY cobertura_so_para_equipe_altera ON public.carteira_coverage"
+sabota "cobertura sem carimbo" "DROP TRIGGER carimba_autoria ON public.carteira_coverage"
+sabota "fila aberta à equipe" "CREATE POLICY volta ON public.route_queue_snapshot FOR SELECT TO authenticated USING (public.has_role(auth.uid(),'employee'))"
+sabota "processo sem trava de edição" "DROP POLICY so_equipe_altera ON public.standard_processes; DROP POLICY so_equipe_le_rascunho ON public.standard_processes"
 sabota "processo sem trava de leitura" "DROP POLICY so_equipe_le_rascunho ON public.standard_processes"
 sabota "agendamento sem trava de INSERT" "DROP POLICY endereco_do_dono_insere ON public.recurring_schedules"
 sabota "agendamento sem trava de UPDATE" "DROP POLICY endereco_do_dono_altera ON public.recurring_schedules"

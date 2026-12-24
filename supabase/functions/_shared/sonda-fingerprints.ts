@@ -87,7 +87,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "picking-fila-omie": "6fa3b1ea4b9003784d35079a1beef7b057da7144965e27a5c5f27de6bc8880d7",
   "posthog-error-webhook": "5f000c186364d964dea626a39787f021626b87f510448b1b0e8dc5bc46eee54d",
   "process-nfe": "b3b4c28dee02c3843ebfd3be4d0ea7a4810796bba9fb2a0f1dab7b7c936f7667",
-  "process-recurring-orders": "790652dc9d1f453063d7291dc5715c493c42116fe41f563a39c4b1363c36d683",
+  "process-recurring-orders": "565a91ca7746908aeceba4ac6b0540aadff7e7331c9e0a4e04d5d379560350d8",
   "promocao-extrair-via-vision": "796549a222b04ed387692b8ba6dd7493f7a6c33d7d5ceca3bf6ecde184d7dfb9",
   "radar-ingest": "c147a6e9c7d0d82e9a5f92b17f0187b5c11d638d20ae8ffcc3eaa8c548476409",
   "recommend": "a9e15f610fd47c1dbb7a0f1b8cc5cee5f01b51b9a9cf9779bfc9f476521b8ca0",

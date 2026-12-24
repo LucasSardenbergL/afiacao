@@ -56,6 +56,19 @@ CREATE POLICY route_log_select_carteira ON public.route_contact_log FOR SELECT T
       OR customer_user_id IN (SELECT private.carteira_clientes_visiveis())
     )
   );
+-- A fila do dia diz o cliente e o valor da ligação: mesmo recorte.
+DROP POLICY IF EXISTS rqs_staff_read ON public.route_queue_snapshot;
+DROP POLICY IF EXISTS rqs_select_carteira ON public.route_queue_snapshot;
+CREATE POLICY rqs_select_carteira ON public.route_queue_snapshot FOR SELECT TO authenticated
+  USING (
+    ((SELECT public.has_role(auth.uid(), 'employee'::public.app_role)) OR (SELECT public.has_role(auth.uid(), 'master'::public.app_role)))
+    AND (
+      (SELECT private.cap_carteira_ler((SELECT auth.uid())))
+      OR farmer_id = (SELECT auth.uid())
+      OR (SELECT private.carteira_ve_tudo())
+      OR customer_user_id IN (SELECT private.carteira_clientes_visiveis())
+    )
+  );
 
 -- 3. Quem recebe a carteira é da equipe, e quem libera assina. Encerrar cobertura antiga segue possível
 -- mesmo que a pessoa coberta já tenha saído.
@@ -101,7 +114,7 @@ DECLARE
   v_uid uuid := auth.uid();
 BEGIN
   IF v_uid IS NULL THEN RETURN NEW; END IF;
-  IF TG_TABLE_NAME IN ('cliente_grupos', 'pedidos_programados') THEN
+  IF TG_TABLE_NAME IN ('cliente_grupos', 'pedidos_programados', 'carteira_coverage') THEN
     NEW.created_by := CASE TG_OP WHEN 'INSERT' THEN v_uid ELSE OLD.created_by END;
   ELSIF TG_TABLE_NAME = 'cliente_grupo_membros' THEN
     -- Mudou o vínculo, quem mudou confirma; o resto (observação, vigência) não troca quem confirmou.
@@ -115,7 +128,7 @@ BEGIN
     END IF;
   ELSIF TG_TABLE_NAME = 'acoes_execucoes' THEN
     IF TG_OP = 'INSERT' THEN
-      NEW.executado_por_nome := (SELECT p.name FROM public.profiles p WHERE p.user_id = v_uid LIMIT 1);
+      NEW.executado_por_nome := (SELECT p.name FROM public.profiles p WHERE p.user_id = NEW.executado_por LIMIT 1);
     ELSE
       NEW.acao := OLD.acao;
       NEW.origem := OLD.origem;
@@ -140,6 +153,10 @@ CREATE TRIGGER carimba_autoria BEFORE INSERT OR UPDATE ON public.pedidos_program
 DROP TRIGGER IF EXISTS carimba_autoria ON public.acoes_execucoes;
 CREATE TRIGGER carimba_autoria BEFORE INSERT OR UPDATE ON public.acoes_execucoes
   FOR EACH ROW EXECUTE FUNCTION private.carimba_autoria();
+-- Só no UPDATE: no INSERT quem trava a assinatura é a policy do item 3.
+DROP TRIGGER IF EXISTS carimba_autoria ON public.carteira_coverage;
+CREATE TRIGGER carimba_autoria BEFORE UPDATE ON public.carteira_coverage
+  FOR EACH ROW EXECUTE FUNCTION private.carimba_autoria();
 
 -- 7. TRAVA → PRE → CREATE: só acrescenta o DELETE em fin_permissoes ao corpo vivo de 24/12.
 DO $trava$
@@ -153,7 +170,7 @@ DO $pre$
 DECLARE
   v_md5 text := (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid = to_regprocedure('public.desligar_funcionario(uuid,uuid,text)'));
 BEGIN
-  IF v_md5 IS NULL OR v_md5 NOT IN ('fa0608fbcfa27ed0d24b0b977384391a', 'ae27ae5f50e32828e92847e516b2a358') THEN
+  IF v_md5 IS NULL OR v_md5 NOT IN ('fa0608fbcfa27ed0d24b0b977384391a', '050deb7ac2d8b56c7968451e3f971fd4') THEN
     RAISE EXCEPTION 'PRE FALHOU: desligar_funcionario mudou desde a leitura (md5 %) — reler antes de recriar', v_md5;
   END IF;
 END
@@ -249,6 +266,7 @@ BEGIN
   IF cardinality(v_papeis) = 0 AND v_cr IS NULL AND NOT v_flag AND NOT v_aprovado AND NOT v_tem_dono
      AND NOT EXISTS (SELECT 1 FROM public.carteira_coverage
                       WHERE active AND (covering_user_id = p_user_id OR covered_user_id = p_user_id))
+     AND NOT EXISTS (SELECT 1 FROM public.fin_permissoes WHERE user_id = p_user_id)
      AND NOT EXISTS (SELECT 1 FROM public.vendor_sip_credentials WHERE user_id = p_user_id) THEN
     RETURN jsonb_build_object('status', 'ja_desligado', 'desligamento_id', v_anterior);
   END IF;
@@ -334,9 +352,13 @@ BEGIN
    WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policies p WHERE p.schemaname = 'public' AND p.tablename = x.t
                        AND p.policyname = 'so_equipe_le' AND p.permissive = 'RESTRICTIVE' AND p.cmd = 'SELECT');
   IF v_faltam IS NOT NULL THEN RAISE EXCEPTION 'P1 FALHOU: leitura sem trava de equipe em %', v_faltam; END IF;
-  IF (SELECT count(*) FROM pg_catalog.pg_policies WHERE schemaname = 'public' AND tablename = 'route_contact_log'
-        AND cmd IN ('SELECT', 'ALL') AND policyname <> 'route_log_select_carteira') > 0 THEN
-    RAISE EXCEPTION 'P2 FALHOU: route_contact_log tem outra policy de leitura e o recorte não vale';
+  SELECT string_agg(p.tablename || '.' || p.policyname, ', ') INTO v_faltam FROM pg_catalog.pg_policies p
+   WHERE p.schemaname = 'public' AND p.tablename IN ('route_contact_log', 'route_queue_snapshot') AND p.permissive = 'PERMISSIVE'
+     AND p.cmd IN ('SELECT', 'ALL') AND p.policyname NOT IN ('route_log_select_carteira', 'rqs_select_carteira');
+  IF v_faltam IS NOT NULL THEN RAISE EXCEPTION 'P2 FALHOU: outra policy de leitura na rota, o recorte não vale: %', v_faltam; END IF;
+  IF (SELECT count(*) FROM pg_catalog.pg_policies WHERE schemaname = 'public' AND cmd = 'SELECT'
+        AND policyname IN ('route_log_select_carteira', 'rqs_select_carteira')) <> 2 THEN
+    RAISE EXCEPTION 'P2 FALHOU: falta o recorte de carteira na rota';
   END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_policies WHERE schemaname = 'public' AND permissive = 'RESTRICTIVE'
         AND (tablename, policyname) IN (('carteira_coverage','cobertura_so_para_equipe_insere'), ('carteira_coverage','cobertura_so_para_equipe_altera'),
@@ -345,11 +367,11 @@ BEGIN
     RAISE EXCEPTION 'P3 FALHOU: falta policy restritiva de cobertura, processo ou agendamento';
   END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgname = 'carimba_autoria' AND tgenabled = 'O'
-        AND tgfoid = 'private.carimba_autoria()'::regprocedure) <> 4 THEN
-    RAISE EXCEPTION 'P4 FALHOU: autoria sem carimbo em alguma das 4 tabelas';
+        AND tgfoid = 'private.carimba_autoria()'::regprocedure) <> 5 THEN
+    RAISE EXCEPTION 'P4 FALHOU: autoria sem carimbo em alguma das 5 tabelas';
   END IF;
   IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid = 'public.desligar_funcionario(uuid,uuid,text)'::regprocedure)
-       <> 'ae27ae5f50e32828e92847e516b2a358' THEN
+       <> '050deb7ac2d8b56c7968451e3f971fd4' THEN
     RAISE EXCEPTION 'P5 FALHOU: desligar_funcionario não ficou com o corpo deste arquivo';
   END IF;
 END

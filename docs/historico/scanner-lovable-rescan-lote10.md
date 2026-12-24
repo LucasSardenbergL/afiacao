@@ -14,15 +14,15 @@ Continuação do [lote 9](scanner-lovable-rescan-lote9.md). O painel foi de 17 p
 | Achado | O que foi feito |
 |---|---|
 | Retrato mensal da carteira regravável por funcionário (crítico) | `carteira-positivacao-snapshot`: humano só master |
-| Resultado das ligações da rota visível a toda a equipe (crítico) | Recorte de carteira em `route_contact_log` |
+| Resultado das ligações da rota visível a toda a equipe (crítico) | Recorte de carteira em `route_contact_log` e na fila do dia (`route_queue_snapshot`) |
 | **Relatório mensal com HTML do cadastro do cliente** | Escape na edge e `sandbox=""` na prévia (abaixo) |
 | Ciclo diário do Omie com empresa livre | `omie-cron-diario`: humano só master, lista fechada de empresas |
 | Simulação do tintométrico sobre integração só do master | `/simulate` e `/reconcile` só master |
 | Consulta livre ao Omie | `omie-sonda-recebimento`: humano só master |
 | Visitante descobre quem é cliente, e gasta cota do Omie e da ReceitaWS (3 avisos) | `buscar_por_documento` responde sempre igual, sem consultar nada; o cadastro parou de chamar |
 | Ex-funcionário lê ligações, rascunhos e financeiro | Trava de leitura por papel em 10 tabelas e em `standard_processes`; o desligamento apaga `fin_permissoes` |
-| Carteira liberada para qualquer conta | Trava em `carteira_coverage` |
-| Pedido recorrente com endereço alheio | Trava no banco e `user_id` na edge |
+| Carteira liberada para qualquer conta | Trava em `carteira_coverage`; quem liberou não muda depois |
+| Pedido recorrente com endereço alheio | Trava no banco; na edge, `user_id` no endereço e nas ferramentas |
 | Autoria forjável (grupo de cliente, pedido programado, execução) | Trigger `private.carimba_autoria` |
 
 O **relatório mensal** era pior que o título. O nome do cliente e o da ferramenta entravam crus no HTML, e a prévia abria esse HTML num iframe da mesma origem: um cliente podia rodar script na sessão de quem abrisse a prévia. Não foi reproduzido em navegador. Na medição não havia nenhum nome com `<` ou `>`.
@@ -46,9 +46,11 @@ Já resolvidos, o painel está atrasado: `nvoip-calls` (410) e autoria na base d
 
 ## Prova
 
-- **Banco:** `db/test-seg-lote10.sh`. ANTES reproduz os furos; depois, 71 asserts com controles e 18 sabotagens, em `LC_ALL=C` e `pt_BR.UTF-8`.
+- **Banco:** `db/test-seg-lote10.sh`. ANTES reproduz os furos; depois, 90 asserts com controles e 24 sabotagens, mais um clone sem sabotagem que tem de ficar verde, em `LC_ALL=C` e `pt_BR.UTF-8`.
 - **Edges:** `_shared/gate-master_test.ts` (employee → 403 com zero efeito), `monthly-report/html-escapado_test.ts`, `tint-sync-agent/simulacao-master_test.ts`, `whatsapp-send/parar_test.ts`.
 
 ## Revisão
+
+**Revisor adversarial independente (Caminho B):** nenhum P0 ou P1. Entraram no mesmo PR: o recorte da fila do dia, que tinha ficado aberta à equipe; `fin_permissoes` na idempotência do desligamento; dono das ferramentas no pedido recorrente; nome da execução seguindo quem consta nela; e as provas que faltavam (UPDATE da cobertura, INSERT de membro de grupo, as duas tabelas de score, edição de rascunho).
 
 **REVISÃO INDEPENDENTE (Codex) PENDENTE:** a cota reabre em 2026-12-26 18:50, junto com os lotes 8 e 9.
