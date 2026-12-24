@@ -655,20 +655,28 @@ export default async ({ page, context }) => {
           var txt = (ops[k].innerText || '').trim();
           var tokens = txt.toUpperCase().split(/[^A-Z0-9.]+/).filter(Boolean);
           if (tokens.indexOf(alvo) !== -1) {
-            ops[k].click();
-            return { clicked: true, opcao: txt.substring(0, 90), n_opcoes: ops.length };
+            ops[k].setAttribute('data-captura-alvo', '1');
+            return { achou: true, opcao: txt.substring(0, 90), n_opcoes: ops.length };
           }
         }
         var msgEl = document.querySelector('.select2-results__message');
         return {
-          clicked: false,
+          achou: false,
           n_opcoes: ops.length,
           msg: msgEl ? (msgEl.innerText || '').trim().substring(0, 80) : null,
           amostra: ops.slice(0, 3).map(function(o){ return (o.innerText || '').trim().substring(0, 60); }),
         };
       }, item.sku_portal);
+      // Clique REAL de mouse, igual ao envio: o select2 escolhe no mouseup, e o click() do DOM não gera um. Com ele a
+      // escolha nunca chegava ao portal e a linha ficava em "Selecione" (captura de 2026-12-24, 2 de 2 recusadas).
+      if (escolha.achou) {
+        const opcaoAlvo = await page.$('.select2-results__option[data-captura-alvo="1"]');
+        escolha.clicou = opcaoAlvo ? await opcaoAlvo.click().then(() => true).catch(() => false) : false;
+        // Sem clique, segue para a leitura: a conferência recusa como FALHA, nunca como item inexistente.
+        if (!escolha.clicou) await page.keyboard.press('Escape').catch(() => null);
+      }
       trace.push({ step: 'item_' + i + '_select2_escolha', escolha, t: Date.now() - t0 });
-      if (!escolha.clicked) {
+      if (!escolha.achou) {
         // Nenhuma opção EXATA: inativada ("Nenhum resultado") ou só matches
         // parciais — ambos marcam e SEGUEM (≠ fluxo de pedido, que aborta).
         await page.keyboard.press('Escape').catch(() => null);
