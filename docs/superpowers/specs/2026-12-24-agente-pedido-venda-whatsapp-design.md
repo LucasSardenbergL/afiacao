@@ -32,16 +32,16 @@ de venda**: o que se pede da pessoa é conferir e confirmar, nunca digitar.
 3. **Colacor SC nesta entrega: separa e entrega pronto para digitar.** O rascunho de serviço sai completo e a
    pessoa lança a ordem de serviço no Omie da SC. O app **não** grava ordem de serviço na SC nesta entrega.
    (Isto reverte o briefing de origem, que deixava a SC inteira de fora.)
-4. Fora desta entrega, em sessões próprias: baixas/conciliação financeira; reposição dos 11 fornecedores; pontos
+4. **Os clientes mandam o pedido pelo fixo** (o número do runbook de Coexistência). A entrada principal é a via
+   cliente; a via equipe (§6.1) fica como recurso secundário e **não** faz parte da F1.
+5. **Quem confirma: o Lucas ou a Regina.** A lista de quem pode confirmar nasce com os dois.
+6. Fora desta entrega, em sessões próprias: baixas/conciliação financeira; reposição dos 11 fornecedores; pontos
    cegos de sincronização (entrega 4 do programa, que inclui as ordens de serviço da SC).
 
 ## 3. Suposições minhas (não foram decididas; derrubar antes de implementar)
 
-- **S1 — Entrada.** O Lucas não informou para qual número os pedidos chegam nem quantas pessoas digitam. O desenho
-  aceita os dois casos (§6.1): cliente escrevendo para o número oficial, ou vendedora encaminhando do celular dela
-  para o número oficial.
-- **S2 — Quem confirma.** No piloto, o próprio Lucas (master) e a conta `employee` que já existe. Cada pessoa nova
-  que confirma precisa de conta de equipe com login.
+- **S1 — Quantas pessoas digitam hoje** não foi informado. O desenho não depende disso.
+- **S2 — Conta da Regina.** Se ela ainda não tiver conta de equipe com login, criar é pré-requisito da F2.
 - **S3 — O agente não conversa com o cliente.** Nenhuma resposta automática sai para o cliente nesta entrega; a
   conversa continua sendo da pessoa, no celular (modo Coexistência).
 - **S4 — Aviso para quem confirma** por notificação do navegador (já existe) e, se o Lucas aprovar o gasto e o
@@ -355,6 +355,6 @@ acontecer, é ligar e provar uma porta que já existe, não construir do zero.
 
 ## 14. Decisões pendentes do Lucas
 
-1. Para qual número os clientes mandam pedido hoje, e quantas pessoas recebem e digitam (S1).
-2. Quem confirma no piloto e se essas pessoas terão conta com login (S2).
+1. (respondida em 2026-12-24: pelo fixo.)
+2. (respondida em 2026-12-24: Lucas ou Regina.)
 3. Aviso por WhatsApp para quem confirma, que tem custo por mensagem e exige template aprovado pela Meta (S4).
