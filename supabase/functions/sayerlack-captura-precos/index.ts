@@ -38,6 +38,7 @@ import {
 import { classificarPosLogin } from "../_shared/sayerlack-pos-login.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { obterSenhaPortal, redispararSeParada, solicitarRotacaoSenha } from "../_shared/sayerlack-credencial.ts";
+import { ESPERAR_LOADER_SUMIR } from "../_shared/sayerlack-portal-loader.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? Deno.env.get("VITE_SUPABASE_URL")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -290,7 +291,10 @@ export default async ({ page, context }) => {
     trace.push({ step: 'login_start', t: Date.now() - t0 });
     await page.goto(portalUrl + '/login', { waitUntil: 'domcontentloaded', timeout: budgetFor('login-goto', 30_000) });
     await page.waitForSelector('#user', { timeout: budgetFor('login-form', 10_000) });
+    ${ESPERAR_LOADER_SUMIR.trim()}
+    await esperarLoaderSumir('user');
     await fillInput('#user', user);
+    await esperarLoaderSumir('password');
     await fillInput('#password', pass);
 
     const navPromise = page.waitForNavigation({ timeout: budgetFor('login-nav', 15_000) }).catch(() => null);
@@ -462,6 +466,7 @@ export default async ({ page, context }) => {
     trace.push({ step: 'order_creation_ok', url: page.url(), t: Date.now() - t0 });
 
     await page.waitForSelector('#btnNovoPedido', { timeout: budgetFor('btn-novo-pedido', 25_000) });
+    await esperarLoaderSumir('novo_pedido');
     await page.click('#btnNovoPedido');
     await page.waitForSelector('#select2-cliente-container', { timeout: budgetFor('select2-cliente-container', 10_000) });
     trace.push({ step: 'novo_pedido_open', t: Date.now() - t0 });
