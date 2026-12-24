@@ -345,12 +345,13 @@ Deno.test("vaga velha sem envio (a reserva gravou depois da conferência) ⇒ a 
 for (const [nome, campos] of [
   ["já consumida por um envio", { criado_em: "2026-12-21T09:00:00.000Z", send_id: "envio-1" }],
   ["recente (outra execução pode estar enviando)", {}],
+  ["antiga com resultado INCERTO", { criado_em: "2026-12-21T09:00:00.000Z", decisao: "incerto" }],
 ] as Array<[string, Record<string, unknown>]>) {
   Deno.test(`vaga viva ${nome} ⇒ não é liberada, e o cliente não recebe de novo`, async () => {
     const banco = bancoNovo();
     banco.ledger.push(vagaDeA(campos));
     const r = await executar(banco, () => RECIBO);
-    igual(banco.ledger[0].decisao, "reservado", "vaga intacta");
+    igual(banco.ledger[0].decisao, campos.decisao ?? "reservado", "vaga intacta");
     igual(r.envios.map((e) => e.dedupeKey), [chave(B)], "envios");
   });
 }
