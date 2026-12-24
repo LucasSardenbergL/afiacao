@@ -31,11 +31,31 @@ const bancoNovo = (): Banco => ({ ledger: [], orcamentos: [] });
 const eq = (b: URLSearchParams, coluna: string) => b.get(coluna)?.replace(/^eq\./, "");
 const RECIBO: Resposta = { corpo: { ok: true, wa_message_id: "wamid.TESTE", conversationId: CONVERSA, persisted: true } };
 
-/** Uma execução do motor. `envio` é a send-template simulada (pode lançar: rede). `clientes` vem na ordem da fila.
- * `leituraFalha`: clientes cujo histórico de pedidos não lê. */
+type Opcoes = {
+  clientes?: string[];
+  /** Clientes cujo histórico de pedidos não lê / vem vazio. */
+  leituraFalha?: string[]; semHistorico?: string[];
+  /** Resposta do portão por cliente (undefined = reserva de verdade no ledger). */
+  reserva?: (cliente: string, corpo: Record<string, unknown>) => Resposta | undefined;
+  /** A reserva GRAVA a vaga, mas a resposta se perde. */
+  reservaSemResposta?: string[];
+  /** Vendedora de cada cliente (default: a mesma). */
+  vendedoraDe?: Record<string, string>;
+  /** Milissegundos que cada cotação consome do relógio. */
+  msPorCotacao?: number;
+  /** PATCH do ledger que não pega: 0 linhas para o corpo que casar. */
+  patchNaoPega?: (corpo: Record<string, unknown>) => boolean;
+  /** PATCH do ledger que dá ERRO para o corpo que casar. */
+  patchErro?: (corpo: Record<string, unknown>) => boolean;
+  /** O orçamento não grava. */
+  orcamentoFalha?: boolean;
+};
+/** Uma execução do motor. `envio` é a send-template simulada (pode lançar: rede). `clientes` vem na ordem da fila. */
 async function executar(
-  banco: Banco, envio: (e: Envio) => Resposta, { clientes = [A, B], leituraFalha = [] }: { clientes?: string[]; leituraFalha?: string[] } = {},
+  banco: Banco, envio: (e: Envio) => Resposta,
+  { clientes = [A, B], leituraFalha = [], semHistorico = [], reserva, reservaSemResposta = [], vendedoraDe = {}, msPorCotacao = 0, patchNaoPega, patchErro, orcamentoFalha }: Opcoes = {},
 ) {
+  let agora = AGORA;
   const DateReal = globalThis.Date;
   const erroReal = console.error;
   const envios: Envio[] = [];
@@ -52,7 +72,7 @@ async function executar(
     "GET /rest/v1/whatsapp_disparo_rota_config": () => ({ corpo: [{ envio_ativo: true, modo_geral: true, piloto_clientes: [],
       max_envios_dia: 10, supressao_compra_dias: 7, cadencia_proposta_dias: 14 }] }),
     "GET /rest/v1/whatsapp_templates": () => ({ corpo: [{ corpo_referencia: "Olá, {{1}}! Entrega de {{2}}: {{3}}.", ativo: true }] }),
-    "GET /rest/v1/customer_visit_scores": () => ({ corpo: clientes.map((id, i) => ({ customer_user_id: id, farmer_id: VENDEDORA,
+    "GET /rest/v1/customer_visit_scores": () => ({ corpo: clientes.map((id, i) => ({ customer_user_id: id, farmer_id: vendedoraDe[id] ?? VENDEDORA,
       city: "DIVINOPOLIS (MG)", visit_score: 90 - 10 * i })) }),
     "GET /rest/v1/customer_metrics_mv": () => ({ corpo: clientes.map((id) => ({ customer_user_id: id, ticket_medio_90d: 1000,
       intervalo_medio_dias: 30, dias_desde_ultima_compra: 40, is_cold_start: false })) }),
@@ -62,20 +82,28 @@ async function executar(
     "POST /rest/v1/rpc/whatsapp_disparo_rota_elegibilidade": (_b, c) => ({ corpo: (c.p_customer_ids as string[]).map((id) => ({
       cliente_id: id, comprou_recente: false, opt_out: false, janela_aberta: false,
       proposta_recente: banco.ledger.some((l) => l.customer_user_id === id && ["reservado", "enviado", "incerto"].includes(l.decisao)) })) }),
-    "GET /rest/v1/sales_orders": (b) => leituraFalha.includes(eq(b, "customer_user_id")!) ? { status: 400, corpo: { code: "XX000", message: "falha simulada" } } : ({ corpo: ["2026-10-20", "2026-11-19"].map((dia) => ({ id: `${eq(b, "customer_user_id")}-${dia}`,
+    "GET /rest/v1/sales_orders": (b) => leituraFalha.includes(eq(b, "customer_user_id")!) ? { status: 400, corpo: { code: "XX000", message: "falha simulada" } }
+      : semHistorico.includes(eq(b, "customer_user_id")!) ? { corpo: [] } : ({ corpo: ["2026-10-20", "2026-11-19"].map((dia) => ({ id: `${eq(b, "customer_user_id")}-${dia}`,
       account: "oben", order_date_kpi: dia, created_at: `${dia}T12:00:00Z`, status: "faturado" })) }),
     "GET /rest/v1/order_items": (b) => ({ corpo: ["2026-10-20", "2026-11-19"].map((dia) => ({ omie_codigo_produto: 111, quantity: 2,
       unit_price: 10, sales_order_id: `${eq(b, "customer_user_id")}-${dia}` })) }),
     "GET /rest/v1/omie_products": () => ({ corpo: [{ omie_codigo_produto: 111, descricao: "Lixa 120", ativo: true }] }),
     "GET /rest/v1/farmer_recommendations": () => ({ corpo: [] }),
     "GET /rest/v1/profiles": (b) => ({ corpo: [{ name: "Ana", razao_social: null, phone: FONE[eq(b, "user_id")!], cnpj: null, document: "1" }] }),
-    "POST /rest/v1/rpc/get_whatsapp_proposta_cotacao": () => ({ corpo: [{ omie_codigo_produto: 111, product_id: "p1", codigo: "LX",
-      descricao: "Lixa 120", unidade: "UN", ativo: true, estoque: 100, preco: 10, fonte_preco: "praticado" }] }),
+    "POST /rest/v1/rpc/get_whatsapp_proposta_cotacao": () => {
+      agora += msPorCotacao;
+      return { corpo: [{ omie_codigo_produto: 111, product_id: "p1", codigo: "LX",
+        descricao: "Lixa 120", unidade: "UN", ativo: true, estoque: 100, preco: 10, fonte_preco: "praticado" }] };
+    },
     "GET /rest/v1/whatsapp_conversations": () => ({ corpo: [] }),
     "POST /rest/v1/rpc/whatsapp_disparo_rota_reservar": (_b, c) => {
+      const recusa = reserva?.(String(c.p_customer_user_id), c);
+      if (recusa) return recusa;
       const id = `vaga-${banco.ledger.length + 1}`;
       banco.ledger.push({ id, customer_user_id: String(c.p_customer_user_id), decisao: "reservado", motivo: null,
-        data_rota: c.p_data_rota, dedupe_key: c.p_dedupe_key });
+        data_rota: c.p_data_rota, dedupe_key: c.p_dedupe_key, execucao_id: c.p_execucao_id,
+        send_id: null, criado_em: new DateReal(agora).toISOString() });
+      if (reservaSemResposta.includes(String(c.p_customer_user_id))) return { status: 400, corpo: { code: "XX000", message: "resposta perdida" } };
       return { corpo: [{ resultado: "reservado", log_id: id }] };
     },
     "GET /rest/v1/whatsapp_disparo_rota_log": (b) => ({ corpo: banco.ledger.filter((l) => l.decisao === eq(b, "decisao")
@@ -85,11 +113,18 @@ async function executar(
       return { status: 201, corpo: null };
     },
     "PATCH /rest/v1/whatsapp_disparo_rota_log": (b, c) => {
-      const alvo = banco.ledger.filter((l) => l.id === eq(b, "id") && l.decisao === eq(b, "decisao"));
+      if (patchErro?.(c)) return { status: 400, corpo: { code: "XX000", message: "falha simulada" } };
+      if (patchNaoPega?.(c)) return { corpo: [] };
+      const filtros = [...b.keys()].filter((k) => k !== "select");
+      const alvo = banco.ledger.filter((l) => filtros.every((k) => {
+        const f = b.get(k)!;
+        if (f === "is.null") return l[k] === null;
+        return f.startsWith("lt.") ? String(l[k]) < f.slice(3) : l[k] === f.replace(/^eq\./, "");
+      }));
       alvo.forEach((l) => Object.assign(l, c));
       return { corpo: alvo.map((l) => ({ id: l.id })) };
     },
-    "POST /rest/v1/sales_orders": (_b, c) => { banco.orcamentos.push(c); return { status: 201, corpo: { id: `orc-${banco.orcamentos.length}` } }; },
+    "POST /rest/v1/sales_orders": (_b, c) => { if (orcamentoFalha) return { status: 400, corpo: { code: "XX000", message: "falha simulada" } }; banco.orcamentos.push(c); return { status: 201, corpo: { id: `orc-${banco.orcamentos.length}` } }; },
     "POST /functions/v1/whatsapp-send-template": (_b, c) => { envios.push(c as Envio); return envio(c as Envio); },
   };
 
@@ -105,8 +140,8 @@ async function executar(
     return new Response(corpo === null ? null : JSON.stringify(corpo), { status, headers: { "content-type": "application/json" } });
   });
   globalThis.Date = class extends DateReal {
-    constructor(...a: unknown[]) { super(...((a.length === 0 ? [AGORA] : a) as [number])); }
-    static override now() { return AGORA; }
+    constructor(...a: unknown[]) { super(...((a.length === 0 ? [agora] : a) as [number])); }
+    static override now() { return agora; }
   } as DateConstructor;
   const logs: string[] = [];
   console.error = (...a: unknown[]) => { logs.push(a.map(String).join(" ")); };
@@ -245,3 +280,159 @@ for (const [nome, resposta, decisao] of [
     igual(banco.orcamentos.filter((o) => o.customer_user_id === A).length, 0, "nenhum orçamento para quem não tem recibo");
   });
 }
+
+// ── achados da revisão do Fable sobre #4788/#4794/#4797 ──
+const E1 = "00000000-0000-0000-0000-0000000000e1";
+const E2 = "00000000-0000-0000-0000-0000000000e2";
+FONE[E1] = "37999990011";
+FONE[E2] = "37999990012";
+const ERRO_SQL: Resposta = { status: 400, corpo: { code: "22023", message: "parâmetro inválido" } };
+const recusada = (resultado: string): Resposta => ({ corpo: [{ resultado, log_id: null }] });
+
+for (const [nome, resposta] of [["erro da RPC", ERRO_SQL], ["resposta ambígua", { corpo: [] }]] as Array<[string, Resposta]>) {
+  Deno.test(`reserva de UM cliente falha (${nome}) ⇒ fica 'falhou' sem envio, e os outros recebem`, async () => {
+    const r = await executar(bancoNovo(), () => RECIBO, { clientes: [A, B], reserva: (c) => c === A ? resposta : undefined });
+    igual(r.decisoes.map((d) => d.slice(0, 2)), [[A, "falhou"], [B, "enviado"]], "ledger");
+    igual(String(r.decisoes[0][2]).startsWith("reserva: "), true, `motivo: ${r.decisoes[0][2]}`);
+    igual(r.envios.map((e) => e.dedupeKey), [chave(B)], "nada sai para quem não reservou");
+  });
+}
+
+Deno.test("reserva gravou e a resposta se perdeu ⇒ a vaga é fechada como 'falhou' (não segura o cliente nem o teto), e a próxima execução envia", async () => {
+  const banco = bancoNovo();
+  const r1 = await executar(banco, () => RECIBO, { reservaSemResposta: [A] });
+  igual(r1.decisoes, [[A, "falhou", "reserva: erro XX000"], [B, "enviado", "enviado"]], "uma linha só por cliente, e nenhuma viva sem dono");
+  igual(r1.envios.map((e) => e.dedupeKey), [chave(B)], "nada saiu para A");
+  const r2 = await executar(banco, () => RECIBO);
+  igual(r2.envios.map((e) => e.dedupeKey), [chave(A)], "2ª execução");
+});
+
+Deno.test("reserva sem resposta e nem deu para conferir a vaga ⇒ o ledger diz isso, e o lote segue", async () => {
+  const r = await executar(bancoNovo(), () => RECIBO, { reserva: (c) => c === A ? ERRO_SQL : undefined, patchErro: (c) => c.decisao === "falhou" });
+  igual(r.decisoes, [[A, "falhou", "reserva: erro 22023 (vaga não conferida)"], [B, "enviado", "enviado"]], "ledger");
+});
+
+const vagaDeA = (campos: Record<string, unknown>): Linha => ({ id: "vaga-solta", customer_user_id: A, decisao: "reservado", motivo: "vaga reservada",
+  data_rota: "2026-12-22", dedupe_key: chave(A), execucao_id: "outra", send_id: null, criado_em: "2026-12-21T11:59:00.000Z", ...campos });
+
+for (const [nome, daVaga] of [
+  ["a vaga é de OUTRA execução, em pleno envio", () => ({})],
+  ["a linha desta execução já é 'enviado'", (c: Record<string, unknown>) => ({ execucao_id: c.p_execucao_id, decisao: "enviado" })],
+] as Array<[string, (c: Record<string, unknown>) => Record<string, unknown>]>) {
+  Deno.test(`reserva sem resposta e ${nome} ⇒ não encosta nela`, async () => {
+    const banco = bancoNovo();
+    let antes = "";
+    await executar(banco, () => RECIBO, { reserva: (c, corpo) => {
+      if (c !== A) return undefined;
+      const vaga = vagaDeA(daVaga(corpo));
+      antes = JSON.stringify(vaga);
+      banco.ledger.push(vaga);
+      return ERRO_SQL;
+    } });
+    igual(JSON.stringify(banco.ledger.find((l) => l.id === "vaga-solta")), antes, "vaga intacta");
+    igual(banco.ledger.filter((l) => l.customer_user_id === A).map((l) => l.decisao).includes("falhou"), true, "a falha fica registrada à parte");
+  });
+}
+
+Deno.test("vaga velha sem envio (a reserva gravou depois da conferência) ⇒ a execução seguinte a fecha, e o cliente recebe", async () => {
+  const banco = bancoNovo();
+  banco.ledger.push(vagaDeA({ criado_em: "2026-12-21T09:00:00.000Z" }));
+  const r = await executar(banco, () => RECIBO);
+  igual([banco.ledger[0].decisao, banco.ledger[0].motivo], ["falhou", "vaga sem envio liberada"], "vaga velha");
+  igual(r.envios.map((e) => e.dedupeKey).sort(), [chave(A), chave(B)], "envios");
+});
+
+for (const [nome, campos] of [
+  ["já consumida por um envio", { criado_em: "2026-12-21T09:00:00.000Z", send_id: "envio-1" }],
+  ["recente (outra execução pode estar enviando)", {}],
+  ["antiga com resultado INCERTO", { criado_em: "2026-12-21T09:00:00.000Z", decisao: "incerto" }],
+] as Array<[string, Record<string, unknown>]>) {
+  Deno.test(`vaga viva ${nome} ⇒ não é liberada, e o cliente não recebe de novo`, async () => {
+    const banco = bancoNovo();
+    banco.ledger.push(vagaDeA(campos));
+    const r = await executar(banco, () => RECIBO);
+    igual(banco.ledger[0].decisao, campos.decisao ?? "reservado", "vaga intacta");
+    igual(r.envios.map((e) => e.dedupeKey), [chave(B)], "envios");
+  });
+}
+
+Deno.test("reservas que falham com uma que funciona no meio não são seguidas: o lote não para", async () => {
+  const falha = [A, C, E1];
+  const r = await executar(bancoNovo(), () => RECIBO, { clientes: [A, B, C, D, E1, E2], reserva: (c) => falha.includes(c) ? ERRO_SQL : undefined });
+  igual(r.decisoes.map((d) => d[1]), ["falhou", "enviado", "falhou", "enviado", "falhou", "enviado"], "ledger");
+  igual(r.corpo.parou_por, null, "não parou");
+});
+
+Deno.test("reserva falha para 3 seguidos ⇒ parece geral: o lote PARA", async () => {
+  const r = await executar(bancoNovo(), () => RECIBO, { clientes: [A, B, C, D], reserva: () => ERRO_SQL });
+  igual(r.decisoes.map((d) => d[1]), ["falhou", "falhou", "falhou", "adiado"], "ledger");
+  igual([r.corpo.parou_por, r.envios.length], ["falha_na_reserva", 0], "parou no 3º");
+});
+
+Deno.test("leituras falhas com um cliente LIDO no meio (sem histórico) não são seguidas: o lote não para", async () => {
+  const r = await executar(bancoNovo(), () => RECIBO, { clientes: [A, B, C, D, E1], leituraFalha: [A, B, D], semHistorico: [C] });
+  igual(r.decisoes.map((d) => d[1]), ["falhou", "falhou", "pulado", "falhou", "enviado"], "ledger");
+  igual(r.corpo.parou_por, null, "não parou");
+});
+
+Deno.test("falhas de etapas DIFERENTES não se somam: 2 leituras e 1 recusa do provedor não param o lote", async () => {
+  const r = await executar(bancoNovo(), (e) => e.dedupeKey === chave(C) ? RECUSA : RECIBO, { clientes: [A, B, C, D], leituraFalha: [A, B] });
+  igual(r.decisoes.map((d) => d[1]), ["falhou", "falhou", "falhou", "enviado"], "ledger");
+  igual(r.corpo.parou_por, null, "não parou");
+});
+
+Deno.test("cliente pulado no meio não apaga as recusas do provedor: 3 envios recusados seguidos param o lote", async () => {
+  const r = await executar(bancoNovo(), () => RECUSA, { clientes: [A, B, C, D, E1], reserva: (c) => c === B ? recusada("opt_out") : undefined });
+  igual(r.decisoes.map((d) => d[1]), ["falhou", "pulado", "falhou", "falhou", "adiado"], "ledger");
+  igual(r.corpo.parou_por, "envio_falhou", "parou na 3ª recusa");
+});
+
+for (const motivo of ["inbound_nao_reconciliado", "parada_sem_telefone", "cap_dia", "chave_desligada"]) {
+  Deno.test(`reserva recusa por motivo GERAL (${motivo}) ⇒ o lote para no 1º, sem cotar os outros`, async () => {
+    const r = await executar(bancoNovo(), () => RECIBO, { reserva: () => recusada(motivo) });
+    igual(r.decisoes, [[A, "pulado", motivo], [B, "adiado", motivo]], "ledger");
+    igual([r.corpo.parou_por, r.envios.length], [motivo, 0], "parou");
+  });
+}
+
+Deno.test("3 parâmetros recusados (400) seguidos ⇒ parece o modelo da mensagem, não o cliente: o lote PARA", async () => {
+  const r = await executar(bancoNovo(), () => ({ status: 400, corpo: { error: "template exige 3 parâmetros" } }), { clientes: [A, B, C, D] });
+  igual(r.decisoes.map((d) => d[1]), ["falhou", "falhou", "falhou", "adiado"], "ledger");
+});
+
+Deno.test("carteiras em rodízio: a 1ª vendedora não consome o teto do dia sozinha", async () => {
+  const V1 = "00000000-0000-0000-0000-0000000000f1";
+  const V2 = "00000000-0000-0000-0000-0000000000f2";
+  const r = await executar(bancoNovo(), () => RECIBO, { clientes: [A, B, C, D, E1],
+    vendedoraDe: { [A]: V1, [B]: V1, [C]: V1, [D]: V2, [E1]: V2 } });
+  igual(r.envios.map((e) => e.dedupeKey), [D, A, E1, B, C].map(chave), "ordem dos envios (em 22/12 a 2ª carteira abre)");
+});
+
+// Proteções que nenhum teste prendia (mutações que sobreviviam).
+Deno.test("orçamento de tempo: passados 110 s, o resto do lote é adiado", async () => {
+  const r = await executar(bancoNovo(), () => RECIBO, { clientes: [A, B, C], msPorCotacao: 60_000 });
+  igual(r.decisoes, [[A, "enviado", "enviado"], [B, "enviado", "enviado"], [C, "adiado", "orcamento_de_tempo"]], "ledger");
+});
+
+Deno.test("cotação que não grava na vaga ⇒ nenhum envio, e o lote PARA", async () => {
+  const banco = bancoNovo();
+  const r = await executar(banco, () => RECIBO, { patchNaoPega: (c) => "detalhe" in c && !("decisao" in c) });
+  igual(r.decisoes, [[A, "falhou", "cotacao_nao_gravada_antes_do_envio"], [B, "adiado", "envio_falhou"]], "ledger");
+  igual(r.envios.length, 0, "nada sai sem a cotação gravada");
+});
+
+Deno.test("vaga que não fecha depois do envio ⇒ o lote PARA", async () => {
+  const r = await executar(bancoNovo(), () => RECIBO, { patchNaoPega: (c) => c.decisao === "enviado" });
+  igual([r.envios.length, r.decisoes.map((d) => d[1]), r.corpo.parou_por], [1, ["reservado", "adiado"], "envio_enviado"], "um envio só");
+});
+
+Deno.test("vaga que não fecha depois de uma recusa do cliente ⇒ o lote PARA", async () => {
+  const r = await executar(bancoNovo(), () => RECUSA, { patchNaoPega: (c) => c.decisao === "falhou" });
+  igual([r.envios.length, r.decisoes.map((d) => d[1]), r.corpo.parou_por], [1, ["reservado", "adiado"], "envio_falhou"], "um pedido só");
+});
+
+Deno.test("enviado sem orçamento ⇒ pendência visível, e o lote PARA", async () => {
+  const r = await executar(bancoNovo(), () => RECIBO, { orcamentoFalha: true });
+  igual(r.decisoes, [[A, "enviado", "enviado_sem_orcamento"], [B, "adiado", "envio_enviado_sem_orcamento"]], "ledger");
+  igual(r.envios.length, 1, "um envio só");
+});

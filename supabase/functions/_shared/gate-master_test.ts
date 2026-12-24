@@ -25,6 +25,15 @@ const EDGES: { nome: string; acao: string; corpo: unknown; ia?: boolean; cronBar
   { nome: "scoring-recalc-batch", acao: "recalcular", corpo: {} },
   { nome: "omie-desconto-backfill", acao: "rodar", corpo: {} },
   { nome: "carteira-rebuild", acao: "reconstruir", corpo: {} },
+  // Lote 10. Empresa fora da lista: o controle passa do gate e para no 400, sem disparar as filhas.
+  { nome: "omie-cron-diario", acao: "rodar o ciclo", corpo: { empresa: "OUTRA" } },
+  { nome: "omie-sonda-recebimento", acao: "rodar a sonda", corpo: {} },
+  { nome: "omie-sync-nfes-recebidas", acao: "sincronizar as notas", corpo: { empresa: "OBEN", dias: 1 } },
+  { nome: "omie-sync-ctes-recebidos", acao: "sincronizar os fretes", corpo: { empresa: "OBEN", dias: 1 } },
+  { nome: "omie-sync-pedidos-compra", acao: "sincronizar os pedidos de compra", corpo: { empresa: "OBEN", dias: 1 } },
+  { nome: "omie-sync-vendas-items", acao: "sincronizar os itens de venda", corpo: { empresa: "OBEN", dias: 1 } },
+  { nome: "omie-sync-sku-items", acao: "sincronizar os itens por SKU", corpo: { empresa: "OBEN", dias: 1 } },
+  { nome: "carteira-positivacao-snapshot", acao: "regravar o retrato mensal", corpo: { mes: "2026-01-01" } },
   // Os dois abaixo só têm gate no ramo que escreve; o corpo é o do ramo (no monthly-report, por omissão).
   { nome: "monthly-report", acao: "enviar", corpo: {} },
   { nome: "fin-cashflow-engine", acao: "salvar", corpo: { company: "oben", save_snapshot: true } },

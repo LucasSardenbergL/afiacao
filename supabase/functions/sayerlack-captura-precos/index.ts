@@ -38,6 +38,7 @@ import {
 import { classificarPosLogin } from "../_shared/sayerlack-pos-login.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { obterSenhaPortal, redispararSeParada, solicitarRotacaoSenha } from "../_shared/sayerlack-credencial.ts";
+import { ESPERAR_LOADER_SUMIR } from "../_shared/sayerlack-portal-loader.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? Deno.env.get("VITE_SUPABASE_URL")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -165,7 +166,14 @@ export default async ({ page, context }) => {
       if (input && typeof input.value === 'string' && input.value.trim() !== '') return input.value.trim();
       return (td.innerText || '').trim();
     }
-    var textoLinha = (tr.innerText || '');
+    // O innerText de um <select> traz TODAS as opções: o catálogo inteiro entrava no texto e o corte de 600 letras jogava
+    // fora o item escolhido, que vem no fim (captura de 2026-12-24, 2 de 2 recusadas). Pior sem o corte: qualquer SKU
+    // "conferiria". Aqui a lista sai, e só a opção ESCOLHIDA volta abaixo.
+    var textoLinha = tds.map(function(td) {
+      var copia = td.cloneNode(true);
+      Array.from(copia.querySelectorAll('select, script, style')).forEach(function(el) { el.remove(); });
+      return (copia.textContent || '').trim();
+    }).join(' ');
     Array.from(tr.querySelectorAll('input, select')).forEach(function(el) {
       if (typeof el.value === 'string') textoLinha += ' ' + el.value;
       if (el.tagName === 'SELECT' && el.selectedOptions && el.selectedOptions.length) {
@@ -290,7 +298,10 @@ export default async ({ page, context }) => {
     trace.push({ step: 'login_start', t: Date.now() - t0 });
     await page.goto(portalUrl + '/login', { waitUntil: 'domcontentloaded', timeout: budgetFor('login-goto', 30_000) });
     await page.waitForSelector('#user', { timeout: budgetFor('login-form', 10_000) });
+    ${ESPERAR_LOADER_SUMIR.trim()}
+    await esperarLoaderSumir('user');
     await fillInput('#user', user);
+    await esperarLoaderSumir('password');
     await fillInput('#password', pass);
 
     const navPromise = page.waitForNavigation({ timeout: budgetFor('login-nav', 15_000) }).catch(() => null);
@@ -462,6 +473,7 @@ export default async ({ page, context }) => {
     trace.push({ step: 'order_creation_ok', url: page.url(), t: Date.now() - t0 });
 
     await page.waitForSelector('#btnNovoPedido', { timeout: budgetFor('btn-novo-pedido', 25_000) });
+    await esperarLoaderSumir('novo_pedido');
     await page.click('#btnNovoPedido');
     await page.waitForSelector('#select2-cliente-container', { timeout: budgetFor('select2-cliente-container', 10_000) });
     trace.push({ step: 'novo_pedido_open', t: Date.now() - t0 });

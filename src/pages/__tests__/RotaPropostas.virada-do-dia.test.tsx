@@ -18,9 +18,15 @@ const diasPedidos = vi.hoisted(() => [] as string[]);
 const warning = vi.hoisted(() => vi.fn());
 const erro = vi.hoisted(() => vi.fn());
 
+const envios = vi.hoisted(() => ({ data: [] as unknown[] | null, error: null as unknown }));
+
+const agenda = vi.hoisted(() => ({ semEntregaAmanha: false }));
+const feriado = vi.hoisted(() => ({ data: null as unknown, error: null as unknown }));
+
 const CORPO = 'Olá, {{1}}! Entrega de {{2}}: {{3}}.';
 
 function resposta(table: string): unknown {
+  if (table === 'whatsapp_template_sends') return envios;
   if (table === 'sales_orders') {
     return {
       data: [
@@ -43,13 +49,14 @@ function resposta(table: string): unknown {
 
 function unica(table: string): unknown {
   if (table === 'whatsapp_templates') return { data: { corpo_referencia: CORPO, ativo: true }, error: null };
+  if (table === 'route_calendar_override') return feriado;
   if (table === 'profiles') return { data: { user_id: 'c1', name: 'Cliente Um' }, error: null };
   return { data: null, error: null };
 }
 
 function chain(table: string): unknown {
   const c: Record<string, unknown> = {};
-  for (const m of ['select', 'eq', 'gte', 'lte', 'is', 'not', 'in', 'order', 'range', 'limit']) c[m] = () => c;
+  for (const m of ['select', 'eq', 'gte', 'lte', 'is', 'not', 'in', 'order', 'range', 'limit', 'like']) c[m] = () => c;
   c.maybeSingle = () => ({ then: (resolve: (v: unknown) => void) => resolve(unica(table)) });
   c.then = (resolve: (v: unknown) => void) => resolve(resposta(table));
   return c;
@@ -71,14 +78,16 @@ function rpc(nome: string, a: { p_objeto_ids?: string[] }) {
 }
 
 vi.mock('@/integrations/supabase/client', () => ({ supabase: { from: (t: string) => chain(t), rpc } }));
-vi.mock('@/services/whatsappProposta', () => ({ enviarProposta, TEMPLATE_PROPOSTA: 'colacor_proposta_recompra' }));
+vi.mock('@/services/whatsappProposta', () => ({
+  enviarProposta, TEMPLATE_PROPOSTA: 'colacor_proposta_recompra', dedupeKeyProposta: (c: string, d: string) => `proposta:${c}:${d}`,
+}));
 vi.mock('@/queries/useRouteContactList', () => ({
   useRouteContactList: (dia: string) => {
     diasPedidos.push(dia);
     return {
       data: {
         whatsappQueue: [{ customerUserId: 'c1', name: 'Cliente Um', phone: '+5537999990000', cityKey: { city: 'Divinópolis' }, valorDaLigacao: 1000 }],
-        callQueue: [], resolvidosQueue: [], excluidos: [], routeDate: null, cidades: [], dailyOnly: true,
+        callQueue: [], resolvidosQueue: [], excluidos: [], routeDate: null, cidades: [], dailyOnly: true, ...agenda,
       },
       isLoading: false,
     };
@@ -111,7 +120,10 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     enviarProposta.mockReset().mockResolvedValue({ ok: true, conversationId: 'cv', jaEnviada: false, orcamentoId: 'o', orcamentoErro: null });
     warning.mockReset();
     erro.mockReset();
+    Object.assign(envios, { data: [], error: null });
     diasPedidos.length = 0;
+    agenda.semEntregaAmanha = false;
+    Object.assign(feriado, { data: null, error: null });
   });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -124,6 +136,7 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
 
   it.each([
     ['edge', 'o WhatsApp recusou', erro, 'Envio recusado: o WhatsApp recusou'],
+    ['ja_enviada_sem_registro', 'a proposta já foi enviada', warning, 'a proposta já foi enviada'],
     ['incerto', 'a proposta pode ter saído', warning, 'Envio sem confirmação: a proposta pode ter saído'],
   ])('falha com motivo "%s" ⇒ o aviso só diz "recusado" quando é recusa', async (motivo, detalhe, canal, texto) => {
     enviarProposta.mockResolvedValue({ ok: false, motivo, detalhe });
@@ -131,6 +144,54 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     await act(async () => { fireEvent.click(botao); });
     expect(canal.mock.calls).toEqual([[texto]]);
     expect(erro.mock.calls.length + warning.mock.calls.length).toBe(1);
+  });
+
+  it('cliente que recebeu proposta de outra rota há 4 dias ⇒ a revisão avisa, e a vendedora ainda decide', async () => {
+    envios.data = [{ dedupe_key: 'proposta:c1:2026-12-18', status: 'sent', retry_seguro: null, created_at: '2026-12-17T15:00:00Z', reservado_em: null }];
+    const botao = await cotarNaVespera();
+    expect(screen.getByText(/já recebeu uma proposta em 17\/12/)).toBeTruthy();
+    expect((botao as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('amanhã é feriado sem entrega ⇒ nem as diárias aparecem para proposta, e a tela diz por quê', () => {
+    agenda.semEntregaAmanha = true;
+    render(<QueryClientProvider client={new QueryClient()}><RotaPropostas /></QueryClientProvider>);
+    expect(screen.queryByText('Cliente Um')).toBeNull();
+    expect(screen.getByText(/Propostas pausadas: amanhã não há entrega/)).toBeTruthy();
+    expect(screen.queryByText(/amanhã \(22\/12\)/)).toBeNull();
+  });
+
+  it('o dia sem entrega foi cadastrado com a tela já aberta ⇒ o clique não envia e diz por quê', async () => {
+    const botao = await cotarNaVespera();
+    feriado.data = { cancela_rota: true };
+    await act(async () => { fireEvent.click(botao); });
+    expect(enviarProposta).not.toHaveBeenCalled();
+    expect(warning.mock.calls[0]?.[0]).toContain('Não há mais entrega amanhã (22/12)');
+    expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+  });
+
+  it('não conseguiu conferir o calendário ⇒ não envia', async () => {
+    const botao = await cotarNaVespera();
+    feriado.error = { message: 'timeout' };
+    await act(async () => { fireEvent.click(botao); });
+    expect(enviarProposta).not.toHaveBeenCalled();
+    expect(erro.mock.calls[0]?.[0]).toContain('Envio não realizado');
+  });
+
+  it('controle: sem proposta recente ⇒ nenhum aviso', async () => {
+    await cotarNaVespera();
+    expect(screen.queryByText(/proposta em \d/)).toBeNull();
+  });
+
+  it('não conseguiu ler os envios anteriores ⇒ não cota calado: diz que falhou', async () => {
+    Object.assign(envios, { data: null, error: { message: 'timeout' } });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={qc}><RotaPropostas /></QueryClientProvider>);
+    fireEvent.click(screen.getByText('Cliente Um'));
+    const cotar = await screen.findByRole('button', COTAR);
+    await act(async () => { fireEvent.click(cotar); });
+    expect(erro.mock.calls[0]?.[0]).toContain('Recotação falhou');
+    expect(screen.queryByRole('button', ENVIAR)).toBeNull();
   });
 
   it('clique depois da meia-noite, antes de a tela perceber ⇒ nada é enviado e a revisão some', async () => {

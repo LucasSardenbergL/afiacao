@@ -50,6 +50,7 @@ import { carregarControleDaFila, carregarIrmas, carregarNfesDaJanela, carregarTr
 import type { BancoPostgrest } from "../_shared/paginate.ts";
 import { classificarSonda, EDGE, EFEITO, erroSondaAmbigua, FONTE, respostaSonda, VERSAO } from "./versao.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 
 // Tipos da resposta do Omie: consulta.ts (junto da chamada que os produz).
 
@@ -537,7 +538,8 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
-  if (!(await authorizeCronOrStaff(req)).ok) {
+  const auth = await authorizeCronOrStaff(req);
+  if (!auth.ok) {
     return jsonRes({ error: "Unauthorized" }, 401);
   }
 
@@ -556,6 +558,9 @@ Deno.serve(async (req) => {
   if (decisaoSonda.tipo === "ambiguo") {
     return jsonRes({ error: erroSondaAmbigua(decisaoSonda.valor, EFEITO) }, 400);
   }
+  // Humano só master (decisão do founder, 24/12/2026): nenhuma tela chama, e o corpo escolhe a empresa.
+  const recusa = await recusarHumanoNaoMaster(req, auth, "sincronizar os itens por SKU do Omie");
+  if (recusa) return recusa;
 
   const startedAt = Date.now();
   // Relógio ÚNICO do run: requests e backoffs da consulta se medem contra ESTE instante, o mesmo

@@ -81,12 +81,16 @@ export function indexarElegibilidade(pedidos: string[], linhas: LinhaElegibilida
 /** Resultados do portão SQL que encerram a execução (mais nada vai passar nesta rodada). */
 // data_divergente (Codex D4-r13 P2): o dia SP virou durante o lote (ou a rota não é mais a de amanhã) — toda
 // reserva seguinte recusaria igual; seguir só gastaria cotações.
-const RESERVA_PARA_TUDO = new Set(["chave_desligada", "template_inativo", "config_ausente", "cap_meta", "cap_dia", "data_divergente"]);
+// Os dois de INBOUND_PARA_TUDO vêm de whatsapp_inbound_pendencia ANTES de olhar o telefone: bloqueiam todos os clientes.
+const INBOUND_PARA_TUDO = ["inbound_nao_reconciliado", "parada_sem_telefone"];
+const RESERVA_PARA_TUDO = new Set([
+  "chave_desligada", "template_inativo", "config_ausente", "cap_meta", "cap_dia", "data_divergente", ...INBOUND_PARA_TUDO,
+]);
 export function reservaParaTudo(resultado: string): boolean {
   return RESERVA_PARA_TUDO.has(resultado);
 }
 
-/** Falhas PROVADAS (nada saiu) seguidas que encerram a execução. Uma só pode ser do cliente (nome que o provedor recusa,
+/** Falhas PROVADAS (nada saiu) seguidas, na MESMA etapa (leitura, reserva ou envio), que encerram a execução. Uma só pode ser do cliente (nome que o provedor recusa,
  * conversa que não cria): parar nela deixava o MESMO cliente, 1º da fila, adiar todos os outros em toda execução. */
 export const FALHAS_SEGUIDAS_PARAM = 3;
 
@@ -96,6 +100,21 @@ export type Parar = boolean | "se_repetir";
 /** Quem já falhou nesta rota vai para o fim, na mesma ordem relativa: a execução seguinte começa por quem falta. */
 export function falhosPorUltimo<T extends { customerUserId: string }>(fila: readonly T[], falharam: ReadonlySet<string>): T[] {
   return [...fila.filter((c) => !falharam.has(c.customerUserId)), ...fila.filter((c) => falharam.has(c.customerUserId))];
+}
+
+/** Uma vaga por carteira a cada volta, na ordem de cada uma: concatenadas, a 1ª vendedora consumia o teto do dia sozinha.
+ * Quem abre a volta gira com a data da rota: sempre a mesma levaria a vaga que sobra (teto 5, 3 carteiras ⇒ 2, 2 e 1). */
+export function intercalarCarteiras<T extends { farmerId: string | null }>(fila: readonly T[], dataRota: string): T[] {
+  const volta = new Map<string | null, number>();
+  const comVolta = fila.map((c) => {
+    const n = volta.get(c.farmerId) ?? 0;
+    volta.set(c.farmerId, n + 1);
+    return { c, n };
+  });
+  const carteiras = [...volta.keys()];
+  const giro = Math.floor(Date.parse(`${dataRota}T00:00:00Z`) / 86_400_000) % (carteiras.length || 1);
+  const vez = new Map(carteiras.map((f, i) => [f, (i - giro + carteiras.length) % carteiras.length]));
+  return comVolta.sort((a, b) => a.n - b.n || vez.get(a.c.farmerId)! - vez.get(b.c.farmerId)!).map((x) => x.c);
 }
 
 export type DesfechoEnvio =
@@ -111,7 +130,7 @@ export type DesfechoEnvio =
 const VAGA_RECUSADA_PARA_TUDO = new Set([
   "chave_desligada", "template_inativo", "config_ausente", "template_diferente",
   "fora_da_janela", "rota_fora_de_amanha", "rota_cancelada", "rota_inativa",
-  "data_divergente", "prazo_divergente",
+  "data_divergente", "prazo_divergente", ...INBOUND_PARA_TUDO,
 ]);
 
 /**
@@ -170,7 +189,8 @@ export function classificarRespostaEnvio(status: number, corpo: unknown): Desfec
   // (a virada dele sai como prazo_divergente). Fica como defesa: sem este ramo, o 429 cairia em "incerto".
   if (status === 429 && erro === "virada_do_dia") return { decisao: "pulado", motivo: "virada_do_dia", conversationId: null, parar: true };
   if (status === 429 && erro === "teto_diario") return { decisao: "falhou", motivo: "teto_diario_templates", conversationId: null, parar: true };
-  if (status === 400) return { decisao: "falhou", motivo: `parametro_recusado:${erro || "?"}`.slice(0, 120), conversationId: null, parar: false };
+  // pode ser do cliente (telefone, texto vazio) ou geral (o template mudou de nº de parâmetros)
+  if (status === 400) return { decisao: "falhou", motivo: `parametro_recusado:${erro || "?"}`.slice(0, 120), conversationId: null, parar: "se_repetir" };
   // a edge recusou na porta (auth/rota): não chegou à reserva
   if (status === 401 || status === 403 || status === 404) {
     return { decisao: "falhou", motivo: `edge_envio_http_${status}`, conversationId: null, parar: true };
