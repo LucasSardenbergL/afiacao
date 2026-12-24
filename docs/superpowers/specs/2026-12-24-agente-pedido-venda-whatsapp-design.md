@@ -100,6 +100,11 @@ celular das vendedoras. O Lucas disse "pode seguir" sem escolher entre as três;
   enquanto houver rascunho dela ainda não decidido; a entrada é reprocessada quando chega mensagem nova, e a versão
   do rascunho sobe. Depois de decidida, mensagem nova abre outra entrada. O intervalo de silêncio que dispara o
   primeiro processamento é parâmetro de configuração (minha proposta: 3 minutos).
+- **Congelamento da entrada.** Assim que **qualquer** rascunho da entrada é confirmado, a entrada congela: nenhum
+  rascunho dela é reprocessado. Mensagem nova do mesmo telefone abre outra entrada, marcada como continuação da
+  anterior, para a pessoa ver as duas juntas. Rascunho gravado nunca muda.
+- **Eco do celular.** Em Coexistência, o que a pessoa responde pelo celular também chega ao webhook. Mensagem de
+  saída nunca abre entrada nem vira item; quem implementa confere em mensagem real como o eco chega.
 
 ### 6.2 É pedido?
 
@@ -164,6 +169,12 @@ O agente não calcula nem inventa nenhum destes. Regra geral: **ausente fica aus
   pendências; recusa quando o cliente do pedido é o próprio usuário que confirma (a trava "cliente nunca é o
   vendedor", que hoje só existe no navegador); reivindica o rascunho de forma atômica; cria a linha em
   `sales_orders` com `origem = 'whatsapp_agente'`, `whatsapp_conversation_id` e o elo único do rascunho.
+- **Preço relido na confirmação.** O rascunho pode ficar horas na fila. A RPC relê o preço pela mesma fonte no
+  momento de confirmar; se algum preço de origem determinística mudou em relação ao que a pessoa viu, a
+  confirmação é recusada, a versão sobe e a tela mostra o antes e o depois. Preço informado pela pessoa não é
+  relido.
+- **Ciência de pedido recente.** Se existir pedido sincronizado do mesmo cliente, na mesma empresa, dentro da
+  janela, a confirmação exige que a pessoa marque que viu a lista. A marcação fica registrada. Não é bloqueio.
 - Em seguida a edge do agente chama `omie-vendas-sync` `criar_pedido` **com a identidade de quem confirmou**, para
   que o autor fique no registro. Todas as travas do servidor valem. O retorno (número do pedido, bloqueio ou erro)
   é gravado no rascunho e mostrado na tela.
@@ -191,6 +202,8 @@ O agente não calcula nem inventa nenhum destes. Regra geral: **ausente fica aus
   3. pedido: restrição única ligando rascunho × empresa a no máximo uma linha de `sales_orders` (coluna dedicada,
      um único escritor, no padrão de `pedido_programado_envio_id`);
   4. Omie: `codigo_pedido_integracao = PV_<sales_order_id>` (já existe).
+- Rascunho `pendente` que ninguém decide expira num prazo de configuração (proposta: fim do dia útil seguinte) e
+  entra na medição como não decidido.
 - Toda entrada classificada como `pedido` ou `incerto` termina num estado visível na fila. Falha de transcrição,
   de cota de IA ou de extração **não apaga a entrada**: ela aparece como "não consegui ler, veja a mensagem".
 
@@ -215,6 +228,9 @@ O agente não calcula nem inventa nenhum destes. Regra geral: **ausente fica aus
   linha, texto usado na memória de de-para) entram **nessa mesma rotina**; não se cria rotina paralela. O que fica
   depois do expurgo é o dado estruturado do pedido (produto, quantidade, preço, quem confirmou).
 - Documento e telefone não vão para log nem para mensagem de erro. O documento do cliente não vai ao modelo.
+- O conteúdo da mensagem é enviado a dois operadores externos para ser lido: Anthropic (texto e imagem) e o
+  serviço de transcrição de áudio já usado pelo app. Quem implementa confere se o registro de operadores e a
+  base legal já cobrem conteúdo de cliente vindo do WhatsApp (skills `lgpd-data-mapping` e `lgpd-audit`).
 - Nenhum envio de marketing nasce daqui; opt-out e consentimento do canal não mudam.
 
 ## 8. Medição (nasce junto)
@@ -229,6 +245,12 @@ estado da entrada e do rascunho, com o que a pessoa corrigiu.
 | O agente perde pedido? | Entradas `nao_pedido` de cliente que teve pedido digitado no Omie nas 48 horas seguintes | Entradas `nao_pedido` |
 | A fila anda? | Rascunhos decididos em até 30 minutos úteis | Rascunhos criados |
 | A SC é digitada? | Rascunhos SC marcados como digitados | Rascunhos SC criados |
+
+**Como a Sombra mede acerto.** Um rascunho é comparado com o pedido digitado no Omie quando há **exatamente um**
+pedido do mesmo cliente, na mesma empresa, nas 48 horas seguintes à mensagem. A comparação é por linha (produto e
+quantidade). Cliente com zero ou com dois ou mais pedidos na janela fica **fora do denominador** e é contado à
+parte, para o número de acerto não ser inflado nem derrubado por pareamento errado. Preço não entra na nota de
+acerto da Sombra: o agente não decide preço.
 
 As consultas ficam versionadas junto com a entrega. A fase seguinte só começa com esses números lidos.
 
@@ -274,7 +296,19 @@ fevereiro de 2026. Sem ler as ordens, o app não confere gravação nem duplicat
 a sincronização das ordens de serviço (entrega 4 do programa) estiver em produção e com uso medido. Quando isso
 acontecer, é ligar e provar uma porta que já existe, não construir do zero.
 
-## 13. Decisões pendentes do Lucas
+## 13. Revisão
+
+- **Codex: REVISÃO INDEPENDENTE PENDENTE.** A consulta de 2026-12-24 por `scripts/codex-async.sh` saiu com
+  código 75 (cota esgotada; o servidor informou reabertura em 26/12/2026 18:50). Nenhum parecer foi recebido.
+  A consulta deve ser refeita quando a janela reabrir, antes de a implementação começar.
+- **Passe adversarial próprio (2026-12-24)**, que gerou: congelamento da entrada após a primeira confirmação,
+  preço relido na confirmação, ciência de pedido recente, tratamento do eco do celular, regra de pareamento da
+  Sombra, expiração de rascunho e a nota sobre operadores externos.
+- RÉGUA do desenho, para conferir na implementação: (1) nenhum campo de dinheiro do pedido tem o modelo como
+  origem; (2) todo caminho até o Omie passa por `criar_pedido` com identidade de pessoa; (3) cada rascunho ×
+  empresa gera no máximo uma linha de `sales_orders`; (4) nenhuma entrada de pedido termina sem estado visível.
+
+## 14. Decisões pendentes do Lucas
 
 1. Para qual número os clientes mandam pedido hoje, e quantas pessoas recebem e digitam (S1).
 2. Quem confirma no piloto e se essas pessoas terão conta com login (S2).
