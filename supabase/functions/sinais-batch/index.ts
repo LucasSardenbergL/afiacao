@@ -16,6 +16,7 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { authorizeCronOrStaff, corsHeaders } from '../_shared/auth.ts';
+import { recusarHumanoNaoMaster } from '../_shared/gate-master.ts';
 
 // Cada extração faz 1 LLM (~3-5s); concorrência baixa pra não estourar rate limit.
 const CONCURRENCY = 3;
@@ -35,6 +36,9 @@ Deno.serve(async (req) => {
 
   const auth = await authorizeCronOrStaff(req);
   if (!auth.ok) return auth.response;
+  // Humano só master (lote 11 do scanner, 24/12/2026): nenhuma tela chama; o cron segue passando.
+  const recusa = await recusarHumanoNaoMaster(req, auth, 'analisar as ligações em lote');
+  if (recusa) return recusa;
 
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,
