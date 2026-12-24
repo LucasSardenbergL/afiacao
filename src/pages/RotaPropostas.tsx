@@ -70,6 +70,8 @@ interface Revisao {
   dia: string; // dia de SP em que o prazo ("amanhã (dd/mm)") foi calculado — virou, a revisão não vale
   /** Proposta de OUTRA rota que este cliente recebeu dentro da cadência: avisa, não trava. */
   recente: ReturnType<typeof propostaRecente>;
+  /** O envio DESTA rota já foi tentado e ficou sem confirmação (sobrevive a recarregar e vale para outra vendedora). */
+  incertaNestaRota: boolean;
   envio: {
     customerUserId: string;
     account: string;
@@ -156,19 +158,22 @@ async function cotarProposta(
       }
     : null;
 
-  const recente = propostaRecente(enviosRes.data ?? [], prazo ? dedupeKeyProposta(cliente.customerUserId, prazo.iso) : '', Date.now());
+  const chaveDaRota = prazo ? dedupeKeyProposta(cliente.customerUserId, prazo.iso) : '';
+  const recente = propostaRecente(enviosRes.data ?? [], chaveDaRota, Date.now());
+  const incertaNestaRota = (enviosRes.data ?? []).some(e => e.dedupe_key === chaveDaRota && e.status === 'failed' && !e.retry_seguro);
 
-  return { cotacao, cotadaEm: Date.now(), dia, recente, envio };
+  return { cotacao, cotadaEm: Date.now(), dia, recente, incertaNestaRota, envio };
 }
 
 const fmtDiaMes = (iso: string) =>
   new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: 'America/Sao_Paulo' });
 
-function PainelRevisao({ rev, onEnviar, enviando, jaEnviada }: {
+function PainelRevisao({ rev, onEnviar, enviando, jaEnviada, semConfirmacao }: {
   rev: Revisao;
   onEnviar: () => void;
   enviando: boolean;
   jaEnviada: boolean;
+  semConfirmacao: boolean;
 }) {
   const { cotacao, recente } = rev;
   return (
@@ -226,9 +231,9 @@ function PainelRevisao({ rev, onEnviar, enviando, jaEnviada }: {
       )}
 
       <div className="flex items-center gap-2 pt-1">
-        <Button size="sm" onClick={onEnviar} disabled={cotacao.travada || enviando || jaEnviada}>
+        <Button size="sm" onClick={onEnviar} disabled={cotacao.travada || enviando || jaEnviada || semConfirmacao}>
           {enviando ? <Loader2 className="w-4 h-4 animate-spin" /> : cotacao.travada ? <Lock className="w-4 h-4" /> : <Send className="w-4 h-4" />}
-          {jaEnviada ? 'Enviada' : cotacao.travada ? 'Travada' : 'Enviar via WhatsApp'}
+          {jaEnviada ? 'Enviada' : semConfirmacao ? 'Sem confirmação' : cotacao.travada ? 'Travada' : 'Enviar via WhatsApp'}
         </Button>
         {cotacao.travada && (
           <span className="text-[11px] text-muted-foreground">proposta não sai parcial — resolva as travas acima</span>
@@ -239,6 +244,7 @@ function PainelRevisao({ rev, onEnviar, enviando, jaEnviada }: {
 }
 
 const AVISO_DIA_VELHO = 'O dia virou e esta tela ainda está no dia anterior — ela se atualiza em até 1 minuto. Se não mudar, recarregue a página.';
+const INCERTA_NESTA_ROTA = 'a proposta desta rota já foi tentada e pode ter saído — confira no WhatsApp do cliente e avise a gestão';
 
 function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo: PrazoEntrega; dia: string }) {
   const [aberto, setAberto] = useState(false);
@@ -251,6 +257,8 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
   const [cotando, setCotando] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const [enviada, setEnviada] = useState(false);
+  // a mensagem PODE ter saído: o aviso fica na tela e o botão não volta (o toast some em segundos)
+  const [semConfirmacao, setSemConfirmacao] = useState<string | null>(null);
 
   const cotar = async () => {
     // só sobre uma leitura PRONTA: com o refetch em falha, `data` é a cesta ANTIGA
@@ -264,6 +272,7 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
     try {
       const r = await cotarProposta(data, cliente, prazo, dia);
       setRev(r);
+      if (r.incertaNestaRota) setSemConfirmacao(atual => atual ?? INCERTA_NESTA_ROTA);
       track('whatsapp.proposta_cotada', {
         travada: r.cotacao.travada,
         linhas: r.cotacao.linhas.length,
@@ -320,6 +329,7 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
       } else if (r.motivo === 'envio_em_andamento' || r.motivo === 'ja_enviada_sem_registro') {
         toast.warning(r.detalhe);
       } else if (r.motivo === 'incerto') {
+        setSemConfirmacao(r.detalhe);
         toast.warning('Envio sem confirmação: ' + r.detalhe); // pode ter saído: nunca "recusado"
       } else {
         toast.error(r.motivo === 'travada' ? 'Proposta travada: ' + r.detalhe : 'Envio recusado: ' + r.detalhe);
@@ -382,7 +392,10 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
                   {!cliente.phone && <span className="text-[11px] text-status-warning">cliente sem telefone — envio indisponível</span>}
                   {isImpersonating && <span className="text-[11px] text-muted-foreground">indisponível na lente "Ver como"</span>}
                 </div>
-                {rev && <PainelRevisao rev={rev} onEnviar={enviar} enviando={enviando} jaEnviada={enviada} />}
+                {semConfirmacao && !enviada && (
+                  <div role="status" className="mt-2 text-xs text-status-warning">Envio sem confirmação: {semConfirmacao}</div>
+                )}
+                {rev && <PainelRevisao rev={rev} onEnviar={enviar} enviando={enviando} jaEnviada={enviada} semConfirmacao={semConfirmacao !== null} />}
               </>
             )
           )}

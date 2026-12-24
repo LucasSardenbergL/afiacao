@@ -201,6 +201,13 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - ⚠️ **ANTES DE LIGAR O CANAL:** no envio manual, o feriado e o fim de semana só são barrados no NAVEGADOR. `whatsapp_template_reservar` não consulta o calendário (só o motor consulta), então tela com build antigo ainda prometeria sábado. Falta uma migration.
 - 🧾 **DÍVIDA:** entra na mesma revisão retroativa do Codex do #4797, a partir de 26/12 18:50, antes de ligar `envio_ativo`.
 
+**Revisão do Fable sobre #4794 e #4797: o que sobrou do #4804 (edge do motor v1.9, 2026-12-24).** Veredito dos dois: aprovar com ajustes, nada grave.
+- *Envio sem confirmação fica na tela:* o aviso era um toast de segundos e o botão voltava. Agora o texto permanece e o botão trava; depois de recarregar, ou para outra vendedora, a cotação lê o envio desta rota e trava de novo.
+- *Fim da fila só para falha que pode ser do cliente:* acesso recusado, teto diário, template inativo e gravação no banco não tiram a vez. Na reserva, só erro de conexão, contenção ou sem código é geral; `22023` pode ser permanente do cliente e o manda para o fim. Falha de leitura numa simulação só vale para outra simulação.
+- *Cidade que não grava na vaga para o lote*, como a cotação que não grava.
+- *De propósito:* `conflito_payload` segue fora da conta de falhas seguidas (é sempre de um cliente); recusa do provedor cuja finalização não grava continua sem aviso no ledger do motor (a edge de envio loga).
+- 🧾 **DÍVIDA:** #4809 `sem-codex` (Caminho B do founder, junto com o #4804, em 2026-12-24); mesma revisão retroativa, a partir de 26/12 18:50, antes de ligar `envio_ativo`.
+
 **A escolha e o aceite valem com ou sem o 9 (2026-12-24).** A Meta pode entregar o celular brasileiro sem o 9 mesmo com o 9 no cadastro. O aceite e a escolha eram conferidos pela chave exata: guardados num formato, não valiam no outro, e o motor não enviaria nem para cliente de cadastro único. Exposição medida: 234 dos 318 clientes com compra em 180 dias e telefone têm celular com 9 e DDD 31 ou maior. Quantos cairiam no caso não se sabe: não há conversa real ainda.
 - *Decisão do founder:* o aceite OFERTAS vale para a linha quando os 8 dígitos começam em 7, 8 ou 9 (`private.whatsapp_linha_provada`). Na série 6 segue a chave exata, porque o curto pode ser o fixo de outra pessoa. `status_pedido` segue exato; revogar segue alcançando todas as variantes.
 - *Escolha da equipe* (migration `20261224140000`): vale na linha; a conversa nova nasce com o cliente escolhido (inbound e send-template usam a mesma `whatsapp_cliente_do_telefone`, sem mexer em edge); a conversa irmã acompanha a escolha e a correção, com trilha própria. Irmã em `opt_out` ou de outro cliente não é tocada.

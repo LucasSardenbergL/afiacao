@@ -23,7 +23,9 @@ export const respostaSonda = criarRespostaSonda("whatsapp-disparo-rota");
 // seguida; e quem falhou nesta rota vai para o fim da fila (um cliente com falha permanente adiava todos os outros).
 // v1.8 (2026-12-24, revisão do Fable) — erro na reserva de um cliente não derruba a execução; falhas seguidas contadas por
 // etapa; inbound não reconciliado e parada sem telefone param o lote; 400 repetido para; carteiras em rodízio no teto.
-export const VERSAO = "v1.8-falha-por-etapa-e-rodizio";
+// v1.9 (2026-12-24, revisão do Fable sobre #4794/#4797) — falha geral ou de simulação não manda o cliente para o fim da fila;
+// cidade que não grava na vaga para o lote.
+export const VERSAO = "v1.9-falha-geral-nao-tira-a-vez";
 
 /** O que um disparo (não-sonda) faz — citado no erro de sonda ambígua. */
 export const EFEITO =

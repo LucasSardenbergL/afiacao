@@ -97,6 +97,22 @@ export const FALHAS_SEGUIDAS_PARAM = 3;
 /** `se_repetir` = nada saiu e a causa pode ser só deste cliente: segue, e para se virar FALHAS_SEGUIDAS_PARAM seguidas. */
 export type Parar = boolean | "se_repetir";
 
+/** Falhas que não são do cliente (acesso, teto, template, banco): não tiram a vez dele. */
+const FALHA_GERAL = new RegExp("^(" + [
+  "edge_envio_http_\\d+", "teto_diario_templates", "template_inativo_na_edge", "cotacao_nao_gravada_antes_do_envio",
+  "cidade_nao_gravada", "vaga sem envio liberada", "reserva: resposta ambígua( \\(vaga não conferida\\))?",
+  // Reserva: só conexão, contenção, recurso e cancelamento (classes 08, 40, 53, 55, 57, 58) ou sem código (rede). Outro erro
+  // (22023, parâmetro inválido) pode ser permanente DESTE cliente: poupado, 3 assim no topo travariam a fila de novo.
+  "reserva: erro (\\?|(08|40|53|55|57|58)[0-9A-Z]{3})( \\(vaga não conferida\\))?",
+].join("|") + ")$");
+
+/** A falha gravada manda o cliente para o fim da fila? A de uma simulação só vale para outra simulação: "rodar agora"
+ * com o banco oscilando não pode tirar a vez de ninguém no envio real. */
+export function falhaTiraAVez(l: { motivo: string | null; simulacao: string | null }, envioReal: boolean): boolean {
+  if (envioReal && l.simulacao === "true") return false;
+  return !FALHA_GERAL.test(l.motivo ?? "");
+}
+
 /** Quem já falhou nesta rota vai para o fim, na mesma ordem relativa: a execução seguinte começa por quem falta. */
 export function falhosPorUltimo<T extends { customerUserId: string }>(fila: readonly T[], falharam: ReadonlySet<string>): T[] {
   return [...fila.filter((c) => !falharam.has(c.customerUserId)), ...fila.filter((c) => falharam.has(c.customerUserId))];
