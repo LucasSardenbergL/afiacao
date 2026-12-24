@@ -41,7 +41,7 @@ LEI="public.whatsapp_disparo_rota_destino_leitura(uuid,text[],timestamptz)"
 GUA="public.whatsapp_conversations_guarda_evidencia()"
 corpos() { q "SELECT string_agg(md5(p.prosrc), '|' ORDER BY p.oid::regprocedure::text) FROM pg_proc p WHERE p.oid = ANY (ARRAY['$VIN','$CAN','$CON','$LEI','$GUA']::regprocedure[])"; }
 alheio() { q "DO \$x\$ DECLARE d text := pg_get_functiondef('$1'::regprocedure); BEGIN
-  IF (length(d) - length(replace(d, \$a\$$2\$a\$, ''))) <> length(\$a\$$2\$a\$) THEN RAISE EXCEPTION 'ancora: precisa 1x'; END IF;
+  IF (length(d) - length(replace(d, \$a\$$2\$a\$, ''))) IS DISTINCT FROM length(\$a\$$2\$a\$) THEN RAISE EXCEPTION 'ancora: precisa 1x'; END IF;
   EXECUTE replace(d, \$a\$$2\$a\$, \$b\$$3\$b\$); END \$x\$;" >/dev/null; }
 
 echo "── ZONA A — aplicação"
@@ -120,7 +120,7 @@ cenarios() {
   echo "  ── candidatos na tela"
   par; q "UPDATE public.carteira_assignments SET owner_user_id = '$S2' WHERE customer_user_id = '$C1';
           INSERT INTO public.sales_orders (customer_user_id, status, order_date_kpi) VALUES ('$C2','faturado','2026-12-01'), ('$C2','cancelado','2026-12-20')" >/dev/null
-  eq "D1 mostra o da carteira com nome, documento mascarado e última compra faturada; o alheio sem nome nem documento" \
+  eq "D1 mostra o da carteira com nome, documento mascarado e última compra (cancelado não conta); o alheio sem nome nem documento" \
      "$(comoval "$S" "SELECT string_agg(concat_ws(',', cliente_id::text, atual::text, pode_escolher::text, COALESCE(nome,'-'), COALESCE(documento_tipo,'-'), COALESCE(documento_final,'-'), COALESCE(ultima_compra::text,'-')), ' ' ORDER BY cliente_id) FROM public.get_whatsapp_conversa_candidatos('$(CONV)')")" \
      "$C1,false,false,-,-,-,- $C2,false,true,Marcenaria LTDA,CNPJ,0195,2026-12-01"
   tem "D2 cliente final não lista cadastros" "$(como "$U" "SELECT * FROM public.get_whatsapp_conversa_candidatos('$(CONV)')")" "42501"

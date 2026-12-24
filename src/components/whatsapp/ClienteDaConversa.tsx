@@ -86,7 +86,7 @@ function EscolhaDialog({ conversaId, clienteId, onFechar }: {
                 </div>
                 <div className="text-xs text-muted-foreground">
                   {c.podeEscolher
-                    ? [c.documento, c.ultimaCompra ? `última compra ${c.ultimaCompra}` : 'sem compra faturada'].filter(Boolean).join(' · ')
+                    ? [c.documento, c.ultimaCompra ? `última compra ${c.ultimaCompra}` : 'sem compra registrada'].filter(Boolean).join(' · ')
                     : 'Peça à gestão para ligar esta conversa'}
                 </div>
               </button>

@@ -90,7 +90,7 @@ BEGIN
          CASE WHEN o.pode THEN (
            SELECT max(COALESCE(so.order_date_kpi, (so.created_at AT TIME ZONE 'America/Sao_Paulo')::date))
              FROM public.sales_orders so
-            WHERE so.customer_user_id = k.id AND so.deleted_at IS NULL AND so.status = 'faturado') END
+            WHERE so.customer_user_id = k.id AND so.deleted_at IS NULL AND so.status NOT IN ('cancelado','rascunho','pendente','orcamento')) END
     FROM unnest(public.whatsapp_vinculos_largos(v_chave)) AS k(id)
     CROSS JOIN LATERAL (SELECT COALESCE(private.whatsapp_consentimento_pode_operar(v_uid, k.id), false) AS pode) AS o
     LEFT JOIN public.profiles pr ON pr.user_id = k.id
@@ -286,7 +286,7 @@ BEGIN
       ('public.whatsapp_disparo_rota_destino_leitura(uuid,text[],timestamptz)', 'db85b550dcfa0701a83200a00efb8d31', false, false),
       ('public.whatsapp_conversations_guarda_evidencia()', 'ae9f37964d4400f7bc6b91a50ff49f75', false, false),
       ('public.whatsapp_vinculo_confirmado(text,uuid,uuid[])', '569ca2133ddf6061734550a957765b1f', false, false),
-      ('public.get_whatsapp_conversa_candidatos(uuid)', '95afe6a438a8451a0b9946334d7dba61', true, true),
+      ('public.get_whatsapp_conversa_candidatos(uuid)', '18d5721ca5ea2c15a68518ddfa6b69d5', true, true),
       ('public.whatsapp_conversa_vincular(uuid,uuid,uuid)', 'beb693ea04b94d853bf5c11f1a0448eb', true, true)) AS t(f, corpo, definer, app) LOOP
     IF (SELECT md5(p.prosrc) || p.prosecdef::text FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.f))
        IS DISTINCT FROM r.corpo || r.definer::text THEN

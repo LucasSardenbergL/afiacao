@@ -42,7 +42,7 @@ describe('ClienteDaConversa', () => {
     expect(h.rpc).not.toHaveBeenCalled(); // a leitura é pesada: só com o diálogo aberto
     fireEvent.click(screen.getByRole('button', { name: 'Escolher cliente' }));
     const b = await screen.findByRole('radio', { name: /Cliente b/ });
-    expect(b).toHaveTextContent('CPF final 8901 · sem compra faturada');
+    expect(b).toHaveTextContent('CPF final 8901 · sem compra registrada');
     expect(screen.getByRole('radio', { name: /Cliente a/ })).toHaveTextContent('CNPJ final 0195 · última compra 01/12/2026');
     expect(confirmar()).toBeDisabled();
     fireEvent.click(b);
