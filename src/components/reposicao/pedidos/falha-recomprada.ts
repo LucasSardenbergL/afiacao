@@ -1,0 +1,48 @@
+// Pedido em `falha_envio` cujos itens já estão em pedido mais novo: reenviar compraria em dobro. A regra é a RPC
+// `reposicao_falha_recomprada`, a mesma da edge de disparo — que recusa de qualquer jeito; aqui a tela avisa ANTES.
+import { useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { supabase } from '@/integrations/supabase/client';
+
+export interface Recompra {
+  pedidosNovos: number[];
+  skus: string[];
+}
+
+type Client = Pick<typeof supabase, 'rpc'>;
+
+/** Só os pedidos TRAVADOS, por id. Lança se a leitura falhar ou se um pedido perguntado não vier na resposta. */
+export async function lerRecompradas(ids: readonly number[], client: Client = supabase): Promise<Record<number, Recompra>> {
+  if (ids.length === 0) return {};
+  const { data, error } = await client.rpc('reposicao_falha_recomprada', { p_pedido_ids: [...ids] });
+  if (error) throw error;
+  const linhas = data ?? [];
+  const r: Record<number, Recompra> = {};
+  for (const id of ids) {
+    const l = linhas.find((x) => Number(x.pedido_id) === id);
+    if (typeof l?.bloqueado !== 'boolean') throw new Error(`não consegui conferir se o pedido #${id} já foi recomprado`);
+    if (l.bloqueado) r[id] = { pedidosNovos: l.pedidos_novos.map(Number), skus: l.skus };
+  }
+  return r;
+}
+
+export function textoRecomprado(r: Pick<Recompra, 'pedidosNovos'>): string {
+  const n = r.pedidosNovos.map((x) => `#${x}`).join(', ');
+  return r.pedidosNovos.length > 1 ? `Já recomprado nos pedidos ${n}` : `Já recomprado no pedido ${n || 'mais novo'}`;
+}
+
+/** Travas dos pedidos em falha das listas da tela. A chave fica sob 'pedidos-ciclo': toda ação da tela a invalida. */
+export function useFalhasRecompradas(pedidos: readonly { id: number; status: string }[]): Record<number, Recompra> {
+  const ids = useMemo(
+    () => [...new Set(pedidos.filter((p) => p.status === 'falha_envio').map((p) => p.id))].sort((a, b) => a - b),
+    [pedidos],
+  );
+  const { data } = useQuery({
+    queryKey: ['pedidos-ciclo', 'falha-recomprada', ids],
+    queryFn: () => lerRecompradas(ids),
+    enabled: ids.length > 0,
+    refetchInterval: 60_000,
+  });
+  return data ?? SEM_TRAVA;
+}
+const SEM_TRAVA: Record<number, Recompra> = {};

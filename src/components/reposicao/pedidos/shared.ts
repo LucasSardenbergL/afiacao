@@ -1,6 +1,7 @@
 import { format, subDays } from 'date-fns';
 import type { StatusEnvioPortal } from './types';
 import { podeCancelarPeloHumano } from './rejeitar-pedido';
+import { textoRecomprado } from './falha-recomprada';
 
 export function getEstoqueZoneClass(estoque: number, minimo: number, pp: number): string {
   if (estoque < minimo) return 'text-status-error font-semibold';
@@ -58,6 +59,9 @@ export interface RespostaDisparo {
   disparados_sem_registro?: number | null;
   // Edge v1.19+: PO lançado à mão no Omie com o contrato do portal — o disparo NÃO criou outro.
   po_manual_no_omie?: number | null;
+  // Edge v1.21+: reenvio recusado porque os itens já estão em pedido mais novo.
+  recomprado_em_outro_pedido?: number | null;
+  pedidos_novos?: number[] | null;
 }
 
 // Traduz a resposta da edge disparar-pedidos-aprovados num toast.
@@ -88,6 +92,12 @@ export function interpretarRespostaDisparo(
     return {
       tone: 'warning',
       message: `Pedido #${pedidoId}: já existe pedido de compra no Omie com o contrato deste protocolo. Nada foi enviado — não dispare de novo; confira esse PO no Omie`,
+    };
+  }
+  if ((data?.recomprado_em_outro_pedido ?? 0) > 0) {
+    return {
+      tone: 'warning',
+      message: `Pedido #${pedidoId}: ${textoRecomprado({ pedidosNovos: data?.pedidos_novos ?? [] }).toLowerCase()}. Nada foi enviado, reenviar compraria em dobro. Cancele este pedido`,
     };
   }
   if (aguardandoPortal > 0) {
@@ -319,7 +329,10 @@ export function acaoLinhaAtencao(
     resposta_canal: { gate?: unknown; [key: string]: unknown } | null | undefined;
   },
   podeOverride: boolean,
+  /** Os itens já estão em pedido mais novo (ver ./falha-recomprada): nenhum disparo, nem o do mínimo — só cancelar. */
+  recomprado = false,
 ): AcaoLinhaAtencao {
+  if (recomprado) return 'cancelar';
   if (p.status_envio_portal === 'erro_nao_retentavel') {
     return podeCancelarPorRecusaDefinitiva(p) ? 'cancelar' : 'nenhuma';
   }

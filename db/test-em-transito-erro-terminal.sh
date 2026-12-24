@@ -414,6 +414,14 @@ eq "RST funcao restaurada segura o S8 de novo" "$(qf OBEN 2026-07-05 9208)" "AUS
 eq "RST funcao restaurada nao cruza o S9"      "$(s9 2026-07-05)" "2|8|2|2"
 eq "RST S9 cada SKU no cabecalho do SEU grupo"  "$(s9map 2026-07-05)" "9209>NULL,9210>VAZIO"
 
+echo "=== K1: falha_envio NAO conta como a caminho, nem no mesmo dia (de proposito: nada foi comprado) ==="
+# Por isso o pedido que falhou nao pode ser reenviado depois da recompra: a trava e reposicao_falha_recomprada
+# (db/test-falha-recomprada.sh). Se este assert mudar, reveja a trava.
+P -q -c "DELETE FROM pedido_compra_item WHERE pedido_id > 100; DELETE FROM pedido_compra_sugerido WHERE id > 100; UPDATE pedido_compra_sugerido SET status='falha_envio', data_ciclo='2026-07-05' WHERE id=2" >/dev/null
+run_ciclo OBEN 2026-07-05
+eq "K1 o SKU do pedido em falha_envio de HOJE e recomprado" "$(qf OBEN 2026-07-05 9202)" "4"
+eq "K1 controle: o aprovado (S7) segue contando" "$(qf OBEN 2026-07-05 9207)" "AUSENTE"
+
 rm -rf "$SAB_DIR" "$RPC_ERR"
 
 echo ""

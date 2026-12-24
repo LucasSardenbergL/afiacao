@@ -35257,6 +35257,15 @@ export type Database = {
         Args: { p_dias?: number }
         Returns: Json
       }
+      reposicao_falha_recomprada: {
+        Args: { p_pedido_ids: number[] }
+        Returns: {
+          bloqueado: boolean
+          pedido_id: number
+          pedidos_novos: number[]
+          skus: string[]
+        }[]
+      }
       reposicao_marco_pre_omie: {
         Args: Record<PropertyKey, never>
         Returns: string

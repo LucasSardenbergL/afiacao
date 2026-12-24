@@ -84,4 +84,11 @@ PO novo (o "Re-disparar" da fila de atenção criaria a mesma compra duas vezes 
 mão e recebido). Roda em QUALQUER modo e antes das validações de criação. Sem prova (linha não relida, espelho
 parado > 2 h, leitura falhou) ⇒ `nao_disparado` sem write (fail-closed, transitório). Resposta/log ganham `po_manual_no_omie`; o e-mail o trata
 como problema. Régua: `./po-manual-existente.ts` (puro, com teste). Sem pré-condição de banco.
+
+`v1.21-falha-recomprada` (2026-12-24): reenviar pedido em `falha_envio` cujos SKUs já estão em pedido mais novo ativo
+(inclusive pendente de aprovação, decisão do Lucas) é recusado com o desfecho `recomprado_em_outro_pedido`, SEM write, antes
+do mínimo de faturamento, do split e do portal. O motor não conta `falha_envio` como a caminho e recompra o SKU na rodada
+seguinte; os dois pedidos disparados eram compra em dobro. Vale para o override do mínimo e para o retry automático. A regra é
+a RPC `reposicao_falha_recomprada`; sem resposta dela ⇒ `nao_disparado` (fail-closed). ⚠️ PRÉ-CONDIÇÃO DE BANCO: migration
+20261224190000 ANTES desta edge, senão todo reenvio de `falha_envio` é recusado. Resposta/log ganham `recomprado_em_outro_pedido`.
 ```

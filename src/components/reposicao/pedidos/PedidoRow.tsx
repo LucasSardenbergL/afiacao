@@ -10,6 +10,8 @@ import { OverrideMinimoButton } from './OverrideMinimoButton';
 import { podeCancelarPeloHumano } from './rejeitar-pedido';
 import { ItensPreviewLinha } from './ItensPreviewLinha';
 import { RecebeEmCalendario } from './RecebeEmCalendario';
+import { AvisoRecomprado } from './AvisoRecomprado';
+import type { Recompra } from './falha-recomprada';
 
 // memo (plano v4, lote 10 — C8): abrir a prévia de itens de UMA linha, ou o histórico, re-renderizava
 // todas as linhas. Os callbacks recebem o pedido para a página passar a MESMA função a todas as linhas.
@@ -26,6 +28,7 @@ export const PedidoRow = memo(function PedidoRow({
   onAlternarItens,
   colunas = 7,
   cicloDeHoje,
+  recompra,
 }: {
   p: PedidoSugerido;
   onVerDetalhes: (p: PedidoSugerido) => void;
@@ -46,18 +49,20 @@ export const PedidoRow = memo(function PedidoRow({
   colunas?: number;
   /** `yyyy-MM-dd` do ciclo exibido: pedido de ciclo anterior ganha a marca "do ciclo de dd/MM". */
   cicloDeHoje?: string;
+  /** Falha cujos itens já estão em pedido mais novo: a linha avisa e oferece Cancelar no lugar de disparar. */
+  recompra?: Recompra;
 }) {
   const verDetalhes = () => onVerDetalhes(p);
   const podeAprovar = !somenteLeitura && (p.status === 'pendente_aprovacao' || p.status === 'bloqueado_guardrail');
-  const podeCancelar = !somenteLeitura && podeCancelarPeloHumano(p.status);
+  const podeCancelar = !somenteLeitura && (podeCancelarPeloHumano(p.status) || !!recompra);
   // Pedido preso ESPECIFICAMENTE pelo gate de mínimo de faturamento + caller pode overridar
   // → oferece "Disparar mesmo assim" NO LUGAR do "Re-disparar" (que só re-bateria no gate).
-  const mostrarOverride = !somenteLeitura && ehGateMinimoFaturamento(p) && !!onDispararIgnorandoMinimo;
+  const mostrarOverride = !somenteLeitura && !recompra && ehGateMinimoFaturamento(p) && !!onDispararIgnorandoMinimo;
   // Re-disparo: a edge disparar-pedidos-aprovados aceita pedido em falha_envio via
   // pedido_id (index.ts:1005). Sem isso, falha_envio só tinha "Detalhes" — não havia
   // como re-disparar pela UI (precisava flip de status no banco). Suprimido quando o
   // override está disponível (senão 2 botões de disparo confusos na mesma linha).
-  const podeReDisparar = p.status === 'falha_envio' && !mostrarOverride;
+  const podeReDisparar = p.status === 'falha_envio' && !mostrarOverride && !recompra;
   // Recusa DEFINITIVA do portal (#3169): disparar de novo repete a recusa ou reenvia itens que o
   // ciclo seguinte já recomprou. Saída = Cancelar (aqui) ou "Forçar reenvio" no drawer (admin).
   const recusaDefinitiva = p.status_envio_portal === 'erro_nao_retentavel';
@@ -121,6 +126,7 @@ export const PedidoRow = memo(function PedidoRow({
           {podeAprovar && (
             <Button size="sm" variant="default" onClick={verDetalhes}>Aprovar</Button>
           )}
+          {recompra && <AvisoRecomprado recompra={recompra} />}
           {podeDisparar && (
             <Button size="sm" variant={podeReDisparar ? 'outline' : 'default'} onClick={() => onDisparar(p)} disabled={disparando || enviandoPortal}>
               {(disparando || enviandoPortal) ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Zap className="w-4 h-4 mr-1" />}
