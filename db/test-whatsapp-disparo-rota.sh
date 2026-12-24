@@ -2675,10 +2675,10 @@ EXIGE=CAL7 sabota "SB91 feriado de um dia bloqueia os outros" check_calendario_m
 EXIGE=CAL1 sabota "SB92 sábado fora da regra" check_calendario_manual "v_data)::integer IN (0, 6)" "v_data)::integer IN (0)"
 EXIGE=CAL2 sabota "SB93 domingo fora da regra" check_calendario_manual "v_data)::integer IN (0, 6)" "v_data)::integer IN (6)"
 EXIGE=CAL4 sabota "SB94 dia útil sem rota semanal também recusa" check_calendario_manual "v_data)::integer IN (0, 6)" "v_data)::integer IN (0, 1, 6)"
-EXIGE=CAL2 sabota "SB95 a linha das diárias (weekday 0) conta como rota de domingo" check_calendario_manual "                                                   WHERE s.ativo IS TRUE AND s.is_daily IS NOT TRUE
+EXIGE=CAL2 sabota "SB95 a linha das diárias (weekday 0) conta como rota de domingo" check_calendario_manual "                                                   WHERE s.is_daily IS NOT TRUE AND s.ativo IS TRUE
 " "                                                   WHERE s.ativo IS TRUE
 "
-EXIGE=CAL9 sabota "SB96 rota inativa conta como rota" check_calendario_manual "                                                   WHERE s.ativo IS TRUE AND s.is_daily IS NOT TRUE
+EXIGE=CAL9 sabota "SB96 rota inativa conta como rota" check_calendario_manual "                                                   WHERE s.is_daily IS NOT TRUE AND s.ativo IS TRUE
 " "                                                   WHERE s.is_daily IS NOT TRUE
 "
 EXIGE=CAL8 sabota "SB97 sábado recusa mesmo com rota ativa" check_calendario_manual "                                  AND NOT EXISTS (SELECT 1 FROM public.route_schedule s

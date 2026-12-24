@@ -24,7 +24,7 @@ BEGIN
   IF v_md5 IS NULL THEN
     RAISE EXCEPTION 'PRE FALHOU: whatsapp_template_reservar ausente — aplique antes 20261222180000_whatsapp_amanha_so_na_vespera';
   END IF;
-  IF v_md5 NOT IN ('027cac044ac28c380f72dda925031ad9', '006dceedb352c8abe6f4578054b83257') THEN
+  IF v_md5 NOT IN ('027cac044ac28c380f72dda925031ad9', '5911af9e1832dc4d2eecd70a4038d0d8') THEN
     RAISE EXCEPTION 'PRE FALHOU: corpo alheio vivo em whatsapp_template_reservar (md5 %) — conciliar antes', v_md5;
   END IF;
 END
@@ -377,7 +377,7 @@ BEGIN
                                        WHERE o.data = v_data AND o.cancela_rota IS TRUE)
                               OR (pg_catalog.date_part('dow', v_data)::integer IN (0, 6)
                                   AND NOT EXISTS (SELECT 1 FROM public.route_schedule s
-                                                   WHERE s.ativo IS TRUE AND s.is_daily IS NOT TRUE
+                                                   WHERE s.is_daily IS NOT TRUE AND s.ativo IS TRUE
                                                      AND s.weekday = pg_catalog.date_part('dow', v_data)::integer)))
                     THEN 'sem_entrega' END,
                public.whatsapp_reserva_veto_final('ofertas', p_conversation_id, v_chave, v_cliente, v_motor, v_ref),
@@ -494,7 +494,7 @@ GRANT EXECUTE ON FUNCTION public.whatsapp_template_reservar(text,text,uuid,text,
 DO $pos$
 DECLARE v_oid regprocedure := to_regprocedure('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)');
 BEGIN
-  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = v_oid) IS DISTINCT FROM '006dceedb352c8abe6f4578054b83257' THEN
+  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = v_oid) IS DISTINCT FROM '5911af9e1832dc4d2eecd70a4038d0d8' THEN
     RAISE EXCEPTION 'PÓS FALHOU: corpo de whatsapp_template_reservar diferente do esperado';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
