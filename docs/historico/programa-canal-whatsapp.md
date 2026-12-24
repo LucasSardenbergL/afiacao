@@ -207,3 +207,10 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - *Cidade que não grava na vaga para o lote*, como a cotação que não grava.
 - *De propósito:* `conflito_payload` segue fora da conta de falhas seguidas (é sempre de um cliente); recusa do provedor cuja finalização não grava continua sem aviso no ledger do motor (a edge de envio loga).
 - 🧾 **DÍVIDA:** #4809 `sem-codex` (Caminho B do founder, junto com o #4804, em 2026-12-24); mesma revisão retroativa, a partir de 26/12 18:50, antes de ligar `envio_ativo`.
+
+**Fila do motor: aceite antes de cotar (2026-12-24, motor v1.10).** Quem não podia receber mantinha o lugar no topo e era recotado inteiro a cada execução; o tempo acabava antes de chegar a quem podia. Latente: `modo_geral` desligado e piloto vazio. O Fable mediu em produção de ~870 a ~2.700 candidatos com dono por rota e estimou (não cronometrou) de 150 a 450 cotações por execução.
+- *Envio real:* uma leitura em lote separa quem tem linha de aceite `ofertas` não revogada. Os outros saem `pulado`/`pre_sem_aceite_ofertas`, sem cotação nem reserva. É condição necessária, nunca autorização: a reserva confere tudo como antes. A leitura é só por cliente, porque comparar telefone barraria quem aceitou pelo formato sem o 9.
+- *Simulação:* continua cotando todos (é o que mede preço e estoque enquanto quase ninguém aceitou), com quem aceitou na frente e `tem_aceite_ofertas` no detalhe.
+- *Tempo:* o orçamento de 110 s conta desde o início da execução, e pulados e adiados vão ao ledger em lote de 500. Antes era uma gravação por cliente, fora do orçamento, com risco de a edge morrer no meio.
+- *Descartado:* chamar a checagem de destino do banco antes de cotar. `service_role` não tem EXECUTE nela, e ela varre os cadastros antes de olhar o aceite, então não economizaria.
+- *Ficou de fora:* mandar `travado` para o fim da fila; só pesa quando houver centenas de clientes com aceite na mesma rota.
