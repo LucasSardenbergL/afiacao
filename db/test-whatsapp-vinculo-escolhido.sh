@@ -34,7 +34,7 @@ SQL
 S2=44444444-4444-4444-4444-444444444444   # outra vendedora
 P -q -c "INSERT INTO auth.users(id) VALUES ('$S2') ON CONFLICT DO NOTHING; INSERT INTO public.user_roles VALUES ('$S2','employee')"
 
-VIN="public.whatsapp_conversa_vincular(uuid,uuid,uuid)"
+VIN="public.whatsapp_conversa_vincular(uuid,uuid,uuid,uuid[])"
 CAN="public.get_whatsapp_conversa_candidatos(uuid)"
 CON="public.whatsapp_vinculo_confirmado(text,uuid,uuid[])"
 LEI="public.whatsapp_disparo_rota_destino_leitura(uuid,text[],timestamptz)"
@@ -72,9 +72,11 @@ par() {
 CONV() { q "SELECT id FROM public.whatsapp_conversations WHERE phone_key = '$K1'"; }
 dono() { q "SELECT COALESCE(customer_user_id::text, 'NULO') FROM public.whatsapp_conversations WHERE phone_key = '$K1'"; }
 nul() { if [ "$1" = NULL ]; then echo NULL; else echo "'$1'"; fi; }
-# vinc <uid> <cliente> <esperado|NULL> — pela RPC, como a tela chama; devolve 'OK' ou SQLSTATE:mensagem
-vinc() { como "$1" "SELECT public.whatsapp_conversa_vincular('$(CONV)', '$2', $(nul "$3"))"; }
-vincval() { comoval "$1" "SELECT public.whatsapp_conversa_vincular('$(CONV)', '$2', $(nul "$3"))"; }
+# vistos: os cadastros que a tela mostraria AGORA (a lista que ela manda de volta ao confirmar)
+vistos() { q "SELECT quote_literal(public.whatsapp_vinculos_largos('$K1')::text) || '::uuid[]'"; }
+# vinc <uid> <cliente> <esperado|NULL> [vistos] — pela RPC, como a tela chama; devolve 'OK' ou SQLSTATE:mensagem
+vinc() { como "$1" "SELECT public.whatsapp_conversa_vincular('$(CONV)', '$2', $(nul "$3"), ${4:-$(vistos)})"; }
+vincval() { comoval "$1" "SELECT public.whatsapp_conversa_vincular('$(CONV)', '$2', $(nul "$3"), ${4:-$(vistos)})"; }
 trilha() { q "SELECT count(*) FROM public.whatsapp_conversa_vinculos"; }
 # ofertas_inbound: o cliente mandou OFERTAS quando a conversa ainda não tinha dono
 ofertas_inbound() { q "INSERT INTO public.whatsapp_consentimentos (customer_user_id, finalidade, telefone, evidencia, aceito_em, origem, wa_message_id)
@@ -100,16 +102,21 @@ cenarios() {
   par; q "UPDATE public.whatsapp_conversations SET customer_user_id = '$C1', opt_in_status = 'opt_out' WHERE phone_key = '$K1'" >/dev/null
   tem "B7 conversa em opt_out não troca de cliente (o veto iria junto)" "$(vinc "$S" "$C2" "$C1")" "WV002"
   eq "B7b segue do cliente de antes" "$(dono)" "$C1"
-  tem "B8 conversa inexistente" "$(como "$S" "SELECT public.whatsapp_conversa_vincular('$X', '$C1', NULL)")" "P0002"
+  tem "B8 conversa inexistente" "$(como "$S" "SELECT public.whatsapp_conversa_vincular('$X', '$C1', NULL, ARRAY['$C1']::uuid[])")" "P0002"
+  par; local lista; lista="$(vistos)"; ofertas_inbound
+  q "UPDATE public.profiles SET phone = '(37) 9999-0001' WHERE user_id = '$C3'" >/dev/null
+  tem "B9 cadastro que entrou com a tela aberta: recusa em vez de registrar como visto" "$(vinc "$S" "$C2" NULL "$lista")" "WV004"
+  eq "B9b nada muda e o motor segue barrando" "$(dono)|$(trilha)|$(mresv "$C2")" "NULO|0|telefone_sem_dono_inequivoco"
+  tem "B10 sem dizer o que viu não se escolhe" "$(vinc "$S" "$C2" NULL NULL)" "WV004"
 
   echo "  ── quem pode"
   par
-  tem "C1 cliente final não escolhe" "$(vinc "$U" "$C1" NULL)" "42501"
-  tem "C2 anon não executa" "$(comorole anon "SELECT public.whatsapp_conversa_vincular('$(CONV)', '$C1', NULL)")" "42501"
+  tem "C1 cliente final não escolhe" "$(vinc "$U" "$C1" NULL)" "42501:escolher o cliente"
+  tem "C2 anon não executa" "$(comorole anon "SELECT public.whatsapp_conversa_vincular('$(CONV)', '$C1', NULL, ARRAY['$C1']::uuid[])")" "42501"
   tem "C3 vendedora não liga cliente de outra carteira" "$(vinc "$S2" "$C1" NULL)" "42501:cliente fora"
   q "UPDATE public.carteira_assignments SET owner_user_id = '$S2' WHERE customer_user_id = '$C2'" >/dev/null
   vinc "$S" "$C1" NULL >/dev/null
-  tem "C4 nem tira a conversa do cliente de outra carteira" "$(vinc "$S2" "$C2" "$C1")" "42501:cliente fora"
+  tem "C4 nem tira a conversa do cliente de outra carteira" "$(vinc "$S2" "$C2" "$C1")" "WV005"
   eq "C4b a conversa fica" "$(dono)" "$C1"
   eq "C5 a gestão pode" "$(vincval "$M" "$C2" "$C1")|$(dono)" "vinculado|$C2"
   tem "C6 UPDATE direto do app no cliente da conversa é recusado" "$(como "$S" "UPDATE public.whatsapp_conversations SET customer_user_id = '$C1' WHERE phone_key = '$K1'")" "42501:o cliente da conversa só muda"
@@ -193,7 +200,7 @@ alheio "$VIN" "IF v_conv.opt_in_status = 'opt_out' THEN" 'IF false THEN'
 sabota "H2 opt_out troca de cliente" "B7|B7b"
 alheio "$VIN" 'IF (p_cliente = ANY (v_cands)) IS NOT TRUE THEN' 'IF false THEN'
 sabota "H3 sem exigir o número no cadastro" "B6"
-alheio "$VIN" 'IF private.whatsapp_consentimento_pode_operar(v_uid, p_cliente) IS NOT TRUE' 'IF false'
+alheio "$VIN" 'IF private.whatsapp_consentimento_pode_operar(v_uid, p_cliente) IS NOT TRUE THEN' 'IF false THEN'
 sabota "H4 sem carteira do escolhido" "C3"
 alheio "$VIN" 'AND private.whatsapp_consentimento_pode_operar(v_uid, v_conv.customer_user_id) IS NOT TRUE' 'AND false'
 sabota "H5 sem carteira do atual" "C4|C4b|C5"
@@ -213,6 +220,10 @@ alheio "$GUA" 'IF NEW.customer_user_id IS DISTINCT FROM OLD.customer_user_id THE
 sabota "H12 UPDATE direto liberado" "C6"
 alheio "$CAN" "CASE WHEN o.pode THEN COALESCE(NULLIF(pg_catalog.btrim(pr.razao_social), ''), pr.name) END" "COALESCE(NULLIF(pg_catalog.btrim(pr.razao_social), ''), pr.name)"
 sabota "H13 nome de cliente alheio na tela" "D1"
+alheio "$VIN" 'IF (v_cands <@ p_candidatos_vistos) IS NOT TRUE THEN' 'IF false THEN'
+sabota "H14 cadastro não visto entraria como visto" "B9|B9b|B10"
+alheio "$VIN" "RAISE EXCEPTION 'escolher o cliente da conversa exige staff' USING ERRCODE = '42501';" 'NULL;'
+sabota "H15 sem exigir staff" "C1"
 cenarios   # controle verde na mesma invocação
 
 echo

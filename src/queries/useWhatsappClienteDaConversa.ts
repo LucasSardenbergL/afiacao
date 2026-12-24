@@ -30,12 +30,13 @@ export function useVincularCliente(conversaId: string) {
   const qc = useQueryClient();
   return useMutation({
     retry: false,
-    mutationFn: async (p: { cliente: string; esperado: string | null }) => {
+    mutationFn: async (p: { cliente: string; esperado: string | null; vistos: string[] }) => {
       const { data, error } = await supabase.rpc('whatsapp_conversa_vincular', {
         p_conversa: conversaId,
         p_cliente: p.cliente,
         // o tipo gerado não marca parâmetro que aceita NULL; o banco aceita (conversa ainda sem cliente)
         p_cliente_esperado: p.esperado as string,
+        p_candidatos_vistos: p.vistos, // cadastro que entrou depois disto: o banco recusa (WV004)
       });
       if (error) throw error;
       return data;

@@ -36750,6 +36750,7 @@ export type Database = {
       }
       whatsapp_conversa_vincular: {
         Args: {
+          p_candidatos_vistos: string[]
           p_cliente: string
           p_cliente_esperado: string
           p_conversa: string

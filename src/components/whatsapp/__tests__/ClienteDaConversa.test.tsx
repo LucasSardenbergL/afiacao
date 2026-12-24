@@ -52,8 +52,8 @@ describe('ClienteDaConversa', () => {
     fireEvent.click(b);
     expect(chamadasDeVinculo()).toHaveLength(0);
     fireEvent.click(confirmar());
-    await waitFor(() => expect(h.sucesso).toHaveBeenCalledWith('Cliente ligado à conversa.'));
-    expect(chamadasDeVinculo()).toEqual([['whatsapp_conversa_vincular', { p_conversa: 'conv1', p_cliente: 'b', p_cliente_esperado: null }]]);
+    await waitFor(() => expect(h.sucesso).toHaveBeenCalledWith(expect.stringContaining('Se ele mandar OFERTAS depois')));
+    expect(chamadasDeVinculo()).toEqual([['whatsapp_conversa_vincular', { p_conversa: 'conv1', p_cliente: 'b', p_cliente_esperado: null, p_candidatos_vistos: ['a', 'b'] }]]);
   });
 
   it('troca: manda o cliente que a tela mostrava como esperado', async () => {
@@ -88,6 +88,7 @@ describe('ClienteDaConversa', () => {
 
   it.each([
     ['WV001', 'Outra pessoa mudou'], ['WV002', 'pediu para parar'], ['WV003', 'não está mais no cadastro'],
+    ['WV004', 'cadastro novo neste número'], ['WV005', 'cliente de outra carteira'],
     ['42501', 'fora da sua carteira'], ['XX000', 'Não consegui ligar o cliente: boom'],
   ])('recusa %s: explica, relê a lista e exige escolher de novo', async (code, texto) => {
     vinculo = { data: null, error: { message: 'boom', code } };

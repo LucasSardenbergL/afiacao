@@ -104,7 +104,8 @@ $fn$;
 REVOKE ALL ON FUNCTION public.get_whatsapp_conversa_candidatos(uuid) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.get_whatsapp_conversa_candidatos(uuid) TO authenticated;
 
-CREATE OR REPLACE FUNCTION public.whatsapp_conversa_vincular(p_conversa uuid, p_cliente uuid, p_cliente_esperado uuid)
+CREATE OR REPLACE FUNCTION public.whatsapp_conversa_vincular(p_conversa uuid, p_cliente uuid, p_cliente_esperado uuid,
+  p_candidatos_vistos uuid[])
 RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $fn$
@@ -150,14 +151,20 @@ BEGIN
     RAISE EXCEPTION 'conversa em opt_out não troca de cliente' USING ERRCODE = 'WV002';
   END IF;
   -- carteira: do escolhido E do atual (tirar a conversa de um cliente alheio é decisão da gestão)
-  IF private.whatsapp_consentimento_pode_operar(v_uid, p_cliente) IS NOT TRUE
-     OR (v_conv.customer_user_id IS NOT NULL
-         AND private.whatsapp_consentimento_pode_operar(v_uid, v_conv.customer_user_id) IS NOT TRUE) THEN
+  IF private.whatsapp_consentimento_pode_operar(v_uid, p_cliente) IS NOT TRUE THEN
     RAISE EXCEPTION 'cliente fora da sua carteira' USING ERRCODE = '42501';
+  END IF;
+  IF v_conv.customer_user_id IS NOT NULL
+     AND private.whatsapp_consentimento_pode_operar(v_uid, v_conv.customer_user_id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'a conversa é de um cliente de outra carteira' USING ERRCODE = 'WV005';
   END IF;
   v_cands := public.whatsapp_vinculos_largos(v_chave);
   IF (p_cliente = ANY (v_cands)) IS NOT TRUE THEN
     RAISE EXCEPTION 'este número não está no cadastro do cliente escolhido' USING ERRCODE = 'WV003';
+  END IF;
+  -- cadastro que entrou no número com a tela aberta: a pessoa não o viu, e a trilha não pode dizer que viu
+  IF (v_cands <@ p_candidatos_vistos) IS NOT TRUE THEN
+    RAISE EXCEPTION 'entrou cadastro novo neste número enquanto a tela estava aberta' USING ERRCODE = 'WV004';
   END IF;
 
   IF v_conv.customer_user_id IS DISTINCT FROM p_cliente THEN
@@ -187,8 +194,8 @@ BEGIN
   RETURN CASE WHEN v_aceite_novo IS NOT NULL THEN 'vinculado_com_aceite' ELSE 'vinculado' END;
 END
 $fn$;
-REVOKE ALL ON FUNCTION public.whatsapp_conversa_vincular(uuid, uuid, uuid) FROM PUBLIC, anon, service_role;
-GRANT EXECUTE ON FUNCTION public.whatsapp_conversa_vincular(uuid, uuid, uuid) TO authenticated;
+REVOKE ALL ON FUNCTION public.whatsapp_conversa_vincular(uuid, uuid, uuid, uuid[]) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.whatsapp_conversa_vincular(uuid, uuid, uuid, uuid[]) TO authenticated;
 
 CREATE OR REPLACE FUNCTION public.whatsapp_conversations_guarda_evidencia()
 RETURNS trigger
@@ -287,7 +294,7 @@ BEGIN
       ('public.whatsapp_conversations_guarda_evidencia()', 'ae9f37964d4400f7bc6b91a50ff49f75', false, false),
       ('public.whatsapp_vinculo_confirmado(text,uuid,uuid[])', '569ca2133ddf6061734550a957765b1f', false, false),
       ('public.get_whatsapp_conversa_candidatos(uuid)', '18d5721ca5ea2c15a68518ddfa6b69d5', true, true),
-      ('public.whatsapp_conversa_vincular(uuid,uuid,uuid)', 'beb693ea04b94d853bf5c11f1a0448eb', true, true)) AS t(f, corpo, definer, app) LOOP
+      ('public.whatsapp_conversa_vincular(uuid,uuid,uuid,uuid[])', 'ef8b1281f31797604bc1de6cf5cbca1d', true, true)) AS t(f, corpo, definer, app) LOOP
     IF (SELECT md5(p.prosrc) || p.prosecdef::text FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.f))
        IS DISTINCT FROM r.corpo || r.definer::text THEN
       RAISE EXCEPTION 'PÓS FALHOU: corpo/SECURITY de %', r.f;

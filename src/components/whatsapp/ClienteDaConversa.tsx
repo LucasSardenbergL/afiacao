@@ -39,13 +39,13 @@ function EscolhaDialog({ conversaId, clienteId, onFechar }: {
   const valido = lista?.some((c) => c.clienteId === escolhido && c.podeEscolher) ?? false;
 
   const confirmar = () => {
-    if (!escolhido || !valido) return;
-    vincular.mutate({ cliente: escolhido, esperado: clienteId }, {
+    if (!escolhido || !valido || !lista) return;
+    vincular.mutate({ cliente: escolhido, esperado: clienteId, vistos: lista.map((c) => c.clienteId) }, {
       onSuccess: (r) => {
-        track('whatsapp.cliente_escolhido', { troca: clienteId !== null && clienteId !== escolhido, cadastros: lista?.length ?? 0 });
+        track('whatsapp.cliente_escolhido', { troca: clienteId !== null && clienteId !== escolhido, cadastros: lista.length });
         toast.success(r === 'vinculado_com_aceite'
           ? 'Cliente ligado. O aceite de ofertas que ele mandou já vale.'
-          : 'Cliente ligado à conversa.');
+          : 'Cliente ligado à conversa. Se ele mandar OFERTAS depois, confirme o cliente de novo aqui para o aceite valer.');
         onFechar();
       },
       onError: (e) => { setEscolhido(null); toast.error(mensagemDeErroVinculo(e)); },

@@ -36,6 +36,8 @@ export function mensagemDeErroVinculo(e: unknown): string {
     case 'WV001': return 'Outra pessoa mudou o cliente desta conversa. Confira a lista atualizada e escolha de novo.';
     case 'WV002': return 'O cliente pediu para parar de receber mensagens. Esta conversa não pode trocar de cliente.';
     case 'WV003': return 'Este número não está mais no cadastro desse cliente. Corrija o cadastro e tente de novo.';
+    case 'WV004': return 'Entrou um cadastro novo neste número. Confira a lista atualizada e escolha de novo.';
+    case 'WV005': return 'Esta conversa é de um cliente de outra carteira. Peça à gestão para trocar.';
     case '42501': return 'Esse cliente está fora da sua carteira. Peça à gestão.';
     case 'P0002': return 'Esta conversa não existe mais. Recarregue a página.';
     default: return `Não consegui ligar o cliente: ${typeof texto === 'string' && texto ? texto : 'erro desconhecido'}`;
