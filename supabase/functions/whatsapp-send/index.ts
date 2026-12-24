@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { waCandidatosChave } from "../_shared/wa-inbound.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 
 const corsHeaders = {
@@ -48,8 +49,22 @@ Deno.serve(async (req) => {
 
   const supabase = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
   const { data: conv, error: cErr } = await supabase.from("whatsapp_conversations")
-    .select("phone_e164, last_inbound_at").eq("id", conversationId).single();
+    .select("phone_e164, phone_key, opt_in_status, last_inbound_at").eq("id", conversationId).single();
   if (cErr || !conv) return json({ error: "conversa não encontrada" }, 404);
+
+  // PARAR vale também para texto livre (decisão do founder, 24/12/2026): o próprio PARAR é inbound e
+  // abria a janela de 24h. O consentimento é do TELEFONE: confere toda variante do número, como o template.
+  const { phone_key, opt_in_status } = conv as { phone_key: string | null; opt_in_status: string | null };
+  if (opt_in_status === "opt_out") return json({ error: "opt_out", detail: "cliente pediu PARAR" }, 409);
+  const variantes = phone_key ? [...new Set([phone_key, ...waCandidatosChave(phone_key)])] : [];
+  if (variantes.length === 0) return json({ error: "telefone da conversa ilegível" }, 400);
+  const { data: bloqueios, error: bErr } = await supabase.from("whatsapp_conversations")
+    .select("id").in("phone_key", variantes).eq("opt_in_status", "opt_out").limit(1);
+  if (bErr) {
+    console.error("[whatsapp-send] opt-out não conferido, nada enviado", bErr.code ?? "?"); // fail-closed
+    return json({ error: "falha ao conferir opt-out" }, 500);
+  }
+  if ((bloqueios ?? []).length > 0) return json({ error: "opt_out", detail: "cliente pediu PARAR" }, 409);
 
   if (!is24hWindowOpen((conv as { last_inbound_at: string | null }).last_inbound_at)) {
     return json({ error: "window_closed", detail: "Janela de 24h fechada — use template (PR2)" }, 409);

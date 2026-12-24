@@ -96,6 +96,8 @@ Deno.serve(async (req) => {
             .from('addresses')
             .select('*')
             .eq('id', schedule.address_id)
+            // O endereço tem de ser do dono do agendamento: a edge lê com service_role.
+            .eq('user_id', schedule.user_id)
             .single();
           if (addr) {
             addressData = {

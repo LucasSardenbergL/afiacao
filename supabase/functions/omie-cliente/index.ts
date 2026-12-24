@@ -69,11 +69,6 @@ function checkRateLimit(ip: string): boolean {
 }
 
 const OMIE_API_URL = "https://app.omie.com.br/api/v1";
-const RECEITA_API_URL = "https://receitaws.com.br/v1/cnpj";
-
-const CNAES_INDUSTRIAIS = [
-  "10", "13", "14", "15", "16", "25", "31", "47", "56", "96.02", "96.01",
-];
 
 interface OmieCliente {
   codigo_cliente?: number;
@@ -102,24 +97,6 @@ interface OmieCliente {
     gerar_boletos?: string;
     tipo_assinante?: string;
   };
-}
-
-interface CNPJData {
-  cnpj?: string;
-  nome?: string;
-  fantasia?: string;
-  email?: string;
-  telefone?: string;
-  atividade_principal?: Array<{ code: string; text: string }>;
-  logradouro?: string;
-  numero?: string;
-  complemento?: string;
-  bairro?: string;
-  municipio?: string;
-  uf?: string;
-  cep?: string;
-  status?: string;
-  message?: string;
 }
 
 interface OmieListResponse {
@@ -551,94 +528,6 @@ async function assertProofFrescaSaudavel(
   }
 }
 
-function isIndustrialByCNAE(cnae: string): boolean {
-  if (!cnae) return false;
-  const cnaeCode = cnae.replace(/\D/g, '');
-  return CNAES_INDUSTRIAIS.some(prefix => cnaeCode.startsWith(prefix.replace('.', '')));
-}
-
-async function consultarCNPJ(cnpj: string): Promise<CNPJData | null> {
-  const cnpjLimpo = normalizarDocumento(cnpj);
-  if (cnpjLimpo.length !== 14) return null;
-
-  try {
-    const response = await fetch(`${RECEITA_API_URL}/${cnpjLimpo}`, {
-      headers: { 'Accept': 'application/json' },
-    });
-    const data = await response.json();
-    if (data.status === 'ERROR') return null;
-    return data;
-  } catch (error) {
-    console.error('[ReceitaWS] Erro:', error);
-    return null;
-  }
-}
-
-function isEmployeeByTags(tags: Array<{ tag: string }> | undefined): boolean {
-  if (!tags || !Array.isArray(tags)) return false;
-  return tags.some(t => 
-    t.tag?.toLowerCase().includes('funcionário') || 
-    t.tag?.toLowerCase().includes('funcionario')
-  );
-}
-
-async function buscarClientePorDocumento(documento: string): Promise<{ cliente: OmieCliente | null; cnpjData: CNPJData | null; isIndustrial: boolean; isEmployee: boolean }> {
-  const docLimpo = normalizarDocumento(documento);
-  
-  if (docLimpo.length !== 11 && docLimpo.length !== 14) {
-    throw new Error("Documento inválido. Informe um CPF (11 dígitos) ou CNPJ (14 dígitos)");
-  }
-
-  let cnpjData: CNPJData | null = null;
-  let isIndustrial = false;
-
-  if (docLimpo.length === 14) {
-    cnpjData = await consultarCNPJ(docLimpo);
-    if (cnpjData?.atividade_principal?.[0]?.code) {
-      isIndustrial = isIndustrialByCNAE(cnpjData.atividade_principal[0].code);
-    }
-  }
-
-  try {
-    const result = await callOmieApi("geral/clientes/", "ListarClientes", {
-      pagina: 1,
-      registros_por_pagina: 1,
-      clientesFiltro: { cnpj_cpf: docLimpo },
-    });
-
-    if (result.faultstring) {
-      if (omieNaoEncontrou(result.faultstring)) {
-        return { cliente: null, cnpjData, isIndustrial, isEmployee: false };
-      }
-      throw new Error(`Erro Omie: ${result.faultstring}`);
-    }
-
-    const clientes = result.clientes_cadastro || result.clientes_cadastro_resumido;
-    if (!clientes || clientes.length === 0) {
-      return { cliente: null, cnpjData, isIndustrial, isEmployee: false };
-    }
-
-    const clienteResumo = clientes[0];
-    let clienteCompleto = clienteResumo;
-    
-    if (clienteResumo.codigo_cliente) {
-      const detalheResult = await callOmieApi("geral/clientes/", "ConsultarCliente", {
-        codigo_cliente: clienteResumo.codigo_cliente,
-      }) as unknown as OmieCliente;
-      clienteCompleto = detalheResult;
-    }
-
-    const isEmployee = isEmployeeByTags(clienteCompleto.tags);
-    return { cliente: clienteCompleto, cnpjData, isIndustrial, isEmployee };
-  } catch (error) {
-    if (error instanceof Error && omieNaoEncontrou(error.message)) {
-      return { cliente: null, cnpjData, isIndustrial, isEmployee: false };
-    }
-    throw error;
-  }
-}
-
-
 async function pesquisarClientes(query: string, pagina: number = 1): Promise<{ clientes: OmieCliente[]; total: number }> {
   try {
     // Use ListarClientes (full) instead of ListarClientesResumido to get codigo_vendedor
@@ -797,7 +686,7 @@ Deno.serve(async (req) => {
     // `admitir_vinculo_conferido` (service_role, que só o servidor executa) — ver criar_perfil_local e
     // vincular_aprovado.
 
-    // buscar_por_documento is allowed without auth (used during signup)
+    // buscar_por_documento responde sem login, mas sempre a mesma coisa e sem consultar nada (lote 10)
     // All other actions require authentication
     if (rodada) {
       // Autenticada acima pelo cron (authorizeCronOrStaff) e dona do lease — não passa pelo gate de JWT.
@@ -867,17 +756,11 @@ Deno.serve(async (req) => {
           return jsonRes({ error: "Documento inválido" }, 400);
         }
 
-        const { cliente, cnpjData } = await buscarClientePorDocumento(documento);
-
-        // Pre-signup: retorna apenas {existe, razao_social}, com o CPF do titular de MEI mascarado (quem chama
-        // ainda não fez login; a razão de MEI termina no CPF)
-        if (cliente) {
-          result = { existe: true, razao_social: razaoSemCpf(cliente.razao_social ?? null) };
-        } else if (cnpjData) {
-          result = { existe: false, razao_social: razaoSemCpf(cnpjData.nome ?? null) };
-        } else {
-          result = { existe: false, razao_social: null };
-        }
+        // Resposta UNIFORME, sem consultar nada: quem chama não fez login, e dizer se o documento existe
+        // entregava a lista de clientes e gastava cota do Omie e da ReceitaWS (scanner Lovable, lote 10).
+        // A ação continua respondendo 200 porque o app antigo, ainda aberto no aparelho do cliente, trava
+        // o cadastro se ela falhar. O cadastro novo não chama mais.
+        result = { existe: null, razao_social: null };
         break;
       }
 

@@ -56,6 +56,7 @@ import {
   TETO_PENDENTES_POR_RUN,
 } from "./sombra.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -1241,7 +1242,8 @@ Deno.serve(async (req) => {
     if (sonda) return sonda;
     return new Response(null, { headers: corsHeaders });
   }
-  if (!(await authorizeCronOrStaff(req)).ok) {
+  const auth = await authorizeCronOrStaff(req);
+  if (!auth.ok) {
     return jsonRes({ error: "Unauthorized" }, 401);
   }
 
@@ -1261,6 +1263,9 @@ Deno.serve(async (req) => {
   if (decisaoSonda.tipo === "ambiguo") {
     return jsonRes({ error: erroSondaAmbigua(decisaoSonda.valor, EFEITO) }, 400);
   }
+  // Humano só master (decisão do founder, 24/12/2026): nenhuma tela chama, e o corpo escolhe a empresa.
+  const recusa = await recusarHumanoNaoMaster(req, auth, "sincronizar as notas recebidas do Omie");
+  if (recusa) return recusa;
 
   const t0 = Date.now();
   // cron = x-cron-secret (cron diário direto) OU service-role (via orquestrador omie-cron-diario,
