@@ -92,7 +92,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "radar-ingest": "c147a6e9c7d0d82e9a5f92b17f0187b5c11d638d20ae8ffcc3eaa8c548476409",
   "recommend": "a9e15f610fd47c1dbb7a0f1b8cc5cee5f01b51b9a9cf9779bfc9f476521b8ca0",
   "reposicao-depara-sayerlack-auto": "d08f9e56ca21f97883c52e148c615626f9429ff4a59c34256ea0eb0cf3d3f60a",
-  "sayerlack-captura-precos": "b2bfd977dce89bd3eded8e28eed41302e2d5ea2a8d10fffc1b0ffca027cfdf02",
+  "sayerlack-captura-precos": "b1cddd531c0654936f82879a16525a35990cfd56d531e95e95ec16c50f31bad3",
   "sayerlack-encerrar-cancelado-portal": "61c176aa87a715c85718260925f52f1d2209324acf1f179a45362e8523a25db9",
   "sayerlack-importar-pedido-portal": "868efb584a5f2d899898f7955eea96b6a1f1d2c6c9ee617ff473c1bb6d8c840e",
   "sayerlack-rotacionar-senha": "d26a4397177e1694104221e15a8170272f5c4e65350dedc4524623ad9d88f5e7",

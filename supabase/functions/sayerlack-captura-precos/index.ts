@@ -162,7 +162,7 @@ export default async ({ page, context }) => {
     function cell(idx) {
       if (idx < 0 || idx >= tds.length) return '';
       var td = tds[idx];
-      var input = td.querySelector('input, select');
+      var input = td.querySelector('input:not([type=hidden]):not([type=password]), select');
       if (input && typeof input.value === 'string' && input.value.trim() !== '') return input.value.trim();
       return (td.innerText || '').trim();
     }
@@ -698,15 +698,16 @@ export default async ({ page, context }) => {
         var tds = rows[rows.length - 1].querySelectorAll('td');
         if (idx >= tds.length) return true;
         var td = tds[idx];
-        var input = td.querySelector('input, select');
+        var input = td.querySelector('input:not([type=hidden]):not([type=password]), select');
         var v = input && typeof input.value === 'string' && input.value.trim() !== '' ? input.value.trim() : (td.innerText || '').trim();
-        return v !== '' && v !== '0,00' && v !== '0';
+        // Só vale preço MAIOR que zero: o portal usa 4 casas, e um "0,0000" provisório passava como preço pronto.
+        return Number(v.replace(/[^0-9,-]/g, '').replace(',', '.')) > 0;
       }, { timeout: budgetFor('item-' + i + '-preco-populado', 8_000, { minMs: 800 }), polling: 250 }).catch(() => null);
       await sleep(400);
 
       const linha = await lerLinhaEdicao(item.sku_portal);
       if (linha && Array.isArray(linha.headers)) headersVistos = linha.headers;
-      trace.push({ step: 'item_' + i + '_lido', linha_ok: !!(linha && linha.ok), t: Date.now() - t0 });
+      trace.push({ step: 'item_' + i + '_lido', linha_ok: !!(linha && linha.ok), preco_venda: String((linha && linha.preco_venda_raw) || '').substring(0, 30), preco_un: String((linha && linha.preco_un_raw) || '').substring(0, 30), desconto: String((linha && linha.desconto_raw) || '').substring(0, 30), colunas: headersVistos.length, t: Date.now() - t0 });
 
       // Cancelamento é PROVA (Codex P0): sem comprovação, aborta o run.
       await exigirCancelamento(i, 'pos_leitura');
