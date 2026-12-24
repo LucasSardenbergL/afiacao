@@ -114,7 +114,7 @@ export function falhaTiraAVez(l: { motivo: string | null; simulacao: string | nu
 }
 
 /** Quem já falhou nesta rota vai para o fim, na mesma ordem relativa: a execução seguinte começa por quem falta. */
-export function falhosPorUltimo<T extends { customerUserId: string }>(fila: readonly T[], falharam: ReadonlySet<string>): T[] {
+function falhosPorUltimo<T extends { customerUserId: string }>(fila: readonly T[], falharam: ReadonlySet<string>): T[] {
   return [...fila.filter((c) => !falharam.has(c.customerUserId)), ...fila.filter((c) => falharam.has(c.customerUserId))];
 }
 
