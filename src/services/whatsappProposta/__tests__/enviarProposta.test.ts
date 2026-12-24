@@ -313,6 +313,7 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
       ['opt_out', 'PARAR'],
       ['opt_out_cliente', 'PARAR'],
       ['proposta_incerta_em_voo', 'sem confirmação de envio'],
+      ['sem_entrega', 'não há entrega no dia prometido'],
       ['cliente_divergente', 'outro cliente'],
       ['destino_divergente', 'número brasileiro'],
       ['conversa_divergente', 'não é o desta conversa'],
