@@ -90,6 +90,8 @@ PY
   eq "$1" "sabotado: $2" "$(eval "$4")" "$5"
   aplica
 }
+# shellcheck disable=SC2016  # o último-mas-um argumento é TEXTO: expande no eval, depois de sabotar
+{
 sabota S1 "AND n.id > f.id" "AND n.id <> f.id" 'com "$NADA" "$(NOVO 9001 disparado 7615 5)"' "true|9001|7615"
 sabota S2 "'pendente_aprovacao', 'bloqueado_guardrail', 'aprovado" "'aprovado" "apos_ciclo 9114" "false||"
 sabota S3 "'aprovado_aguardando_disparo', 'falha_envio'," "'aprovado_aguardando_disparo'," status_novos tttftttffff
@@ -103,6 +105,7 @@ sabota S10 "      AND (f.split_parent_id IS NULL OR n.split_parent_id IS DISTINC
 sabota S11 "      AND COALESCE(ni.qtde_final, ni.qtde_sugerida) > 0" "" 'com "$NADA" "$(NOVO 9901 disparado 7615 0)"' "true|9901|7615"
 sabota S12 "      AND n.empresa = f.empresa" "" 'com "$NADA" "$(NOVO 9901 disparado 7615 5 COLACOR)"' "true|9901|7615"
 sabota S13 "r ON f.status = 'falha_envio'" "r ON true" 'com "$(ANT "status = '"'aprovado_aguardando_disparo'"'")" "$(NOVO 9901 disparado 7615 5)"' "true|9901|7615"
+}
 # (S6: o caso do protocolo em branco também tem portal NULL)
 # a postcondição aborta a migration, e a função anterior segue no lugar
 post() { sed "$1" "$MIG" > "$TMPD/post.sql"; if cmp -s "$MIG" "$TMPD/post.sql"; then echo "sed nao casou"; return; fi
