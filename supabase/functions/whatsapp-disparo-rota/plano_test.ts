@@ -1,7 +1,9 @@
 import {
   agruparPorCarteira, bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, hhmmDeTime, hhmmSP,
   indexarElegibilidade, itensDoOrcamento, lerComando, motivoInelegivel, reservaParaTudo, telefoneDestino,
-  violacaoInvariantes, rotaDoCliente } from "./plano.ts";
+  violacaoInvariantes, rotaDoCliente, intercalarCarteiras,
+  falhaTiraAVez,
+} from "./plano.ts";
 import type { CotacaoProposta, LinhaCotada } from "../_shared/wa-proposta-cotacao.ts";
 
 // Roda com: deno test --no-remote supabase/functions/whatsapp-disparo-rota/plano_test.ts (sem dependência remota)
@@ -184,6 +186,11 @@ Deno.test("resposta do envio: recusa da reserva comum (vaga) pula — chave/temp
     const d = classificarRespostaEnvio(409, { error: "vaga_recusada", motivo: m, reserva_liberada: true });
     assertEquals([d.decisao, d.motivo, d.parar], ["pulado", `vaga_recusada:${m}`, true]);
   }
+  // whatsapp_inbound_pendencia devolve estes dois antes de olhar o telefone: valem para TODOS
+  for (const m of ["inbound_nao_reconciliado", "parada_sem_telefone"]) {
+    assertEquals(classificarRespostaEnvio(409, { error: "vaga_recusada", motivo: m }).parar, true);
+    assertEquals(reservaParaTudo(m), true);
+  }
   // recusas de UM cliente não param o lote
   for (const m of ["cliente_divergente", "conversa_sem_cliente", "conversa_divergente", "destino_divergente", "proposta_incerta_em_voo"]) {
     assertEquals(classificarRespostaEnvio(409, { error: "vaga_recusada", motivo: m }).parar, false);
@@ -195,7 +202,7 @@ Deno.test("resposta do envio: recusa da reserva comum (vaga) pula — chave/temp
   assertEquals([cap.decisao, cap.motivo, cap.parar], ["pulado", "cap_meta", true]);
 });
 
-Deno.test("resposta do envio: opt_out pula; template inativo, teto e recusa do provedor PARAM", () => {
+Deno.test("resposta do envio: opt_out pula; template inativo e teto PARAM; recusa do provedor para se repetir", () => {
   assertEquals(classificarRespostaEnvio(409, { error: "opt_out" }).decisao, "pulado");
   assertEquals(classificarRespostaEnvio(409, { error: "template inativo (aguardando aprovação Meta?)" }).parar, true);
   assertEquals(classificarRespostaEnvio(429, { error: "teto_diario" }).parar, true);
@@ -207,7 +214,8 @@ Deno.test("resposta do envio: opt_out pula; template inativo, teto e recusa do p
   assertEquals(classificarRespostaEnvio(429, null).decisao, "incerto");
   const rec = classificarRespostaEnvio(502, { error: "send_failed" });
   assertEquals([rec.decisao, rec.parar], ["falhou", "se_repetir"]);
-  assertEquals(classificarRespostaEnvio(400, { error: "x" }).parar, false);
+  // 400 pode ser do cliente (nome vazio) ou do modelo da mensagem (nº de parâmetros): para só se repetir
+  assertEquals(classificarRespostaEnvio(400, { error: "x" }).parar, "se_repetir");
   assertEquals(classificarRespostaEnvio(403, {}).parar, true);
 });
 
@@ -238,4 +246,23 @@ Deno.test("rota do cliente: a linha CRUA da agenda que casou a cidade (r6 P1-8)"
   assertEquals(rotaDoCliente("pimenta", cidades), { city: "PIMENTA", uf: "MG" });
   assertEquals(rotaDoCliente("Divinópolis/MG", cidades), null);
   assertEquals(rotaDoCliente(null, cidades), null);
+});
+
+Deno.test("rodízio: a carteira que abre a fila gira com a data da rota", () => {
+  const fila = ["a1", "a2", "b1", "b2", "c1"].map((id) => ({ id, farmerId: id[0] }));
+  const ordem = (dia: string) => intercalarCarteiras(fila, dia).map((c) => c.id).join(" ");
+  const tres = ["2026-12-22", "2026-12-23", "2026-12-24"].map(ordem);
+  assertEquals([...tres].sort(), ["a1 b1 c1 a2 b2", "b1 c1 a1 b2 a2", "c1 a1 b1 a2 b2"]);
+  assertEquals(ordem("2026-12-25"), tres[0]);
+});
+
+Deno.test("falha que tira a vez: só a que pode ser do cliente; a de simulação, só entre simulações", () => {
+  const tira = (motivo: string | null, simulacao: string | null = null, real = true) => falhaTiraAVez({ motivo, simulacao }, real);
+  for (const m of ["edge_envio_http_401", "teto_diario_templates", "vaga sem envio liberada", "reserva: resposta ambígua",
+    "reserva: resposta ambígua (vaga não conferida)", "reserva: erro ?", "reserva: erro 40001", "reserva: erro 57014 (vaga não conferida)"]) {
+    assertEquals([m, tira(m)], [m, false]);
+  }
+  for (const m of ["reserva: erro 22023", "reserva: erro 22023 (vaga não conferida)", "recusa_do_provedor", "leitura: x",
+    "conflito_payload", "parametro_recusado:x", null]) assertEquals([m, tira(m)], [m, true]);
+  assertEquals([tira("leitura: x", "true"), tira("leitura: x", "true", false)], [false, true]);
 });
