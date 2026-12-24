@@ -19,6 +19,7 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { authorizeCronOrStaff, corsHeaders } from '../_shared/auth.ts';
+import { recusarHumanoNaoMaster } from '../_shared/gate-master.ts';
 import { classificarSonda, erroSondaAmbigua, EFEITO, respostaSonda, VERSAO } from './versao.ts';
 
 type CarteiraSource = 'omie' | 'hunter_orphan';
@@ -316,6 +317,10 @@ Deno.serve(async (req) => {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
   }
+
+  // O rebuild redefine quem é dono de cada cliente: humano, só master (founder, 2026-12-23).
+  const recusa = await recusarHumanoNaoMaster(req, auth, 'reconstruir a carteira');
+  if (recusa) return recusa;
 
   // ── CANÁRIA DE DEPLOY (?canary=1) — a ÚNICA prova do que está SERVIDO em produção ──────────────
   // Por que existe (lacuna exposta no deploy do #1397): a paridade textual do CI cobre a FONTE (o repo),

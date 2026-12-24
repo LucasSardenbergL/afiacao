@@ -151,6 +151,18 @@ describe('AdminReposicaoPromocaoDetail — último dia para pedir', () => {
     expect(patches[1]).toMatchObject({ data_corte_pedido: null });
   }, 20000);
 
+  it('depois da data fim: recusa e não grava (a promoção já teria saído do preço)', async () => {
+    const { campoCorte } = await abrir('2027-01-15');
+    fireEvent.change(campoCorte, { target: { value: '2027-01-16' } });
+    salvar();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(patches).toHaveLength(0);
+    fireEvent.change(campoCorte, { target: { value: '2027-01-14' } }); // controle: dentro do prazo grava
+    salvar();
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toMatchObject({ data_corte_pedido: '2027-01-14' });
+  }, 20000);
+
   it('antes da data início: recusa e não grava', async () => {
     const { campoCorte } = await abrir(null);
     fireEvent.change(campoCorte, { target: { value: '2027-01-01' } });

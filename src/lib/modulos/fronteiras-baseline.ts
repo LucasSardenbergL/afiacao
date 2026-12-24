@@ -200,7 +200,6 @@ export const FRONTEIRAS_BASELINE: Aresta[] = [
   { de: "src/pages/Customer360.tsx", para: "src/hooks/useTarefas.ts", deModulo: "farmer-inteligencia", paraModulo: "tarefas", kind: "runtime" },
   { de: "src/pages/FarmerCalls.tsx", para: "src/components/call/TranscriptionPanel.tsx", deModulo: "farmer-inteligencia", paraModulo: "telefonia-whatsapp-rota", kind: "runtime" },
   { de: "src/pages/FarmerCalls.tsx", para: "src/hooks/useCallBackend.ts", deModulo: "farmer-inteligencia", paraModulo: "telefonia-whatsapp-rota", kind: "runtime" },
-  { de: "src/pages/FarmerCalls.tsx", para: "src/hooks/useNvoipCall.ts", deModulo: "farmer-inteligencia", paraModulo: "telefonia-whatsapp-rota", kind: "type" },
   { de: "src/pages/FarmerCalls.tsx", para: "src/hooks/useWebRTCCall.ts", deModulo: "farmer-inteligencia", paraModulo: "telefonia-whatsapp-rota", kind: "runtime" },
   { de: "src/pages/FarmerCallsPendingLink.tsx", para: "src/hooks/useLinkCallToCustomer.ts", deModulo: "farmer-inteligencia", paraModulo: "telefonia-whatsapp-rota", kind: "runtime" },
   { de: "src/pages/FarmerDashboard.tsx", para: "src/components/call/CallButton.tsx", deModulo: "farmer-inteligencia", paraModulo: "telefonia-whatsapp-rota", kind: "runtime" },

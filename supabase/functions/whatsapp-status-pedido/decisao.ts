@@ -112,7 +112,7 @@ export function desfechoDoEnvio(httpStatus: number | null, corpo: unknown): Desf
   // Sem resposta (rede/timeout no salto edge→edge): não sei se reservou. Não decido nada.
   if (httpStatus === null) return { manter: true, motivo: "sem_resposta_do_envio" };
   const b = (typeof corpo === "object" && corpo !== null ? corpo : {}) as {
-    ok?: unknown; error?: unknown; wa_message_id?: unknown; existing?: { id?: unknown; status?: unknown };
+    ok?: unknown; error?: unknown; wa_message_id?: unknown; nada_reservado?: unknown; existing?: { id?: unknown; status?: unknown };
   };
   const erro = typeof b.error === "string" ? b.error : "";
   if (httpStatus === 200 && b.ok === true && typeof b.wa_message_id === "string" && b.wa_message_id !== "") {
@@ -131,6 +131,8 @@ export function desfechoDoEnvio(httpStatus: number | null, corpo: unknown): Desf
   if (httpStatus === 429 && erro === "virada_do_dia") return { desfecho: null, motivo: "virada_do_dia" };
   if (httpStatus === 429) return { desfecho: null, motivo: "teto_diario" };
   if (httpStatus === 400) return { desfecho: "pulado", motivo: `invalido: ${erro}`.slice(0, 200) };
+  // a edge falhou ANTES de chamar a reserva e disse isso: não saiu. O próximo ciclo tenta (o evento expira em 24h).
+  if (httpStatus === 500 && b.nada_reservado === true) return { desfecho: null, motivo: "antes_da_reserva" };
   // conflito_payload, send_incerto, send_failed, 5xx, 200 fora do contrato: terminal, sem reenvio.
   return { desfecho: "falhou", motivo: `http_${httpStatus}${erro ? `: ${erro}` : ""}`.slice(0, 200) };
 }

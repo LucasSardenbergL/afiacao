@@ -290,3 +290,7 @@ Caso que expôs: WP02 com 5 unidades indicava 1 galão + 1 quartinho, e o galão
 - **Uma ativa só:** a indicação é ela. **Nenhuma ativa:** não há indicação.
 - **Situação não lida:** sem indicação no grupo, com aviso (revisão do #4774; antes indicava e avisava no topo). É lida junto dos grupos, não do retrato: falha em estoque ou pedidos não a derruba.
 - **Pendências menores (0 casos em 2026-12-23):** `omie-sync-estoque` também grava `ativo_no_omie=false` para habilitado que não veio na varredura; `nao_existe_omie` grava null e conta como ativa; grupo de 3+ com uma ativa sem preço fica sem indicação.
+
+## 14.5 — O painel no modal do pedido foi removido (decisão do founder, 2026-12-23)
+
+Nunca apareceu em produção: lia `'OBEN'` numa tabela que grava `'oben'`. Desde 26/06 o motor já escolhe a embalagem do pedido, com outra conta (custo por base, preço fresco), e o painel poderia contradizer o próprio pedido. Fica só a tela avulsa, para a compra manual.

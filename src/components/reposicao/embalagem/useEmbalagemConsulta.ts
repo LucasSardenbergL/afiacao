@@ -2,8 +2,7 @@ import type { Tables } from '@/integrations/supabase/types';
 // Hook da tela avulsa de consulta de embalagem econômica (compra manual).
 // Carrega TODOS os grupos de equivalência ativos da empresa (não filtra por pedido)
 // + preços + descrição + demanda/cm, pra a página rodar o helper com a necessidade
-// que o usuário digita. Espelha o carregamento do useEmbalagemPedido, sem o acoplamento
-// aos itens de um pedido sugerido.
+// que o usuário digita.
 // Spec: docs/superpowers/specs/2026-06-04-embalagem-economica-design.md
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';

@@ -2,7 +2,6 @@ import { useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { addDias, hojeSP } from "@/lib/time/sp-day";
 import { toast } from "sonner";
 import { Sparkles, RefreshCw, PlayCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -21,7 +20,7 @@ import { NegociacaoBanner } from "@/components/reposicao/oportunidades/Negociaca
 import { OportunidadesFiltros } from "@/components/reposicao/oportunidades/OportunidadesFiltros";
 import { OportunidadesTable } from "@/components/reposicao/oportunidades/OportunidadesTable";
 import { GerarCicloDialog } from "@/components/reposicao/oportunidades/GerarCicloDialog";
-import { lerResultadoCiclo, descreverMotivo } from "@/components/reposicao/oportunidades/ciclo";
+import { contarEventosDoCiclo, lerResultadoCiclo, descreverMotivo } from "@/components/reposicao/oportunidades/ciclo";
 import { UltimaExecucao } from "@/components/execucoes/UltimaExecucao";
 import { ULTIMA_EXECUCAO_QUERY_KEY } from "@/components/execucoes/tipos";
 import { desatualizado, estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
@@ -161,28 +160,12 @@ export default function AdminReposicaoOportunidades() {
   const cicloHojeQuery = useQuery({
     queryKey: ["ciclo-hoje", EMPRESA],
     queryFn: async () => {
-      // O mesmo "hoje" do DEFAULT de ciclo_oportunidade_do_dia (dia de SP desde a 20261001023000): com
-      // o toISOString, das 21h BRT em diante esta faixa contava o corte de AMANHÃ.
-      const today = hojeSP();
-      const tomorrow = addDias(today, 1);
-
-      const [promo, aumento] = await Promise.all([
-        supabase
-          .from("promocao_campanha")
-          .select("id", { count: "exact", head: true })
-          .eq("empresa", EMPRESA)
-          .eq("estado", "ativa")
-          .eq("data_corte_pedido", today),
-        supabase
-          .from("fornecedor_aumento_anunciado")
-          .select("id", { count: "exact", head: true })
-          .eq("empresa", EMPRESA)
-          .in("estado", ["ativo", "vigente"])
-          .eq("data_vigencia", tomorrow),
-      ]);
-
+      // A regra do prazo (último dia útil do fornecedor até o corte ou a véspera) mora no SQL, a MESMA que o gatilho
+      // do ciclo usa: repetida aqui, a faixa e o botão divergiam do que o ciclo faz.
+      const { data, error } = await supabase.rpc("ciclo_oportunidade_eventos", { p_empresa: EMPRESA });
       // Lança: com o erro descartado a falha virava "Sem ciclo hoje" e o botão sumia.
-      return contagemOuErro(promo, "campanhas com corte hoje") + contagemOuErro(aumento, "aumentos de amanhã");
+      if (error) throw error;
+      return contarEventosDoCiclo(data);
     },
   });
   const cicloHoje = cicloHojeQuery.data ?? 0;

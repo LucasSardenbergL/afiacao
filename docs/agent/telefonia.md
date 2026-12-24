@@ -4,7 +4,7 @@
 
 ## WebRTC é o ÚNICO backend ativo (desde 2026-06-06)
 
-- `useCallBackend()` (`src/hooks/useCallBackend.ts`) retorna WebRTC **incondicionalmente**; `useWebRTCCall` é só `return useWebRTCCallContext()`. O **Nvoip click-to-call foi descontinuado da UI** (`useNvoipCall`/`NvoipDialer` = **código morto**; não há mais toggle de backend em `/settings`). Doc/código que fale em "dois backends + toggle" é histórico.
+- `useCallBackend()` (`src/hooks/useCallBackend.ts`) retorna WebRTC **incondicionalmente**; `useWebRTCCall` é só `return useWebRTCCallContext()`. O **Nvoip click-to-call foi descontinuado da UI** (código removido e edge `nvoip-calls` **desligada, 410**, em 2026-12-23; não há mais toggle de backend em `/settings`). Doc/código que fale em "dois backends + toggle" é histórico.
 - Vendedor liga **direto pelo navegador** (JsSIP + SIP over WebSocket), áudio bidirecional `localStream`/`remoteStream`.
 
 ## Estado de uso (piloto desde 2026-11-25)
@@ -33,7 +33,7 @@
 ## Segredos & LGPD
 
 - **Credenciais SIP NUNCA em `VITE_*`** (vazaria no bundle público) — servidas pela Edge Function **`nvoip-sip-creds`** (auth + role employee/master via `authorizeCronOrStaff`). **Ramal é POR VENDEDOR** (`vendor_sip_credentials`, master cadastra em `/admin/sip-credentials`): sem ramal próprio → 403. **Não existe ramal compartilhado** — o fallback para `NVOIP_SIP_USER`/`PASS` do env entregava a senha do ramal master a qualquer staff e foi removido no lote 2 do scanner (2026-11-14); env que sobra: `NVOIP_SIP_WSS`/`DOMAIN`.
-- **Token OAuth da Nvoip** (edge `nvoip-calls`, click-to-call legado) mora em `nvoip_oauth_cache` (só service_role), **nunca** em `company_config` — que o staff lê pelo client. Uma CHECK em `company_config` barra a volta.
+- **Token OAuth da Nvoip** (da edge `nvoip-calls`, hoje desligada) mora em `nvoip_oauth_cache` (só service_role), **nunca** em `company_config` — que o staff lê pelo client. Uma CHECK em `company_config` barra a volta.
 - **LGPD:** MP3 de aviso (`public/preroll/aviso-gravacao-lgpd.mp3`) é mixado no `localStream` via `mixPrerollWithMic` (Web Audio API); URL em `VITE_NVOIP_SIP_PREROLL_URL`.
 - **Retenção do `call_log` (90 dias):** `display_name`, `phone_raw`, `phone_normalized` e `source_payload` são anulados pelo MESMO expurgo diário do M-36 (`private.expurgar_conteudo_conversas`, cron `lgpd-expurgo-conversas-diario` 04:40 UTC) — não crie função/cron paralelo; estenda essa (molde TRAVA→PRE→REPLACE→PÓS). Ficam o registro da ligação, `customer_user_id`/`matched_contact_id` e `caller_id_used` (número da empresa). **Agrupar/re-resolver por número só vale dentro dos 90 dias**; linha antiga não tem telefone nem nome — o front resolve pelo vínculo ou esconde o "religar".
 - **Legal hold (call_log, farmer_calls, farmer_copilot_sessions, whatsapp_conversations):** só o **master** marca/libera, via RPC `public.definir_legal_hold(tabela, id, ativo, motivo)` (motivo obrigatório nos dois sentidos, trilha em `legal_hold_auditoria`). A guarda `private.guarda_legal_hold` barra o app (`authenticated`/`anon`) de gravar hold e de mexer na coluna-relógio do expurgo (42501). Provas: `db/test-retencao-lgpd-call-log.sh`, `db/test-legal-hold-so-master.sh`.

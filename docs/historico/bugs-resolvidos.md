@@ -1369,5 +1369,26 @@ O componente mix do IPF do vendedor (20% da nota) era a média de `farmer_client
 - **Copiar a janela de 7 dias não bastava:** a compra antecipada cobre semanas, e corte e véspera podem estar mais distantes que isso. Pedido de oportunidade bloqueia enquanto a quantidade cobre a demanda, com piso de 7 dias. No dia em que a cobertura acaba já libera: a compra de um aumento cobre exatamente até o fim de um mês, que pode ser a véspera do aumento seguinte (revisão do Fable).
 - **Pedido dividido perde o tipo:** `pedido_compra_split` não copia `tipo_ciclo`, e o filho nasce `normal`. A regra olha também o pai.
 - **Mesma função:** campanha com `permite_pedido_oportunidade = false` derrubava também a compra pelo aumento do SKU. Agora a linha entra só com o aumento.
-- **Limite aceito:** o SKU bloqueado fica de fora inteiro; a diferença entre a compra anterior e a necessidade nova não é comprada. Antes de ligar o piloto WP, converter a unidade do `sku_par` na conta da cobertura.
+- **Limite aceito (corrigido no mesmo dia, entrada seguinte):** o SKU bloqueado fica de fora inteiro; a diferença entre a compra anterior e a necessidade nova não é comprada. Antes de ligar o piloto WP, converter a unidade do `sku_par` na conta da cobertura.
 - **Alcance:** 0 pedidos de oportunidade em prod até a data. Prova: `db/test-oportunidade-sem-compra-dupla.sh`.
+
+### Pedido de oportunidade saía com o aumento evitado descontado do preço, e a sobra de uma compra tirava o SKU da véspera seguinte (2026-12-23, latente)
+
+- **Preço:** `gerar_pedidos_oportunidade_ciclo` gravava `preço × (1 - promoção - aumento evitado)`. Comprar antes do aumento é pagar o preço de hoje; o aumento evitado é benefício, não desconto. Num aumento de 8%, o item de R$ 11,00 saía a R$ 10,12, valor que vai para o Omie quando a captura do portal não o corrige. Agora só a promoção baixa o preço, e o total do cabeçalho é a soma dos itens (ignorava o desconto).
+- **A prova anterior certificava o erro:** o D5 de `db/test-oportunidade-sem-compra-dupla.sh` exigia `preco_unitario = preço × 0,92`. O esperado foi copiado do que o código fazia, não do que o fornecedor cobra.
+- **Diferença:** o bloqueio "enquanto cobre" tirava o SKU inteiro por qualquer sobra, e a véspera do aumento é a única chance. Medido nos 551 SKUs com demanda, com uma compra para 49 dias e o aumento seguinte no 49º dia: 549 ficariam de fora, por causa do arredondamento para cima. Arredondar a cobertura para baixo só liberaria 55. Agora a sobra desconta da quantidade nova.
+- **Sobra de várias compras:** é o maior valor de (comprado desde a compra k - demanda × dias desde k). Descontar a demanda de cada compra em separado conta o mesmo consumo duas vezes.
+- **Piloto WP:** `tint_politica_wp_skus_piloto` devolve também o par (sku, sku). Ao trocar `EXISTS` por soma, isso contaria a compra do próprio SKU em dobro; o par é filtrado. Antes de ligar o piloto: converter a unidade do `sku_par` e não abater a mesma compra das duas embalagens.
+- **Alcance:** 0 pedidos de oportunidade em prod até a data. Achados da 2ª revisão do Fable. Prova: `db/test-oportunidade-preco-e-diferenca.sh`.
+
+### Ciclo de oportunidade comprava SKU segurado, derrubava o pedido no portal e perdia o último dia (2026-12-23, latente)
+
+Achado na revisão dos PRs LucasSardenbergL/afiacao#4721 a #4787 pelo Fable (a cota do Codex estava esgotada), com cada item reproduzido em PG17.
+
+- **Travas:** o ciclo só olhava `sku_parametros.ativo`. Dos 335 SKUs que um aumento geral compraria, 71 estavam com "Segurar compra" ativo, 92 não habilitados e 98 sem fornecedor. Agora `oportunidade_sku_bloqueio` devolve o motivo, e o alerta do ciclo diz quantos ficaram fora: a véspera é a única chance, e uma exclusão calada seria compra perdida. Trava nova no motor normal precisa entrar aqui também.
+- **Embalagem:** o item não gravava `fator_embalagem_portal`, e um SKU com fator diferente de 1 fazia o portal recusar o pedido inteiro.
+- **Prazo:** o gatilho só casava `data_corte_pedido = hoje`. Campanha sem corte nunca disparava, corte depois da data fim disparava com a promoção já fora, e prazo no domingo gerava um pedido que expirava na segunda. O recorte mora em `ciclo_oportunidade_eventos`, lido pelo gatilho e pela tela.
+- **Também:** `falha_envio` há mais de 7 dias, sem sinal de que algo chegou ao Omie ou ao portal (protocolo, nº, disparo sem desfecho, estado do portal), deixa de contar como comprado; cron e botão simultâneos não duplicam o pedido.
+- **2ª revisão (Fable, sobre a própria correção):** rodar em vários dias até o prazo reoferecia no sábado o que o comprador cortou na sexta; e a vigência própria de um item do aumento não disparava o ciclo. Os dois saíram antes de aplicar.
+- **Lição:** a prova da migration mais nova não herda a cobertura das irmãs, que instalam corpos já substituídos. 14 erros inseridos na função vigente passaram verdes na prova dela.
+- **Prova:** `db/test-oportunidade-travas-e-prazo.sh`.
