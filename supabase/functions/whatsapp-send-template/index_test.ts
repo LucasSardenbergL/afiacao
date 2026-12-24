@@ -30,6 +30,8 @@ type Cenario = {
   rotas?: Record<string, (n: number) => Resposta>;
   /** Instante de SP depois da resposta da reserva (default: o dia não vira). */
   depoisDaReserva?: number;
+  /** O provedor falso rejeita quando o sinal do pedido venceu. */
+  respeitaSinal?: boolean;
 };
 
 const RESERVA = "POST /rest/v1/rpc/whatsapp_template_reservar";
@@ -76,6 +78,7 @@ async function rodar(c: Cenario = {}) {
     if (rota === PROVEDOR) redirects.push(r.redirect);
     const texto = await r.text();
     saidas.push({ rota, busca: url.searchParams, corpo: texto ? JSON.parse(texto) : null });
+    if (rota === PROVEDOR && c.respeitaSinal) r.signal.throwIfAborted();
     const responder = rotas[rota];
     if (!responder) throw new Error(`rota inesperada: ${rota}`);
     const { status = 200, corpo } = responder(saidas.filter((s) => s.rota === rota).length);
@@ -324,3 +327,19 @@ for (const [nome, corpo, esperado] of [
     igual([r.de(PROVEDOR).length, r.de(FINALIZA).length], [0, 0], "nenhum POST, nada finalizado");
   });
 }
+
+Deno.test("provedor que não responde: o POST tem limite de 15 s ⇒ send_incerto, sem retry_seguro", async () => {
+  const real = AbortSignal.timeout;
+  const limites: number[] = [];
+  // o sinal já nasce vencido (o teste não espera 15 s); o provedor falso o respeita, como o fetch de verdade
+  AbortSignal.timeout = (ms: number) => { limites.push(ms); return AbortSignal.abort(new DOMException("Signal timed out.", "TimeoutError")); };
+  try {
+    const r = await rodar({ respeitaSinal: true });
+    igual(limites, [15_000], "limite do POST ao provedor");
+    igual([r.status, r.corpo.error, r.de(PROVEDOR).length], [502, "send_incerto", 1], "resposta");
+    igual(r.de(FINALIZA).map((s) => [(s.corpo as Record<string, unknown>).status, (s.corpo as Record<string, unknown>).retry_seguro]),
+      [["failed", false]], "pode ter saído: nunca reenvia sozinho");
+  } finally {
+    AbortSignal.timeout = real;
+  }
+});

@@ -49,7 +49,7 @@ function resposta(table: string): unknown {
 
 function chain(table: string): unknown {
   const c: Record<string, unknown> = {};
-  for (const m of ['select', 'eq', 'gte', 'lte', 'is', 'not', 'in', 'order', 'range', 'limit']) c[m] = () => c;
+  for (const m of ['select', 'eq', 'gte', 'lte', 'is', 'not', 'in', 'order', 'range', 'limit', 'like']) c[m] = () => c;
   c.maybeSingle = () => ({ then: (resolve: (v: unknown) => void) => resolve({ data: null, error: null }) });
   c.then = (resolve: (v: unknown) => void) => resolve(resposta(table));
   return c;

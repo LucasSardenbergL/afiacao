@@ -42,6 +42,8 @@ export interface RouteContactListData {
   excluidos: ScoredCandidate[];
   routeDate: string | null;
   dailyOnly: boolean;
+  /** Amanhã ninguém entrega, nem nas cidades diárias: dia cancelado no calendário ou fim de semana. */
+  semEntregaAmanha: boolean;
   cidades: string[];
   dailyStats: DailyStats;
   cadenciaIndisponivel: boolean;          // true se a leitura do log falhou (fail-open)
@@ -208,7 +210,7 @@ export function useRouteContactList(workdayIso: string, { enabled = true }: { en
       const prep = resolvePrepForWorkday(workdayIso, sched, ovr);
       const vazia = (motivoFilaVazia: MotivoFilaVazia): RouteContactListData => ({
         callQueue: [], whatsappQueue: [], resolvidosQueue: [], excluidos: [],
-        routeDate: prep.routeDate, dailyOnly: prep.dailyOnly, cidades: prep.cities.map(c => c.city),
+        routeDate: prep.routeDate, dailyOnly: prep.dailyOnly, semEntregaAmanha: prep.semEntregaAmanha, cidades: prep.cities.map(c => c.city),
         dailyStats: { ligados: 0, atenderam: 0, fecharam: 0 }, cadenciaIndisponivel: false,
         motivoFilaVazia,
       });
@@ -294,6 +296,7 @@ export function useRouteContactList(workdayIso: string, { enabled = true }: { en
         excluidos: result.excluidos,
         routeDate: prep.routeDate,
         dailyOnly: prep.dailyOnly,
+        semEntregaAmanha: prep.semEntregaAmanha,
         cidades: prep.cities.map(c => c.city),
         dailyStats: { ligados, atenderam, fecharam },
         cadenciaIndisponivel,
