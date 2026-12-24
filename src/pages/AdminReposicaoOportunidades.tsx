@@ -160,7 +160,7 @@ export default function AdminReposicaoOportunidades() {
   const cicloHojeQuery = useQuery({
     queryKey: ["ciclo-hoje", EMPRESA],
     queryFn: async () => {
-      // A regra do prazo (último dia útil do fornecedor até o corte ou a véspera) mora no SQL, a MESMA que o gatilho
+      // A regra do prazo (último dia útil comum à empresa e ao fornecedor até o corte ou a véspera) mora no SQL, a MESMA que o gatilho
       // do ciclo usa: repetida aqui, a faixa e o botão divergiam do que o ciclo faz.
       const { data, error } = await supabase.rpc("ciclo_oportunidade_eventos", { p_empresa: EMPRESA });
       // Lança: com o erro descartado a falha virava "Sem ciclo hoje" e o botão sumia.
