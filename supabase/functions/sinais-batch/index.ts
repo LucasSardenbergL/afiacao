@@ -16,6 +16,8 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { authorizeCronOrStaff, corsHeaders } from '../_shared/auth.ts';
+import { recusarHumanoNaoMaster } from '../_shared/gate-master.ts';
+import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from './versao.ts';
 
 // Cada extração faz 1 LLM (~3-5s); concorrência baixa pra não estourar rate limit.
 const CONCURRENCY = 3;
@@ -35,6 +37,19 @@ Deno.serve(async (req) => {
 
   const auth = await authorizeCronOrStaff(req);
   if (!auth.ok) return auth.response;
+  // Humano só master (lote 11 do scanner, 24/12/2026): nenhuma tela chama; o cron segue passando.
+  const recusa = await recusarHumanoNaoMaster(req, auth, 'analisar as ligações em lote');
+  if (recusa) return recusa;
+
+  // Sonda ANTES de qualquer efeito. O cron dispara sem corpo: ausente ou ilegível segue o fluxo normal.
+  const sonda = classificarSonda(await req.json().catch(() => ({})));
+  if (sonda.tipo !== 'disparo') {
+    const ehSonda = sonda.tipo === 'sonda';
+    return new Response(
+      JSON.stringify(ehSonda ? respostaSonda(VERSAO) : { ok: false, versao: VERSAO, error: erroSondaAmbigua(sonda.valor, EFEITO) }),
+      { status: ehSonda ? 200 : 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+    );
+  }
 
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,
@@ -112,7 +127,7 @@ Deno.serve(async (req) => {
   }
 
   return new Response(
-    JSON.stringify({ ok: true, alvos: alvos.length, extraidos, pulados, erros }),
+    JSON.stringify({ ok: true, versao: VERSAO, alvos: alvos.length, extraidos, pulados, erros }),
     { headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
   );
 });
