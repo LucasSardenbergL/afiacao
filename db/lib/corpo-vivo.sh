@@ -307,6 +307,11 @@ CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $f$
                   nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role')
 $f$;
 GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
+-- Pré-requisito da 20261223230000 (entra na cadeia por user_roles/profiles/scores e lê esta tabela em
+-- private.perfil_proprio_editavel). Quem a cria é a 20261127120000, posterior ao snapshot e fora da cadeia
+-- por não tocar objeto guardado. Só a coluna lida; sai no re-dump do snapshot.
+CREATE TABLE public.funcionario_desligamentos (user_id uuid NOT NULL);
+ALTER TABLE public.funcionario_desligamentos ENABLE ROW LEVEL SECURITY;
 -- prova.sqlstate(sql): executa como QUEM CHAMA (invoker) e devolve 'OK' ou a SQLSTATE, com a CAMADA que
 -- negou quando é 42501 — GRANT de função, de tabela/coluna ou de schema, ou a policy: todas dão 42501,
 -- e sabotar UMA camada tem de mudar o veredito (o anon, barrado no EXECUTE da RPC, ainda bateria no

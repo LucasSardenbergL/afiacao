@@ -39,7 +39,7 @@ interface CustomerReport {
 
 const AdminMonthlyReports = () => {
   const navigate = useNavigate();
-  const { isStaff } = useAuth();
+  const { isStaff, isMaster } = useAuth();
 
   const [reports, setReports] = useState<CustomerReport[]>([]);
   const [loading, setLoading] = useState(false);
@@ -134,7 +134,7 @@ const AdminMonthlyReports = () => {
             Pré-visualizar Relatórios
           </Button>
           
-          <Button 
+          {isMaster ? <Button 
             className="w-full" 
             onClick={() => loadReports(true)} 
             disabled={sending || loading}
@@ -145,7 +145,9 @@ const AdminMonthlyReports = () => {
               <Send className="w-4 h-4 mr-2" />
             )}
             Enviar E-mails para Todos os Clientes
-          </Button>
+          </Button> : (
+            <p className="text-sm text-muted-foreground">Só o master envia os relatórios aos clientes.</p>
+          )}
         </div>
 
         {/* Stats */}
