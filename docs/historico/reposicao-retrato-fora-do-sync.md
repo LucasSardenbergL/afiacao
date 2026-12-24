@@ -219,11 +219,10 @@ embalagem, inclusive no grupo que ficou só com a base.
 **Aberto, sem efeito hoje:** `tint_estoque_wp_catalogo` lista o galão pela linha ativa do grupo. Com a política WP ligada
 (hoje desligada), um galão desativado sai da estimativa de estoque WP: rever antes de ligar.
 
-### Casos menores do motor (2026-12-23, migration 20261223210000, **NÃO aplicada**: espera o Codex)
+### Casos menores do motor (2026-12-23, migration 20261223210000, sem Codex, por decisão do Lucas)
 
-0 ocorrência em prod (nenhuma linha sem data, com data no futuro ou de seed na OBEN). O PR fica em rascunho até o Codex
-revisar (cota volta em 26/12 às 18:50); ele revisa junto o corpo da 20261222120000, que segue **REVISÃO INDEPENDENTE PENDENTE**.
-
+0 ocorrência em prod (nenhuma linha sem data, com data no futuro ou de seed na OBEN). Sem Codex por
+decisão do Lucas em 24/12; a revisão foi do Fable, em quatro rodadas (0 P1/P2 nas duas últimas).
 - **Sem data = época desconhecida.** Estoque sem `ultima_sincronizacao` vale como o mais velho: suprime e loga. Muda o R7,
   que comprava quando o número era baixo. Linha ausente não muda.
 - **Sem referência** (empresa sem nenhum retrato) a posição sem data de um inativo deixa de votar.
@@ -233,7 +232,7 @@ revisar (cota volta em 26/12 às 18:50); ele revisa junto o corpo da 20261222120
   velho: **descartar** as linhas do futuro, e **parar sempre em agora** (com tudo adiantado, 2 dias de atraso parecem frescos).
 - **A própria linha com data no futuro** (3ª rodada do Fable) vale como sem data: suprime e loga, e o mesmo para a posição de um
   inativo. Há 1 h de folga: `now()` é o início da transação, e o sync pode gravar enquanto o motor espera a trava.
-- **Resíduos da 4ª rodada do Fable** (0 caso em prod; 1, 2 e 4 são deste PR, 3 já existia; o Codex decide se a regra simplifica):
+- **Resíduos da 4ª rodada do Fable** (0 caso em prod; 1, 2 e 4 são deste PR, 3 já existia):
   1. Maioria adiantada **e** uma linha mais adiantada ainda: ela vira a referência, compra como fresca e suprime as outras
      (com log). A regra da linha futura só vale na minoria. Saída possível: ancorar na mediana das recentes, não no `max`.
   2. Na minoria a referência é `now()`, não o último sync: com o sync atrasado, até 24 h de rigor a mais (suprime e loga).
