@@ -32998,6 +32998,18 @@ export type Database = {
         Args: { p_dia?: string; p_farmer: string }
         Returns: Json
       }
+      get_whatsapp_conversa_candidatos: {
+        Args: { p_conversa: string }
+        Returns: {
+          atual: boolean
+          cliente_id: string
+          documento_final: string
+          documento_tipo: string
+          nome: string
+          pode_escolher: boolean
+          ultima_compra: string
+        }[]
+      }
       get_whatsapp_funil: {
         Args: { p_dias?: number }
         Returns: {
@@ -36272,6 +36284,14 @@ export type Database = {
           p_telefone: string
         }
         Returns: boolean
+      }
+      whatsapp_conversa_vincular: {
+        Args: {
+          p_cliente: string
+          p_cliente_esperado: string
+          p_conversa: string
+        }
+        Returns: string
       }
       whatsapp_disparo_rota_destino: {
         Args: { p_customer_user_id: string; p_phone_keys: string[] }

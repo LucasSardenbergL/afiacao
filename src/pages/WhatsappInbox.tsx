@@ -3,6 +3,7 @@ import { MessageCircle } from 'lucide-react';
 import { useWhatsappConversations, useWhatsappThread, useLoadOlderWhatsappMessages } from '@/queries/useWhatsappInbox';
 import { useWhatsappSla } from '@/queries/useWhatsappSla';
 import { SlaBadge } from '@/components/whatsapp/SlaBadge';
+import { ClienteDaConversa } from '@/components/whatsapp/ClienteDaConversa';
 import { useSendWhatsapp } from '@/hooks/useSendWhatsapp';
 import { isOptimisticMessage, THREAD_LIMIT } from '@/lib/whatsapp/thread-cache';
 import { formatBrPhone } from '@/lib/phone';
@@ -93,6 +94,7 @@ export default function WhatsappInbox() {
   const setActiveId = (id: string) => setUrlState({ conversa: id });
   const threadQuery = useWhatsappThread(activeId);
   const messages = threadQuery.data ?? [];
+  const ativa = conversations.find((c) => c.id === activeId);
 
   return (
     <div className="flex h-[calc(100dvh-theme(spacing.topo-conteudo)-2rem-env(safe-area-inset-bottom))] lg:h-[calc(100dvh-theme(spacing.topo-conteudo)-3rem-env(safe-area-inset-bottom))]">
@@ -127,7 +129,7 @@ export default function WhatsappInbox() {
                 <div className="font-medium truncate">{c.contact_name ?? formatBrPhone(c.phone_e164)}</div>
                 {sla && <SlaBadge minutos={sla.minutos_uteis_aguardando} nivel={sla.nivel} />}
               </div>
-              <div className="text-xs text-muted-foreground">{c.status}{c.customer_user_id ? '' : ' · sem cadastro'}</div>
+              <div className="text-xs text-muted-foreground">{c.status}{c.customer_user_id ? '' : ' · sem cliente'}</div>
             </button>
           );
         })}
@@ -137,6 +139,7 @@ export default function WhatsappInbox() {
           <EmptyState tone="operational" icon={MessageCircle} title="Selecione uma conversa" description="" />
         ) : (
           <>
+            {ativa && <ClienteDaConversa key={ativa.id} conversaId={ativa.id} clienteId={ativa.customer_user_id} />}
             <div className="flex-1 overflow-y-auto p-4 space-y-2">
               {threadQuery.isError ? (
                 <EmptyState tone="operational" icon={MessageCircle} title="Não consegui carregar a conversa"
