@@ -53,6 +53,10 @@ type Opcoes = {
   /** Milissegundos gastos antes do laço, na elegibilidade. */
   msAntesDoLaco?: number;
   inelegiveis?: string[];
+  /** A chave geral do canal (`envio_ativo`): desligada, o cron só simula. */
+  chaveDesligada?: boolean;
+  /** O insert em LOTE no ledger dá erro. */
+  loteNaoGrava?: boolean;
   /** `{ simular: true }` no comando. */
   simular?: boolean;
   /** O orçamento não grava. */
@@ -62,7 +66,7 @@ type Opcoes = {
 async function executar(
   banco: Banco, envio: (e: Envio) => Resposta,
   { clientes = [A, B], leituraFalha = [], semHistorico = [], reserva, reservaSemResposta = [], vendedoraDe = {}, msPorCotacao = 0, patchNaoPega, patchErro, orcamentoFalha, simular,
-    aceites, aceiteNaoLe, msAntesDoLaco = 0, inelegiveis = [] }: Opcoes = {},
+    aceites, aceiteNaoLe, msAntesDoLaco = 0, inelegiveis = [], chaveDesligada = false, loteNaoGrava = false }: Opcoes = {},
 ) {
   let agora = AGORA;
   const DateReal = globalThis.Date;
@@ -80,7 +84,7 @@ async function executar(
     // capacidade 0 ⇒ ninguém vai para a ligação: os dois clientes caem na fila do WhatsApp
     "GET /rest/v1/route_disparo_config": () => ({ corpo: [{ win_back_reserva_pct: 0, cold_start_piso_dia: 0, capacidade_ligacoes_dia: 0,
       cadencia_min_dias: 3, disparo_inicio: "08:00:00", disparo_corte: "18:00:00" }] }),
-    "GET /rest/v1/whatsapp_disparo_rota_config": () => ({ corpo: [{ envio_ativo: true, modo_geral: true, piloto_clientes: [],
+    "GET /rest/v1/whatsapp_disparo_rota_config": () => ({ corpo: [{ envio_ativo: !chaveDesligada, modo_geral: true, piloto_clientes: [],
       max_envios_dia: 10, supressao_compra_dias: 7, cadencia_proposta_dias: 14 }] }),
     "GET /rest/v1/whatsapp_templates": () => ({ corpo: [{ corpo_referencia: "Olá, {{1}}! Entrega de {{2}}: {{3}}.", ativo: true }] }),
     "GET /rest/v1/customer_visit_scores": () => ({ corpo: clientes.map((id, i) => ({ customer_user_id: id, farmer_id: vendedoraDe[id] ?? VENDEDORA,
@@ -109,7 +113,8 @@ async function executar(
     },
     "GET /rest/v1/whatsapp_conversations": () => ({ corpo: [] }),
     // aplica os filtros que VIEREM: filtrar por telefone, ou esquecer o revogado, muda o resultado
-    "GET /rest/v1/whatsapp_consentimentos": (b) => aceiteNaoLe ? { status: 400, corpo: { code: "XX000", message: "falha simulada" } }
+    // paginar sem ordem estável pula linha: sem `order=id` o dublê recusa
+    "GET /rest/v1/whatsapp_consentimentos": (b) => aceiteNaoLe || b.get("order") !== "id.asc" ? { status: 400, corpo: { code: "XX000", message: "falha simulada" } }
       : { corpo: linhasDeAceite.filter((l) => b.get("finalidade") === "eq.ofertas" && b.get("customer_user_id")!.includes(l.customer_user_id)
           && !(b.get("revogado_em") === "is.null" && l.revogado) && (!b.get("phone_key") || b.get("phone_key")!.includes(l.phone_key ?? FONE[l.customer_user_id])))
           .slice(Number(b.get("offset") ?? 0), Number(b.get("offset") ?? 0) + 1000).map((l) => ({ customer_user_id: l.customer_user_id })) },
@@ -129,6 +134,7 @@ async function executar(
       // o select projeta `simulacao:detalhe->>simulacao`
       .map((l) => ({ ...l, simulacao: (l.detalhe as Record<string, unknown> | undefined)?.simulacao === true ? "true" : null })) }),
     "POST /rest/v1/whatsapp_disparo_rota_log": (_b, c) => {
+      if (loteNaoGrava && Array.isArray(c)) return { status: 400, corpo: { code: "XX000", message: "falha simulada" } };
       chamadas.insertsNoLedger++;
       for (const l of Array.isArray(c) ? c : [c]) banco.ledger.push({ ...l, id: `log-${banco.ledger.length + 1}` } as Linha);
       return { status: 201, corpo: null };
@@ -173,7 +179,7 @@ async function executar(
       body: JSON.stringify({ origem: "cron", ...(simular ? { simular } : {}) }),
     }));
     const corpo = await resp.json();
-    igual([resp.status, corpo.ok, corpo.bloqueios, corpo.avaliados], [200, true, simular ? ["simulacao_pedida"] : [], clientes.length], `a execução foi até o envio: ${logs.join(" | ")}`);
+    igual([resp.status, corpo.ok, corpo.bloqueios, corpo.avaliados], [200, true, [...(simular ? ["simulacao_pedida"] : []), ...(chaveDesligada ? ["chave_desligada"] : [])], clientes.length], `a execução foi até o envio: ${logs.join(" | ")}`);
     return { corpo, envios, chamadas, decisoes: banco.ledger.slice(antes).map((l) => [l.customer_user_id, l.decisao, l.motivo]) };
   } finally {
     globalThis.Date = DateReal;
@@ -518,6 +524,18 @@ Deno.test("simulação: todos seguem cotados, quem tem aceite vem antes, e o det
   igual([r.chamadas.cotacao, r.chamadas.reserva], [2, 0], "cotados, sem reserva");
 });
 
+Deno.test("chave desligada (o estado de hoje): o cron cota e simula todos, mesmo sem nenhum aceite", async () => {
+  const r = await executar(bancoNovo(), () => RECIBO, { clientes: [A, B], aceites: [], chaveDesligada: true });
+  igual(r.decisoes.map((d) => d.slice(0, 2)), [[A, "simulado"], [B, "simulado"]], "ledger");
+  igual([r.chamadas.cotacao, r.envios.length], [2, 0], "cotados, sem envio");
+});
+
+Deno.test("lote do ledger que não grava derruba a execução: decisão não some em silêncio", async () => {
+  let erro = "";
+  try { await executar(bancoNovo(), () => RECIBO, { aceites: [], loteNaoGrava: true }); } catch (e) { erro = String(e); }
+  igual([erro.includes("500"), erro.includes("ledger: falha ao gravar decisões em lote")], [true, true], erro.slice(0, 300));
+});
+
 Deno.test("aceite revogado não conta; aceite guardado sem o 9 conta", async () => {
   const r = await executar(bancoNovo(), () => RECIBO, { clientes: [A, B],
     aceites: [{ customer_user_id: A, revogado: true }, { customer_user_id: B, phone_key: "3799990002" }] });
@@ -547,7 +565,8 @@ Deno.test("o orçamento de tempo conta desde o início, e pulados e adiados são
   const r = await executar(bancoNovo(), () => RECIBO, { clientes: [A, B, C, D], inelegiveis: [A, B], msAntesDoLaco: 111_000 });
   igual(r.decisoes, [[A, "pulado", "comprou_recente"], [B, "pulado", "comprou_recente"],
     [C, "adiado", "orcamento_de_tempo"], [D, "adiado", "orcamento_de_tempo"]], "ledger");
-  igual([r.chamadas.insertsNoLedger, r.chamadas.cotacao, r.corpo.parou_por], [2, 0, "orcamento_de_tempo"], "2 gravações para 4 clientes");
+  igual([r.chamadas.insertsNoLedger, r.chamadas.cotacao, r.corpo.parou_por, r.corpo.por_decisao], [2, 0, "orcamento_de_tempo", { pulado: 2, adiado: 2 }],
+    "2 gravações para 4 clientes, e o resumo conta todos");
 });
 
 for (const [nome, dona] of [["a 1ª", [A, B]], ["a 2ª", [C, D]]] as const) {
