@@ -11473,6 +11473,42 @@ export type Database = {
         }
         Relationships: []
       }
+      nfe_concluir_decisao: {
+        Row: {
+          criado_em: string
+          decisao: string
+          epoca: number
+          execucao_id: string
+          intencao_id: string
+          nfe_recebimento_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          criado_em?: string
+          decisao: string
+          epoca: number
+          execucao_id: string
+          intencao_id: string
+          nfe_recebimento_id: string
+        }
+        Update: {
+          criado_em?: string
+          decisao?: string
+          epoca?: number
+          execucao_id?: string
+          intencao_id?: string
+          nfe_recebimento_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "nfe_concluir_decisao_intencao_id_fkey"
+            columns: ["intencao_id"]
+            isOneToOne: true
+            referencedRelation: "nfe_efetivacao_tentativas"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       nfe_conferencia_eventos: {
         Row: {
           conferente_id: string
@@ -11577,10 +11613,183 @@ export type Database = {
           },
         ]
       }
+      nfe_confirmacao: {
+        Row: {
+          armada_em: string
+          consumido_em: string | null
+          despachado_em: string | null
+          despacho: string | null
+          estado: string
+          falhas_transporte: number
+          intencao_id: string
+          nfe_recebimento_id: string
+          parada_avisada_em: string | null
+          parada_em: string | null
+          parada_motivo: string | null
+          proxima_em: string
+          request_id: number | null
+          resolvida_em: string | null
+          sem_verificacao: number
+          ultimo_erro: string | null
+          verificacoes: number
+        }
+        ComputedFields: never
+        Insert: {
+          armada_em: string
+          consumido_em?: string | null
+          despachado_em?: string | null
+          despacho?: string | null
+          estado?: string
+          falhas_transporte?: number
+          intencao_id: string
+          nfe_recebimento_id: string
+          parada_avisada_em?: string | null
+          parada_em?: string | null
+          parada_motivo?: string | null
+          proxima_em: string
+          request_id?: number | null
+          resolvida_em?: string | null
+          sem_verificacao?: number
+          ultimo_erro?: string | null
+          verificacoes?: number
+        }
+        Update: {
+          armada_em?: string
+          consumido_em?: string | null
+          despachado_em?: string | null
+          despacho?: string | null
+          estado?: string
+          falhas_transporte?: number
+          intencao_id?: string
+          nfe_recebimento_id?: string
+          parada_avisada_em?: string | null
+          parada_em?: string | null
+          parada_motivo?: string | null
+          proxima_em?: string
+          request_id?: number | null
+          resolvida_em?: string | null
+          sem_verificacao?: number
+          ultimo_erro?: string | null
+          verificacoes?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "nfe_confirmacao_intencao_id_fkey"
+            columns: ["intencao_id"]
+            isOneToOne: true
+            referencedRelation: "nfe_efetivacao_tentativas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "nfe_confirmacao_nfe_recebimento_id_fkey"
+            columns: ["nfe_recebimento_id"]
+            isOneToOne: false
+            referencedRelation: "nfe_recebimentos"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      nfe_confirmacao_job: {
+        Row: {
+          job: string
+          ultima_vigia_em: string
+          ultimo_ciclo_em: string
+        }
+        ComputedFields: never
+        Insert: {
+          job: string
+          ultima_vigia_em: string
+          ultimo_ciclo_em: string
+        }
+        Update: {
+          job?: string
+          ultima_vigia_em?: string
+          ultimo_ciclo_em?: string
+        }
+        Relationships: []
+      }
+      nfe_divergencia_aceita: {
+        Row: {
+          aceito_em: string
+          aceito_por: string
+          concluir_sem_desfecho: boolean
+          epoca: number
+          evidencia_id: string
+          execucao_id: string
+          impressao: string
+          impressao_versao: number
+          intencao_id: string
+          itens: NonNullable<Json>
+          justificativa: string
+          leitura_incompleta: boolean
+          nfe_recebimento_id: string
+          retomada_encerrada: boolean
+          versao: string
+        }
+        ComputedFields: never
+        Insert: {
+          aceito_em: string
+          aceito_por: string
+          concluir_sem_desfecho: boolean
+          epoca: number
+          evidencia_id: string
+          execucao_id: string
+          impressao: string
+          impressao_versao: number
+          intencao_id: string
+          itens: NonNullable<Json>
+          justificativa: string
+          leitura_incompleta?: boolean
+          nfe_recebimento_id: string
+          retomada_encerrada: boolean
+          versao: string
+        }
+        Update: {
+          aceito_em?: string
+          aceito_por?: string
+          concluir_sem_desfecho?: boolean
+          epoca?: number
+          evidencia_id?: string
+          execucao_id?: string
+          impressao?: string
+          impressao_versao?: number
+          intencao_id?: string
+          itens?: NonNullable<Json>
+          justificativa?: string
+          leitura_incompleta?: boolean
+          nfe_recebimento_id?: string
+          retomada_encerrada?: boolean
+          versao?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "nfe_divergencia_aceita_evidencia_id_fkey"
+            columns: ["evidencia_id"]
+            isOneToOne: false
+            referencedRelation: "nfe_efetivacao_tentativas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "nfe_divergencia_aceita_intencao_id_fkey"
+            columns: ["intencao_id"]
+            isOneToOne: false
+            referencedRelation: "nfe_efetivacao_tentativas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "nfe_divergencia_aceita_nfe_recebimento_id_fkey"
+            columns: ["nfe_recebimento_id"]
+            isOneToOne: true
+            referencedRelation: "nfe_recebimentos"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       nfe_efetivacao_tentativas: {
         Row: {
           created_at: string
           detalhe: Json | null
+          epoca: number | null
           erro: string | null
           execucao_id: string | null
           executado_por: string | null
@@ -11598,6 +11807,7 @@ export type Database = {
         Insert: {
           created_at?: string
           detalhe?: Json | null
+          epoca?: number | null
           erro?: string | null
           execucao_id?: string | null
           executado_por?: string | null
@@ -11614,6 +11824,7 @@ export type Database = {
         Update: {
           created_at?: string
           detalhe?: Json | null
+          epoca?: number | null
           erro?: string | null
           execucao_id?: string | null
           executado_por?: string | null
@@ -11881,14 +12092,18 @@ export type Database = {
         Row: {
           alterar_etapa_ok: boolean
           alterar_recebimento_ok: boolean
+          cancelada_encerrada_em: string | null
           chave_acesso: string
           cnpj_emitente: string
           concluir_recebimento_ok: boolean
           conferente_id: string | null
           conferido_at: string | null
+          confirmacao_intencao_id: string | null
           created_at: string
           cte_ok: boolean
           data_emissao: string | null
+          divergencia_aceita_em: string | null
+          efetivacao_epoca: number
           efetivacao_erro: string | null
           efetivacao_lock_at: string | null
           efetivacao_tentativas: number
@@ -11913,14 +12128,18 @@ export type Database = {
         Insert: {
           alterar_etapa_ok?: boolean
           alterar_recebimento_ok?: boolean
+          cancelada_encerrada_em?: string | null
           chave_acesso: string
           cnpj_emitente: string
           concluir_recebimento_ok?: boolean
           conferente_id?: string | null
           conferido_at?: string | null
+          confirmacao_intencao_id?: string | null
           created_at?: string
           cte_ok?: boolean
           data_emissao?: string | null
+          divergencia_aceita_em?: string | null
+          efetivacao_epoca?: number
           efetivacao_erro?: string | null
           efetivacao_lock_at?: string | null
           efetivacao_tentativas?: number
@@ -11944,14 +12163,18 @@ export type Database = {
         Update: {
           alterar_etapa_ok?: boolean
           alterar_recebimento_ok?: boolean
+          cancelada_encerrada_em?: string | null
           chave_acesso?: string
           cnpj_emitente?: string
           concluir_recebimento_ok?: boolean
           conferente_id?: string | null
           conferido_at?: string | null
+          confirmacao_intencao_id?: string | null
           created_at?: string
           cte_ok?: boolean
           data_emissao?: string | null
+          divergencia_aceita_em?: string | null
+          efetivacao_epoca?: number
           efetivacao_erro?: string | null
           efetivacao_lock_at?: string | null
           efetivacao_tentativas?: number
@@ -11973,6 +12196,13 @@ export type Database = {
           xml_completo?: string | null
         }
         Relationships: [
+          {
+            foreignKeyName: "nfe_recebimentos_confirmacao_intencao_id_fkey"
+            columns: ["confirmacao_intencao_id"]
+            isOneToOne: false
+            referencedRelation: "nfe_efetivacao_tentativas"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "nfe_recebimentos_warehouse_id_fkey"
             columns: ["warehouse_id"]
@@ -12980,6 +13210,46 @@ export type Database = {
           omie_codigo_integracao?: string | null
           omie_codigo_servico?: number
           updated_at?: string
+        }
+        Relationships: []
+      }
+      omie_tregua_parametro: {
+        Row: {
+          atualizado_em: string
+          bloqueado_ate: string | null
+          conta: string
+          em_voo_ate: string | null
+          em_voo_chamada: string | null
+          em_voo_execucao: string | null
+          metodo: string
+          parametro: NonNullable<Json>
+          parametro_hash: string
+          ultima_fim: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          atualizado_em?: string
+          bloqueado_ate?: string | null
+          conta: string
+          em_voo_ate?: string | null
+          em_voo_chamada?: string | null
+          em_voo_execucao?: string | null
+          metodo: string
+          parametro: NonNullable<Json>
+          parametro_hash: string
+          ultima_fim?: string | null
+        }
+        Update: {
+          atualizado_em?: string
+          bloqueado_ate?: string | null
+          conta?: string
+          em_voo_ate?: string | null
+          em_voo_chamada?: string | null
+          em_voo_execucao?: string | null
+          metodo?: string
+          parametro?: NonNullable<Json>
+          parametro_hash?: string
+          ultima_fim?: string | null
         }
         Relationships: []
       }
@@ -30900,6 +31170,40 @@ export type Database = {
         }
         Returns: Json
       }
+      aceitar_divergencia_recebimento_nfe:
+        | {
+            Args: {
+              p_epoca: number
+              p_execucao_id: string
+              p_executado_por: string
+              p_impressao: string
+              p_impressao_versao: number
+              p_justificativa: string
+              p_lido: Json
+              p_lock_ts: string
+              p_nfe_id: string
+              p_tentativa: number
+              p_versao: string
+            }
+            Returns: Json
+          }
+        | {
+            Args: {
+              p_ciente_incompleta: boolean
+              p_epoca: number
+              p_execucao_id: string
+              p_executado_por: string
+              p_impressao: string
+              p_impressao_versao: number
+              p_justificativa: string
+              p_lido: Json
+              p_lock_ts: string
+              p_nfe_id: string
+              p_tentativa: number
+              p_versao: string
+            }
+            Returns: Json
+          }
       adicionar_opcao_tool_spec: {
         Args: { p_spec_id: string; p_valor: string }
         Returns: Json
@@ -31167,6 +31471,16 @@ export type Database = {
       authz_contract_version: {
         Args: Record<PropertyKey, never>
         Returns: number
+      }
+      autorizar_envio_concluir_nfe: {
+        Args: {
+          p_epoca: number
+          p_execucao_id: string
+          p_intencao_id: string
+          p_lock_ts: string
+          p_nfe_id: string
+        }
+        Returns: boolean
       }
       banco_conciliacao_classificar: {
         Args: {
@@ -32025,6 +32339,19 @@ export type Database = {
         Args: { fim: string; inicio: string }
         Returns: number
       }
+      encerrar_nfe_cancelada_omie: {
+        Args: {
+          p_epoca: number
+          p_execucao_id: string
+          p_executado_por: string
+          p_justificativa: string
+          p_lock_ts: string
+          p_nfe_id: string
+          p_tentativa: number
+          p_versao: string
+        }
+        Returns: Json
+      }
       end_impersonation: { Args: { p_audit_id: string }; Returns: undefined }
       enfileirar_erro_app: {
         Args: {
@@ -32151,6 +32478,16 @@ export type Database = {
           p_run_id: string
         }
         Returns: Json
+      }
+      fechar_despacho_confirmacao_nfe: {
+        Args: {
+          p_desfecho: string
+          p_despacho: string
+          p_erro: string
+          p_intencao_id: string
+          p_nfe_id: string
+        }
+        Returns: boolean
       }
       fin_analise_cp_dimensoes_rpc: {
         Args: { p_ano?: number; p_company?: string; p_mes?: number }
@@ -33083,10 +33420,12 @@ export type Database = {
         Args: { p_cabecalho: Json; p_itens: Json; p_origem: string }
         Returns: Json
       }
-      incrementar_tentativa_efetivacao_nfe: {
-        Args: { p_lock_ts: string; p_nfe_id: string }
-        Returns: Json
-      }
+      incrementar_tentativa_efetivacao_nfe:
+        | { Args: { p_lock_ts: string; p_nfe_id: string }; Returns: Json }
+        | {
+            Args: { p_epoca: number; p_lock_ts: string; p_nfe_id: string }
+            Returns: Json
+          }
       iniciar_envio_portal_pre_claim: {
         Args: { p_pedido_id: number }
         Returns: boolean
@@ -33109,6 +33448,10 @@ export type Database = {
       ler_estado_efetivacao_nfe: {
         Args: { p_execucao_id: string; p_lock_ts: string; p_nfe_id: string }
         Returns: Json
+      }
+      liberar_efetivacao_nfe: {
+        Args: { p_epoca: number; p_lock_ts: string; p_nfe_id: string }
+        Returns: boolean
       }
       liberar_reserva_checkout: {
         Args: { p_checkout_id: string; p_motivo?: string; p_pool?: string }
@@ -33205,6 +33548,27 @@ export type Database = {
         }[]
       }
       nfe_conferencia_desfecho: { Args: { p_nfe_id: string }; Returns: string }
+      nfe_confirmacao_avisar_paradas: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      nfe_confirmacao_contar: {
+        Args: {
+          p_contador: string
+          p_despacho: string
+          p_erro: string
+          p_intencao_id: string
+        }
+        Returns: boolean
+      }
+      nfe_confirmacao_vigiar: {
+        Args: { p_eu: string; p_motivo: string; p_outro: string }
+        Returns: number
+      }
+      nfe_confrontar_itens_recebimento: {
+        Args: { p_lido: Json; p_pedido: Json }
+        Returns: Json
+      }
       nfe_importacao_falha_registrar: {
         Args: {
           p_chave_acesso: string
@@ -33215,6 +33579,10 @@ export type Database = {
           p_warehouse_id?: string
         }
         Returns: number
+      }
+      nfe_leitura_omie_desde: {
+        Args: { p_nfe_id: string; p_situacao: string }
+        Returns: string
       }
       norm_cidade: { Args: { t: string }; Returns: string }
       normalizar_cep: { Args: { p: string }; Returns: string }
@@ -33312,6 +33680,32 @@ export type Database = {
       }
       omie_sync_identity_snapshot: {
         Args: { p_account: string }
+        Returns: Json
+      }
+      omie_tregua_canonizar: {
+        Args: { p_conta: string; p_metodo: string; p_parametro: Json }
+        Returns: Json
+      }
+      omie_tregua_liberar: {
+        Args: {
+          p_chamada: string
+          p_chamou: boolean
+          p_conta: string
+          p_execucao: string
+          p_metodo: string
+          p_parametro: Json
+          p_redundant: boolean
+        }
+        Returns: boolean
+      }
+      omie_tregua_reservar: {
+        Args: {
+          p_chamada: string
+          p_conta: string
+          p_execucao: string
+          p_metodo: string
+          p_parametro: Json
+        }
         Returns: Json
       }
       oportunidade_sku_bloqueio: {
@@ -34441,6 +34835,18 @@ export type Database = {
         Args: { p: Json }
         Returns: string
       }
+      recebimento_confirmacao_coletar: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      recebimento_confirmacao_despachar: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      recebimento_encerrar_retomada_nfe: {
+        Args: { p_justificativa: string; p_nfe_id: string; p_por?: string }
+        Returns: Json
+      }
       recebimento_pode_armazem: {
         Args: { p_warehouse: string }
         Returns: boolean
@@ -34560,6 +34966,20 @@ export type Database = {
         }
         Returns: Json
       }
+      registrar_concluir_nao_enviado_nfe: {
+        Args: {
+          p_epoca: number
+          p_erro: string
+          p_execucao_id: string
+          p_executado_por: string
+          p_intencao_id: string
+          p_lock_ts: string
+          p_nfe_id: string
+          p_tentativa: number
+          p_versao: string
+        }
+        Returns: Json
+      }
       registrar_contagem: {
         Args: {
           p_contado_em?: string
@@ -34635,6 +35055,20 @@ export type Database = {
           p_versao: string
         }
         Returns: boolean
+      }
+      registrar_intencao_escrita_nfe: {
+        Args: {
+          p_detalhe: Json
+          p_epoca: number
+          p_execucao_id: string
+          p_executado_por: string
+          p_lock_ts: string
+          p_nfe_id: string
+          p_operacao: string
+          p_tentativa: number
+          p_versao: string
+        }
+        Returns: Json
       }
       registrar_polling_resultado: {
         Args: {
@@ -35019,6 +35453,20 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: undefined
       }
+      reservar_confirmacao_nfe: {
+        Args: {
+          p_cutoff: string
+          p_despacho: string
+          p_intencao_id: string
+          p_lock_ts: string
+          p_nfe_id: string
+        }
+        Returns: Json
+      }
+      reservar_efetivacao_nfe: {
+        Args: { p_cutoff: string; p_lock_ts: string; p_nfe_id: string }
+        Returns: number
+      }
       reservar_estoque: {
         Args: {
           p_checkout_id: string
@@ -35050,6 +35498,21 @@ export type Database = {
           customer_user_id: string
           fonte: string
         }[]
+      }
+      resolver_confirmacao_nfe: {
+        Args: {
+          p_despacho: string
+          p_epoca: number
+          p_execucao_id: string
+          p_executado_por: string
+          p_intencao_id: string
+          p_leitura: Json
+          p_lock_ts: string
+          p_nfe_id: string
+          p_tentativa: number
+          p_versao: string
+        }
+        Returns: Json
       }
       resolver_outlier: {
         Args: {
