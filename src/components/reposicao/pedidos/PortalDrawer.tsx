@@ -35,6 +35,7 @@ import { PedidoSugerido, StatusEnvioPortal } from './types';
 import { portalStatusMeta, decidirAcaoPortal, podeCancelarPorRecusaDefinitiva, mensagemOmieSemProva, conciliacaoOmieConfirmada } from './shared';
 import { CancelarModal } from './CancelarModal';
 import { PortalScreenshot } from './PortalScreenshot';
+import { lerRecompradas, textoRecomprado } from './falha-recomprada';
 
 const PROTOCOLO_RE = /^\d{3,12}$/;
 
@@ -62,6 +63,11 @@ export function PortalDrawer({
   const reenviarMutation = useMutation({
     mutationFn: async () => {
       if (!pedido) return;
+      // O disparo recusaria depois (compra em dobro), com a tela já tendo dito "marcado para reenvio".
+      if (pedido.status === 'falha_envio') {
+        const recompra = (await lerRecompradas([pedido.id]))[pedido.id];
+        if (recompra) throw new Error(`${textoRecomprado(recompra)}: reenviar compraria em dobro. Cancele este pedido.`);
+      }
       // CAS no estado que o operador VIU: com o modal aberto, um retry pode ter entrado em voo (enviando_portal).
       // Gravar só pelo id abria uma 2ª execução concorrente — duas no portal ao mesmo tempo, e o regrupo
       // automático (edge v1.16) poderia cancelar enquanto a outra já clicou em Efetivar (Codex P0-2).

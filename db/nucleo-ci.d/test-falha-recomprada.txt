@@ -1,0 +1,3 @@
+# Compra em dobro por falha_envio: o motor recompra o SKU e o pedido antigo seguia disparável (74 + 98 un, reproduzido com o
+# gerador vivo). Trava, reenvios que seguem livres, RLS e grants; 13 sabotagens INLINE e 2 da postcondição, função restaurada.
+db/test-falha-recomprada.sh 39
