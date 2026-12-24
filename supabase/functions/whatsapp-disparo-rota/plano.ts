@@ -12,7 +12,7 @@ export function dedupeKeyProposta(customerUserId: string, dataRotaIso: string): 
   return `proposta:${customerUserId}:${dataRotaIso}`;
 }
 
-/** Laço de clientes por execução (a edge tem ~150 s; sobra para gravar o fim). O que não couber
+/** Tempo desde o INÍCIO da execução até o último cliente (a edge tem ~150 s; sobra para gravar o fim). O que não couber
  * fica 'adiado' e a execução seguinte retoma — cadência/dedupe impedem repetir quem já recebeu. */
 export const ORCAMENTO_LACO_MS = 110_000;
 
@@ -131,6 +131,22 @@ export function intercalarCarteiras<T extends { farmerId: string | null }>(fila:
   const giro = Math.floor(Date.parse(`${dataRota}T00:00:00Z`) / 86_400_000) % (carteiras.length || 1);
   const vez = new Map(carteiras.map((f, i) => [f, (i - giro + carteiras.length) % carteiras.length]));
   return comVolta.sort((a, b) => a.n - b.n || vez.get(a.c.farmerId)! - vez.get(b.c.farmerId)!).map((x) => x.c);
+}
+
+/** Motivo da PRÉ-checagem do motor. Nome próprio: `sem_consentimento_ofertas` é o veredito do banco, na reserva. */
+export const MOTIVO_PRE_SEM_ACEITE = "pre_sem_aceite_ofertas";
+
+/** Ordem do laço: primeiro quem tem aceite de ofertas gravado, senão quem não pode receber gasta o tempo de quem pode. O
+ * rodízio de carteiras e o "falhou vai para o fim" valem DENTRO de cada grupo (intercalar antes de separar deixaria a
+ * carteira com mais aceites no topo levar as vagas da outra). */
+export function ordemDoLaco<T extends { customerUserId: string; farmerId: string | null }>(
+  elegiveis: readonly T[], dataRota: string, falharam: ReadonlySet<string>, comAceite: ReadonlySet<string>,
+): { comAceite: T[]; semAceite: T[] } {
+  const ordenar = (g: T[]) => falhosPorUltimo(intercalarCarteiras(g, dataRota), falharam);
+  return {
+    comAceite: ordenar(elegiveis.filter((c) => comAceite.has(c.customerUserId))),
+    semAceite: ordenar(elegiveis.filter((c) => !comAceite.has(c.customerUserId))),
+  };
 }
 
 export type DesfechoEnvio =

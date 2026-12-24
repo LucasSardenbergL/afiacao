@@ -25,7 +25,9 @@ export const respostaSonda = criarRespostaSonda("whatsapp-disparo-rota");
 // etapa; inbound não reconciliado e parada sem telefone param o lote; 400 repetido para; carteiras em rodízio no teto.
 // v1.9 (2026-12-24, revisão do Fable sobre #4794/#4797) — falha geral ou de simulação não manda o cliente para o fim da fila;
 // cidade que não grava na vaga para o lote.
-export const VERSAO = "v1.9-falha-geral-nao-tira-a-vez";
+// v1.10 (2026-12-24, revisão do Fable sobre a fila) — no envio real, quem não tem aceite de ofertas é pulado antes de cotar;
+// na simulação vai para o fim, cotado. Pulados e adiados gravados em lote; o orçamento de tempo conta desde o início.
+export const VERSAO = "v1.10-aceite-antes-de-cotar";
 
 /** O que um disparo (não-sonda) faz — citado no erro de sonda ambígua. */
 export const EFEITO =
