@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PROVA — pedido em falha_envio cujos SKUs já estão em pedido mais novo não pode ser reenviado
-# (20261224190000_reposicao_falha_recomprada.sql + 20261224230000, que reconhece o código substituído).
+# (20261224190000_reposicao_falha_recomprada.sql + 20261224230000, código substituído + 20261224233000, disparo sem desfecho).
 #
 # Reproduz a compra em dobro com o gerador de oportunidade vivo (74 un novas + 98 antigas), mostra a trava, os reenvios que
 # seguem livres e a RLS; por fim, sabotagens, uma por vez, cada uma com o resultado errado que declara e a função restaurada.
@@ -15,8 +15,9 @@ HARNESS_LC="${HARNESS_LC:-C}"
 export LC_ALL=C LANG=C
 MIG_ANT="$REPO_ROOT/supabase/migrations/20261223210000_oportunidade_travas_embalagem_e_prazo.sql"
 MIG_V1="$REPO_ROOT/supabase/migrations/20261224190000_reposicao_falha_recomprada.sql"
-MIG="$REPO_ROOT/supabase/migrations/20261224230000_reposicao_falha_recomprada_codigo_substituido.sql"
-TOTAL_ESPERADO=54
+MIG_V2="$REPO_ROOT/supabase/migrations/20261224230000_reposicao_falha_recomprada_codigo_substituido.sql"
+MIG="$REPO_ROOT/supabase/migrations/20261224233000_reposicao_falha_recomprada_disparo_sem_desfecho.sql"
+TOTAL_ESPERADO=59
 
 # shellcheck disable=SC1091  # schema, semente e leituras comuns
 . "$REPO_ROOT/db/lib/oportunidade-base.sh"
@@ -27,8 +28,8 @@ P -q -c "SELECT setval(pg_get_serial_sequence('public.pedido_compra_sugerido', '
 # colunas, tipos e UNIQUE da prod (psql-ro 2026-12-24); o guard contra cadeia não é assunto daqui
 P -q -c "CREATE TABLE IF NOT EXISTS public.sku_substituicao (id bigserial PRIMARY KEY, empresa text NOT NULL, sku_codigo_antigo text NOT NULL, sku_codigo_novo text NOT NULL, acao_parametros text NOT NULL, data_substituicao date NOT NULL, status text NOT NULL DEFAULT 'pendente', UNIQUE (empresa, sku_codigo_antigo, status)); GRANT SELECT ON public.sku_substituicao TO authenticated;" >/dev/null
 aplica_so() { PGOPTIONS="$CAMINHO" P -q --single-transaction -f "$1" >/dev/null; }
-# a V1 antes: a PRE da nova só aceita a predecessora ou ela mesma, nunca uma sabotada
-aplica() { aplica_so "$MIG_V1"; aplica_so "${1:-$MIG}"; }
+# as anteriores antes: a PRE de cada uma só aceita a predecessora ou ela mesma, nunca uma sabotada
+aplica() { aplica_so "$MIG_V1"; aplica_so "$MIG_V2"; aplica_so "${1:-$MIG}"; }
 aplica
 
 # ── leituras ──
@@ -57,6 +58,9 @@ SUBST() { printf "INSERT INTO public.sku_substituicao (empresa, sku_codigo_antig
 trocado() { com "$(SUBST "$@")" "$(NOVO 9901 pendente_aprovacao 7601 5)"; }   # o novo pedido é do 7601
 # 7615 virou 7699, e o novo pedido traz o 7601, outra embalagem do 7699
 troca_galao() { com "$(SUBST 7615 7699)" "$(EQUIV true | sed "s/'7615', '7601'/'7699', '7601'/")" "$(NOVO 9901 disparado 7601 5)"; }
+# 9115 com disparo sem desfecho: mesmo código (novo pendente) / outra embalagem / código substituto
+CLAIM="UPDATE public.pedido_compra_sugerido SET disparo_claim_em = '2025-03-19T15:00:00Z', disparo_claim_por = 'producao@x' WHERE id = 9115"
+sem_desfecho() { com "$CLAIM" "$(NOVO 9901 pendente_aprovacao 7615 5)"; com "$CLAIM" "$(EQUIV true)" "$(NOVO 9901 disparado 7601 5)"; com "$CLAIM" "$(SUBST 7615 7601)" "$(NOVO 9901 pendente_aprovacao 7601 5)"; }
 irmao() { com "$(ANT "split_parent_id = $1")" "$(NOVO 9901 aprovado_aguardando_disparo 7615 5 OBEN "$2")"; }
 logado() { Ler "$T" "$REPLICA" "$(NOVO 9901 pendente_aprovacao 7615 5)" "INSERT INTO public.user_roles (user_id, role) VALUES ('00000000-0000-0000-0000-000000000009', '$1')" \
   "CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS \$f\$ SELECT '00000000-0000-0000-0000-000000000009'::uuid \$f\$" "SET LOCAL ROLE authenticated" "$(TRAVA 9115)"; }
@@ -74,13 +78,19 @@ eq A7 "o novo tem outra embalagem do mesmo grupo" "$(galao true)" "true|9901|761
 eq A8 "código substituído: o novo pedido vem pelo código NOVO" "$(trocado 7615 7601)" "true|9901|7615"
 eq A9 "o novo pedido traz outra embalagem do código NOVO" "$(troca_galao)" "true|9901|7615"
 eq A10 "com substituição, o mesmo código continua travando" "$(com "$(SUBST 7615 7699)" "$(NOVO 9901 disparado 7615 5)")" "true|9901|7615"
+aplica_so "$MIG_V1"; aplica_so "$MIG_V2"
+eq A11 "ANTES: com disparo sem desfecho, os três reenvios passavam" "$(sem_desfecho)" "$(printf 'false||\nfalse||\nfalse||')"
+aplica
+eq A12 "DEPOIS: mesmo código, outra embalagem e código substituto travam" "$(sem_desfecho)" "$(printf 'true|9901|7615\ntrue|9901|7615\ntrue|9901|7615')"
+eq A13 "a trava só lê: o claim continua aberto" "$(Ler "$T" "$REPLICA" "$CLAIM" "$(NOVO 9901 disparado 7615 5)" "$(TRAVA 9115)" "SELECT count(*) FROM public.pedido_compra_sugerido WHERE id = 9115 AND disparo_claim_em IS NOT NULL AND status = 'falha_envio'" | tail -1)" 1
 echo "── reenvio que segue livre"
 eq B1 "falha recente sem pedido mais novo" "$(com "$NADA")" "false||"
 eq B2 "o novo é de outro SKU" "$(com "$NADA" "$(NOVO 9901 disparado 7601 5)")" "false||"
 eq B3 "o outro pedido é mais ANTIGO" "$(com "$NADA" "$(NOVO 9001 disparado 7615 5)")" "false||"
 eq B4 "o novo é de outra empresa" "$(com "$NADA" "$(NOVO 9901 disparado 7615 5 COLACOR)")" "false||"
 eq B5 "o item do novo foi zerado" "$(com "$NADA" "$(NOVO 9901 disparado 7615 0)")" "false||"
-eq B6 "com sinal de envio o disparo é conciliação" "$(sinais)" fffffffff
+eq B6 "com protocolo, PO ou portal em curso, segue livre; o disparo sem desfecho (4º) trava" "$(sinais)" ffftfffff
+eq B16 "disparo sem desfecho e nenhum pedido mais novo: reenviar é a recuperação" "$(com "$CLAIM")" "false||"
 eq B7 "grupo de embalagem desativado" "$(galao false)" "false||"
 eq B8 "lote irmão do mesmo pedido dividido" "$(irmao 9000 9000)" "false||"
 eq B9 "lote de OUTRO pedido dividido trava" "$(irmao 9000 9005)" "true|9901|7615"
@@ -112,8 +122,8 @@ PY
 sabota S1 "AND n.id > f.id" "AND n.id <> f.id" 'com "$NADA" "$(NOVO 9001 disparado 7615 5)"' "true|9001|7615"
 sabota S2 "'pendente_aprovacao', 'bloqueado_guardrail', 'aprovado" "'aprovado" "apos_ciclo 9114" "false||"
 sabota S3 "'aprovado_aguardando_disparo', 'falha_envio'," "'aprovado_aguardando_disparo'," status_novos tttftttffff
-sabota S4 "     AND f.disparo_claim_em IS NULL" "" sinais ffftfffff
-sabota S5 "     AND NULLIF(btrim(f.portal_protocolo), '') IS NULL" "" sinais tffffffff
+sabota S4 "r ON f.status = 'falha_envio'" "r ON f.status = 'falha_envio' AND f.disparo_claim_por IS NULL" sem_desfecho "$(printf 'false||\nfalse||\nfalse||')"
+sabota S5 "     AND NULLIF(btrim(f.portal_protocolo), '') IS NULL" "" sinais tfftfffff
 sabota S6 "COALESCE(f.status_envio_portal, 'nao_aplicavel')" "f.status_envio_portal" sem_envio ftttttf
 sabota S7 "'erro_retentavel', " "" sem_envio tttfttt
 sabota S8 "lower(f.empresa)" "f.empresa" "galao true" "false||"
@@ -139,9 +149,11 @@ aplica
 eq P3 "pré-condição: função viva que não é a revisada" "$(P -q -c "CREATE OR REPLACE FUNCTION public.reposicao_falha_recomprada(p_pedido_ids bigint[]) RETURNS TABLE(pedido_id bigint, bloqueado boolean, pedidos_novos bigint[], skus text[]) LANGUAGE sql STABLE AS 'SELECT 1::bigint, false, NULL::bigint[], NULL::text[]'"; PGOPTIONS="$CAMINHO" P -q --single-transaction -f "$MIG" 2>&1 | grep -c "PRE: reposicao_falha_recomprada viva" || true)" 1
 aplica; aplica_so "$MIG"
 eq P4 "reaplicar sobre ela mesma passa, e a trava vale" "$(trocado 7615 7601)" "true|9901|7615"
+eq P5 "postcondição: a isenção do disparo sem desfecho não volta calada" "$(post "s/  ) r ON f.status = 'falha_envio'/  ) r ON f.status = 'falha_envio' AND f.disparo_claim_em IS NULL/" "reposicao_falha_recomprada ainda isenta")" 1
+aplica
 echo "── restaurada"
 eq Z1 "a trava voltou" "$(apos_ciclo 9114)" "true|G|7614"
-eq Z2 "a conciliação voltou" "$(sinais)" fffffffff
+eq Z2 "a conciliação voltou" "$(sinais)" ffftfffff
 eq Z4 "o código substituído segue travando" "$(trocado 7615 7601)" "true|9901|7615"
 eq Z3 "o reenvio legítimo voltou" "$(com "$NADA")" "false||"
 

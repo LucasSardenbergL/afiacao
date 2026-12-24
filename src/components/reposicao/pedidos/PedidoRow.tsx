@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import { Button } from '@/components/ui/button';
 import { TableCell, TableRow } from '@/components/ui/table';
-import { ChevronDown, ChevronRight, Eye, Loader2, XCircle, Zap } from 'lucide-react';
+import { ChevronDown, ChevronRight, Eye, Loader2, Search, XCircle, Zap } from 'lucide-react';
 import { format } from 'date-fns';
 import { PedidoSugerido } from './types';
 import { formatBRL, ehGateMinimoFaturamento } from './shared';
@@ -54,7 +54,7 @@ export const PedidoRow = memo(function PedidoRow({
 }) {
   const verDetalhes = () => onVerDetalhes(p);
   const podeAprovar = !somenteLeitura && (p.status === 'pendente_aprovacao' || p.status === 'bloqueado_guardrail');
-  const podeCancelar = !somenteLeitura && (podeCancelarPeloHumano(p.status) || !!recompra);
+  const podeCancelar = !somenteLeitura && (podeCancelarPeloHumano(p.status) || (!!recompra && !p.disparo_claim_em));
   // Pedido preso ESPECIFICAMENTE pelo gate de mínimo de faturamento + caller pode overridar
   // → oferece "Disparar mesmo assim" NO LUGAR do "Re-disparar" (que só re-bateria no gate).
   const mostrarOverride = !somenteLeitura && !recompra && ehGateMinimoFaturamento(p) && !!onDispararIgnorandoMinimo;
@@ -67,6 +67,8 @@ export const PedidoRow = memo(function PedidoRow({
   // ciclo seguinte já recomprou. Saída = Cancelar (aqui) ou "Forçar reenvio" no drawer (admin).
   const recusaDefinitiva = p.status_envio_portal === 'erro_nao_retentavel';
   const podeDisparar = !somenteLeitura && !recusaDefinitiva && (p.status === 'aprovado_aguardando_disparo' || podeReDisparar);
+  // Recomprado com disparo sem desfecho: não cancela (o banco recusa) nem reenvia; a edge só consulta o Omie.
+  const podeConferir = !somenteLeitura && !recusaDefinitiva && !!recompra && !!p.disparo_claim_em;
   // Guard de concorrência: enquanto o envio ao portal está em voo (após "aprovar e
   // disparar" ou um disparo manual), trava o botão pra não abrir uma 2ª sessão no
   // Browserless e gerar PO duplicado no fornecedor.
@@ -126,7 +128,12 @@ export const PedidoRow = memo(function PedidoRow({
           {podeAprovar && (
             <Button size="sm" variant="default" onClick={verDetalhes}>Aprovar</Button>
           )}
-          {recompra && <AvisoRecomprado recompra={recompra} />}
+          {recompra && <AvisoRecomprado recompra={recompra} disparoPendente={!!p.disparo_claim_em} />}
+          {podeConferir && (
+            <Button size="sm" variant="outline" onClick={() => onDisparar(p)} disabled={disparando || enviandoPortal}>
+              {disparando ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Search className="w-4 h-4 mr-1" />}Conferir no Omie
+            </Button>
+          )}
           {podeDisparar && (
             <Button size="sm" variant={podeReDisparar ? 'outline' : 'default'} onClick={() => onDisparar(p)} disabled={disparando || enviandoPortal}>
               {(disparando || enviandoPortal) ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Zap className="w-4 h-4 mr-1" />}

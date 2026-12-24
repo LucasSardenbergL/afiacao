@@ -19,9 +19,9 @@ export const respostaSonda = criarRespostaSonda("disparar-pedidos-aprovados");
 /**
  * Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho.
  * O CHANGELOG de cada versão vive em `docs/historico/versao-disparar-pedidos-aprovados.md`.
- * Última: v1.21 — reenvio de falha_envio com itens já em pedido mais novo é recusado (compra em dobro).
+ * Última: v1.22 — recomprado com disparo anterior sem desfecho: só consulta o Omie (registra o PO ou recusa), nunca cria.
  */
-export const VERSAO = "v1.21-falha-recomprada";
+export const VERSAO = "v1.22-recomprada-so-consulta";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO = "esta edge cria pedido de compra REAL no Omie, inclusive em dry_run";

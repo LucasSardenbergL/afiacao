@@ -21,7 +21,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
-import { AlertTriangle, ChevronDown, ChevronRight, Clock, CloudDownload, Eye, Loader2, XCircle, Zap } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, Clock, CloudDownload, Eye, Loader2, Search, XCircle, Zap } from 'lucide-react';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { estadoDeLeitura, naoConsegui, desatualizado, type EstadoSemLeitura } from '@/lib/leitura/estado-de-leitura';
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
@@ -1084,12 +1084,16 @@ export default function AdminReposicaoPedidos() {
                           <Button size="sm" variant="ghost" onClick={() => abrirDetalhes(p, 'atencao')}>
                             <Eye className="w-4 h-4 mr-1" />Detalhes
                           </Button>
-                          {recompradas[p.id] && <AvisoRecomprado recompra={recompradas[p.id]} />}
+                          {recompradas[p.id] && <AvisoRecomprado recompra={recompradas[p.id]} disparoPendente={!!p.disparo_claim_em} />}
                           {acaoDaLinhaAtencao(p) === 'cancelar' ? (
                             // Recusa definitiva do portal, ou itens já recomprados: a saída é cancelar. NUNCA
                             // "Disparar" aqui — ver acaoLinhaAtencao (#3169).
                             <Button size="sm" variant="outline" onClick={() => setCancelarPedido(p)}>
                               <XCircle className="w-4 h-4 mr-1" />Cancelar
+                            </Button>
+                          ) : acaoDaLinhaAtencao(p) === 'conferir' ? (
+                            <Button size="sm" variant="outline" onClick={() => dispararMutation.mutate(p.id)} disabled={disparandoLinha(p.id)}>
+                              <Search className="w-4 h-4 mr-1" />Conferir no Omie
                             </Button>
                           ) : acaoDaLinhaAtencao(p) === 'override' ? (
                             // Preso pelo gate de mínimo de faturamento → "Disparar mesmo assim"
@@ -1136,6 +1140,7 @@ export default function AdminReposicaoPedidos() {
           disparandoLinha={disparandoLinha}
           recompradas={recompradas}
           onCancelar={podeEscrever ? setCancelarPedido : undefined}
+          onConferir={podeEscrever ? (p) => dispararMutation.mutate(p.id) : undefined}
         />
           {poSumidoPedeAcao && poSumidoCard}
         </section>

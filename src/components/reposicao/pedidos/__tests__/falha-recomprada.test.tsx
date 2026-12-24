@@ -41,6 +41,7 @@ beforeEach(() => {
 
 const ped = (p: Partial<PedidoSugerido> = {}) =>
   ({ id: 501, status: 'falha_envio', fornecedor_nome: 'FORN F', num_skus: 1, valor_total: 100, data_ciclo: '2026-12-01', ...p }) as unknown as PedidoSugerido;
+const CLAIM = '2026-12-01T12:00:00Z';
 const GATE = { resposta_canal: { gate: 'minimo_faturamento' } } as unknown as Partial<PedidoSugerido>;
 
 describe('leitura da trava', () => {
@@ -75,6 +76,22 @@ describe('ação e resposta do disparo', () => {
     const r = interpretarRespostaDisparo({ disparados: 0, falhas: 0, recomprado_em_outro_pedido: 1, pedidos_novos: [777] }, 501);
     expect(r.tone).toBe('warning');
     expect(r.message).toContain('já recomprado no pedido #777');
+  });
+  it('com disparo sem desfecho, a linha confere no Omie em vez de cancelar', () => {
+    const p = { status: 'falha_envio', status_envio_portal: 'nao_aplicavel' as const, resposta_canal: null, disparo_claim_em: CLAIM };
+    expect(acaoLinhaAtencao(p, true, true)).toBe('conferir');
+    expect(acaoLinhaAtencao({ ...p, status_envio_portal: 'erro_nao_retentavel' }, true, true)).toBe('nenhuma');
+    expect(acaoLinhaAtencao(p, true, false)).toBe('disparar');
+  });
+  it('a conferência no Omie é aviso nos dois desfechos, e nenhum manda cancelar o que o banco recusa', () => {
+    const base = { recompra_com_disparo_pendente: 1, pedidos_novos: [777] };
+    const achou = interpretarRespostaDisparo({ ...base, disparados: 1 }, 501);
+    expect(achou.tone).toBe('warning');
+    expect(achou.message).toContain('registrado agora. Mas os itens também estão no pedido #777');
+    const nao = interpretarRespostaDisparo({ ...base, disparados: 0, nao_disparados: 1 }, 501);
+    expect(nao.tone).toBe('warning');
+    expect(nao.message).toContain('procure AFI-501 no Omie');
+    expect(nao.message).not.toMatch(/cancele/i);
   });
 });
 
@@ -122,6 +139,25 @@ describe('na tela', () => {
     expect(screen.queryByRole('button', { name: /dispar/i })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Cancelar pedido' }));
     expect(onCancelar).toHaveBeenCalledTimes(1);
+  });
+  it('recomprado com disparo sem desfecho: Conferir no Omie, sem Cancelar nem Re-disparar', () => {
+    const onDisparar = vi.fn();
+    linha({ recompra: R, p: ped({ disparo_claim_em: CLAIM }), onDisparar });
+    expect(screen.queryByRole('button', { name: 'Cancelar pedido' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /dispar/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Conferir no Omie' }));
+    expect(onDisparar).toHaveBeenCalledTimes(1);
+  });
+  it('card do mínimo, com disparo sem desfecho: Conferir no lugar de Cancelar', () => {
+    const onConferir = vi.fn();
+    render(
+      <AbaixoMinimoCard pedidos={[ped({ ...GATE, disparo_claim_em: CLAIM })]} podeOverride onDetalhes={() => {}} onOverride={() => {}}
+        disparandoLinha={() => false} recompradas={{ 501: R }} onCancelar={() => {}} onConferir={onConferir} />,
+    );
+    fireEvent.click(screen.getByText(/Barrados pelo mínimo/));
+    expect(screen.queryByRole('button', { name: 'Cancelar' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Conferir no Omie' }));
+    expect(onConferir).toHaveBeenCalledTimes(1);
   });
   it('falha sem recompra: Re-disparar como sempre, sem Cancelar', () => {
     linha({});
