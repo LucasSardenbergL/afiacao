@@ -36,8 +36,8 @@ beforeEach(() => {
   outras = { data: [], error: null };
   h.rpc.mockImplementation((nome: string) => {
     if (nome === 'whatsapp_conversa_vincular') return Promise.resolve(vinculo);
-    if (nome === 'get_whatsapp_conversa_linha') return Promise.resolve(outras);
-    const q = { order: () => q, range: async () => lista };
+    const resposta = nome === 'get_whatsapp_conversa_linha' ? () => outras : () => lista;
+    const q = { order: () => q, range: async () => resposta() };
     return q;
   });
 });

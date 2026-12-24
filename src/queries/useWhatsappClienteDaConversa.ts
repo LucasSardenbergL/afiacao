@@ -34,9 +34,12 @@ export function useOutrasConversasDoNumero(conversaId: string, clienteId: string
     enabled: clienteId !== null,
     staleTime: 0, // muda pela escolha feita na OUTRA conversa
     queryFn: async (): Promise<OutraConversa[]> => {
-      const { data, error } = await supabase.rpc('get_whatsapp_conversa_linha', { p_conversa: conversaId });
-      if (error) throw error;
-      return lerOutrasConversas(data);
+      return lerOutrasConversas(await fetchAllPages(
+        (de, ate) => supabase.rpc('get_whatsapp_conversa_linha', { p_conversa: conversaId })
+          .order('conversa_id', { ascending: true })
+          .range(de, ate),
+        'get_whatsapp_conversa_linha/conversa',
+      ));
     },
   });
 }
