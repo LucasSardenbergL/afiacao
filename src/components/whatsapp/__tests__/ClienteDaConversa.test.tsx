@@ -52,7 +52,7 @@ describe('ClienteDaConversa', () => {
     fireEvent.click(b);
     expect(chamadasDeVinculo()).toHaveLength(0);
     fireEvent.click(confirmar());
-    await waitFor(() => expect(h.sucesso).toHaveBeenCalledWith(expect.stringContaining('Se ele mandar OFERTAS depois')));
+    await waitFor(() => expect(h.sucesso).toHaveBeenCalledWith('Cliente ligado à conversa.'));
     expect(chamadasDeVinculo()).toEqual([['whatsapp_conversa_vincular', { p_conversa: 'conv1', p_cliente: 'b', p_cliente_esperado: null, p_candidatos_vistos: ['a', 'b'] }]]);
   });
 
