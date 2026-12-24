@@ -76,7 +76,7 @@ export function ItensTable({
           <TableHead className="w-[34%] min-w-[300px]">SKU / Descrição</TableHead>
           <TableHead
             className="text-right"
-            title="Estoque efetivo = físico (saldo Omie) + a caminho (pendente de entrada + em trânsito) − vendido em pedido aberto no Omie (ainda sem NF). É o que o motor compara com o ponto de pedido — por isso pode ser maior que o saldo do Omie, ou negativo."
+            title="Estoque efetivo = físico (saldo Omie) + a caminho (pendente de entrada + em trânsito) − vendido em pedido aberto no Omie (ainda sem NF) + saldo do código antigo, quando este substituiu outro. É o que o motor compara com o ponto de pedido — por isso pode ser maior que o saldo do Omie, ou negativo."
           >
             Estoque efetivo
           </TableHead>
@@ -106,11 +106,14 @@ export function ItensTable({
           const comprometido = l.estoque_comprometido;
           const temACaminho = aCaminho != null && Number(aCaminho) > 0;
           const temComprometido = comprometido != null && Number(comprometido) > 0;
-          const temSplit = fisico != null && aCaminho != null && (temACaminho || temComprometido);
+          const codigoAntigo = l.estoque_codigo_antigo;
+          const temCodigoAntigo = codigoAntigo != null && Number(codigoAntigo) > 0;
+          const temSplit = fisico != null && aCaminho != null && (temACaminho || temComprometido || temCodigoAntigo);
           const sublinha = temSplit
             ? `${qtdEstoque(Number(fisico))}` +
               (temACaminho ? ` + ${qtdEstoque(Number(aCaminho))} a caminho` : '') +
-              (temComprometido ? ` − ${qtdEstoque(Number(comprometido))} vendido` : '')
+              (temComprometido ? ` − ${qtdEstoque(Number(comprometido))} vendido` : '') +
+              (temCodigoAntigo ? ` + ${qtdEstoque(Number(codigoAntigo))} do código antigo` : '')
             : null;
           return (
           <TableRow key={l.id} data-state={selecionados.has(l.id) ? 'selected' : undefined}>
@@ -173,6 +176,9 @@ export function ItensTable({
                 ? `Estoque efetivo ${qtdEstoque(estoque)} = ${qtdEstoque(Number(fisico))} físico (saldo Omie) + ${qtdEstoque(Number(aCaminho))} a caminho (pendente de entrada + em trânsito)` +
                   (temComprometido
                     ? ` − ${qtdEstoque(Number(comprometido))} vendido em pedido aberto no Omie (ainda sem NF, relido nas últimas 36 h)`
+                    : '') +
+                  (temCodigoAntigo
+                    ? ` + ${qtdEstoque(Number(codigoAntigo))} do código antigo substituído por este (saldo no Omie, sem o já vendido)`
                     : '') +
                   '. O motor compara o efetivo com o ponto de pedido.'
                 : undefined}

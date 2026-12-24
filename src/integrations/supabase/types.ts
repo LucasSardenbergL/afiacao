@@ -14107,6 +14107,7 @@ export type Database = {
           estimativa_estado: string | null
           estoque_a_caminho: number | null
           estoque_atual: number | null
+          estoque_codigo_antigo: number | null
           estoque_comprometido: number | null
           estoque_fisico: number | null
           estoque_fonte: string | null
@@ -14146,6 +14147,7 @@ export type Database = {
           estimativa_estado?: string | null
           estoque_a_caminho?: number | null
           estoque_atual?: number | null
+          estoque_codigo_antigo?: number | null
           estoque_comprometido?: number | null
           estoque_fisico?: number | null
           estoque_fonte?: string | null
@@ -14184,6 +14186,7 @@ export type Database = {
           estimativa_estado?: string | null
           estoque_a_caminho?: number | null
           estoque_atual?: number | null
+          estoque_codigo_antigo?: number | null
           estoque_comprometido?: number | null
           estoque_fisico?: number | null
           estoque_fonte?: string | null
