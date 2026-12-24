@@ -80,7 +80,7 @@ export const EDGE = "omie-sync-sku-items";
  * voltava 1.000 de 2.962 linhas na janela de 215 dias, e os trackings da cauda viravam pendentes
  * (`fila_pendente` 228 em vez de 18). Ver leituras.ts.
  */
-export const VERSAO = "v1.6-gate-auth-canonico";
+export const VERSAO = "v1.7-humano-so-master";
 
 /**
  * O fingerprint da FONTE, para o ECO carregá-lo também — não só a sonda.

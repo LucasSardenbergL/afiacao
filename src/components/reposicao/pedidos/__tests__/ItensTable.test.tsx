@@ -130,6 +130,12 @@ describe('ItensTable', () => {
     expect(screen.queryByText(/a caminho/)).toBeNull();
   });
 
+  // [CÓDIGO ANTIGO] sem esta parcela, "0 no estoque" ao lado de um efetivo 8 esconderia por que o motor pediu menos.
+  it('mostra o saldo do código antigo que entrou na conta: "0 + 8 do código antigo"', () => {
+    setup({ podeEditar: false, linhas: [linha({ estoque_atual: 8, estoque_fisico: 0, estoque_a_caminho: 0, estoque_codigo_antigo: 8 })] });
+    expect(screen.getByText('0 + 8 do código antigo').parentElement?.textContent).toBe('80 + 8 do código antigo');
+  });
+
   it('a caminho E vendido: "10 + 2 a caminho − 5 vendido"', () => {
     setup({ podeEditar: false, linhas: [linha({ estoque_atual: 7, estoque_fisico: 10, estoque_a_caminho: 2, estoque_comprometido: 5 })] });
     expect(screen.getByText('10 + 2 a caminho − 5 vendido')).toBeTruthy();

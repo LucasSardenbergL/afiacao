@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
 import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
+import { escapeHtml } from "../_shared/escape-html.ts";
 import { atenderSondaOptions } from "../_shared/sonda-cron.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 import {
@@ -37,8 +38,8 @@ function generateEmailHtml(report: CustomerReport): string {
     .map(t => `
       <tr style="background-color: #fef2f2;">
         <td style="padding: 10px 14px; border-bottom: 1px solid #e5e5e5; font-size: 14px;">
-          <strong>${t.name}</strong>
-          ${t.internal_code ? `<br><span style="font-family: monospace; color: #dc2626; font-size: 12px;">#${t.internal_code}</span>` : ''}
+          <strong>${escapeHtml(t.name)}</strong>
+          ${t.internal_code ? `<br><span style="font-family: monospace; color: #dc2626; font-size: 12px;">#${escapeHtml(t.internal_code)}</span>` : ''}
         </td>
         <td style="padding: 10px 14px; border-bottom: 1px solid #e5e5e5; font-size: 14px; color: #dc2626; font-weight: 600;">
           ⚠️ ${Math.abs(t.days_until_due!)} dias atrasado
@@ -53,8 +54,8 @@ function generateEmailHtml(report: CustomerReport): string {
     .map(t => `
       <tr style="background-color: #fffbeb;">
         <td style="padding: 10px 14px; border-bottom: 1px solid #e5e5e5; font-size: 14px;">
-          <strong>${t.name}</strong>
-          ${t.internal_code ? `<br><span style="font-family: monospace; color: #d97706; font-size: 12px;">#${t.internal_code}</span>` : ''}
+          <strong>${escapeHtml(t.name)}</strong>
+          ${t.internal_code ? `<br><span style="font-family: monospace; color: #d97706; font-size: 12px;">#${escapeHtml(t.internal_code)}</span>` : ''}
         </td>
         <td style="padding: 10px 14px; border-bottom: 1px solid #e5e5e5; font-size: 14px; color: #d97706;">
           Em ${t.days_until_due} dias
@@ -69,8 +70,8 @@ function generateEmailHtml(report: CustomerReport): string {
     .map(t => `
       <tr>
         <td style="padding: 10px 14px; border-bottom: 1px solid #e5e5e5; font-size: 14px;">
-          <strong>${t.name}</strong>
-          ${t.internal_code ? `<br><span style="font-family: monospace; color: #666; font-size: 12px;">#${t.internal_code}</span>` : ''}
+          <strong>${escapeHtml(t.name)}</strong>
+          ${t.internal_code ? `<br><span style="font-family: monospace; color: #666; font-size: 12px;">#${escapeHtml(t.internal_code)}</span>` : ''}
         </td>
         <td style="padding: 10px 14px; border-bottom: 1px solid #e5e5e5; font-size: 14px; color: #16a34a;">
           ${t.next_sharpening_due ? `${formatDate(t.next_sharpening_due)}` : 'Não definida'}
@@ -95,7 +96,7 @@ function generateEmailHtml(report: CustomerReport): string {
       <p style="color: rgba(255,255,255,0.85); margin: 0; font-size: 14px;">${monthYear}</p>
     </div>
     <p style="font-size: 15px; color: #333; margin-bottom: 20px;">
-      Olá <strong>${report.name}</strong>, aqui está o resumo das suas ferramentas:
+      Olá <strong>${escapeHtml(report.name)}</strong>, aqui está o resumo das suas ferramentas:
     </p>
     <div style="display: flex; gap: 12px; margin-bottom: 24px;">
       <div style="flex: 1; background: #f8f8f8; border-radius: 10px; padding: 16px; text-align: center;">

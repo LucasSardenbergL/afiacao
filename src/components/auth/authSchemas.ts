@@ -121,7 +121,7 @@ const formatDocument = (value: string): string => {
   }
 };
 
-export const formatPhone = (value: string): string => {
+const formatPhone = (value: string): string => {
   const numbers = value.replace(/\D/g, '');
   if (numbers.length <= 10) {
     return numbers
@@ -134,7 +134,7 @@ export const formatPhone = (value: string): string => {
   }
 };
 
-export const formatZipCode = (value: string): string => {
+const formatZipCode = (value: string): string => {
   const numbers = value.replace(/\D/g, '');
   return numbers.replace(/(\d{5})(\d)/, '$1-$2');
 };

@@ -14107,6 +14107,7 @@ export type Database = {
           estimativa_estado: string | null
           estoque_a_caminho: number | null
           estoque_atual: number | null
+          estoque_codigo_antigo: number | null
           estoque_comprometido: number | null
           estoque_fisico: number | null
           estoque_fonte: string | null
@@ -14146,6 +14147,7 @@ export type Database = {
           estimativa_estado?: string | null
           estoque_a_caminho?: number | null
           estoque_atual?: number | null
+          estoque_codigo_antigo?: number | null
           estoque_comprometido?: number | null
           estoque_fisico?: number | null
           estoque_fonte?: string | null
@@ -14184,6 +14186,7 @@ export type Database = {
           estimativa_estado?: string | null
           estoque_a_caminho?: number | null
           estoque_atual?: number | null
+          estoque_codigo_antigo?: number | null
           estoque_comprometido?: number | null
           estoque_fisico?: number | null
           estoque_fonte?: string | null
@@ -27792,6 +27795,48 @@ export type Database = {
         }
         Relationships: []
       }
+      whatsapp_conversa_vinculos: {
+        Row: {
+          candidatos: string[]
+          consentimento_id: string | null
+          conversation_id: string
+          de: string | null
+          escolhido_em: string
+          escolhido_por: string
+          id: number
+          para: string
+        }
+        ComputedFields: never
+        Insert: {
+          candidatos: string[]
+          consentimento_id?: string | null
+          conversation_id: string
+          de?: string | null
+          escolhido_em?: string
+          escolhido_por: string
+          id?: never
+          para: string
+        }
+        Update: {
+          candidatos?: string[]
+          consentimento_id?: string | null
+          conversation_id?: string
+          de?: string | null
+          escolhido_em?: string
+          escolhido_por?: string
+          id?: never
+          para?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "whatsapp_conversa_vinculos_conversation_id_fkey"
+            columns: ["conversation_id"]
+            isOneToOne: false
+            referencedRelation: "whatsapp_conversations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       whatsapp_conversations: {
         Row: {
           assigned_operator_id: string | null
@@ -33708,6 +33753,10 @@ export type Database = {
         }
         Returns: Json
       }
+      oportunidade_proximo_dia_util: {
+        Args: { p_de: string; p_empresa: string; p_fornecedor: string }
+        Returns: string
+      }
       oportunidade_sku_bloqueio: {
         Args: { p_empresa: string; p_fornecedor: string; p_sku: number }
         Returns: string
@@ -36949,6 +36998,10 @@ export type Database = {
           contado_ate: string
           total: number
         }[]
+      }
+      whatsapp_vinculo_confirmado: {
+        Args: { p_chave: string; p_cliente: string; p_largos: string[] }
+        Returns: boolean
       }
       whatsapp_vinculos_largos: { Args: { p_chave: string }; Returns: string[] }
     }
