@@ -89,6 +89,9 @@ interface Resumo {
 }
 
 // ── ledger (writer único) ──────────────────────────────────────────────────────────────────
+/** Bem acima da vida de uma execução (laço de 110 s): vaga mais velha que isto não tem dono. */
+const VAGA_VELHA_MS = 15 * 60_000;
+
 async function registrar(
   ctx: Contexto, customerUserId: string, decisao: string, motivo: string, detalhe: Record<string, unknown> = {},
 ): Promise<void> {
@@ -405,6 +408,16 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
   const por: Record<string, number> = {};
   const conta = (dec: string) => { por[dec] = (por[dec] ?? 0) + 1; };
 
+  // Vaga velha sem envio: a reserva gravou DEPOIS da conferência do laço, ou a execução morreu antes do envio. A
+  // send-template grava `send_id` na vaga antes de qualquer POST, então sem ele nada saiu, e a execução dona já acabou.
+  const { data: soltas, error: soltasErr } = await db.from("whatsapp_disparo_rota_log")
+    .update({ decisao: "falhou", motivo: "vaga sem envio liberada", atualizado_em: new Date().toISOString() })
+    .eq("decisao", "reservado").is("send_id", null).lt("criado_em", new Date(agora.getTime() - VAGA_VELHA_MS).toISOString())
+    .select("id");
+  // sem conseguir liberar, elas só continuam segurando o cliente: não derruba o lote
+  if (soltasErr) console.error("[whatsapp-disparo-rota] vagas sem envio não liberadas", soltasErr.code ?? "?");
+  else if (soltas?.length) console.warn("[whatsapp-disparo-rota] vagas sem envio liberadas", soltas.length);
+
   // elegibilidade (1 linha por cliente — ausente LANÇA)
   const ids = doPiloto.map((c) => c.customerUserId);
   const linhasEleg: LinhaElegibilidade[] = [];
@@ -516,7 +529,8 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
       ? resv[0] as { resultado: string; log_id: string | null } : null;
     if (!r) {
       // Sem reserva confirmada nada sai. Se só a resposta se perdeu, a vaga ficou gravada e sem dono: seguraria o cliente
-      // por 14 dias e uma unidade do teto. Fechar é seguro: o envio só acontece com o id dela, que ninguém tem.
+      // por 14 dias e uma unidade do teto. Fechar é seguro: esta execução não chama o envio para ele depois daqui, e outra
+      // só recebe `ja_reservado`. Os filtros de execução e decisão impedem de encostar na vaga de quem está enviando.
       const motivo = resvErr ? `reserva: erro ${resvErr.code || "?"}` : "reserva: resposta ambígua";
       const { data: orfa, error: orfaErr } = await db.from("whatsapp_disparo_rota_log")
         .update({ decisao: "falhou", motivo, detalhe: detalheDaCotacao(p.cotacao), atualizado_em: new Date().toISOString() })

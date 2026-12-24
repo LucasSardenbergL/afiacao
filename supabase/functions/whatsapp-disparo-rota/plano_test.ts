@@ -2,6 +2,7 @@ import {
   agruparPorCarteira, bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, hhmmDeTime, hhmmSP,
   indexarElegibilidade, itensDoOrcamento, lerComando, motivoInelegivel, reservaParaTudo, telefoneDestino,
   violacaoInvariantes, rotaDoCliente, intercalarCarteiras,
+  falhaTiraAVez,
 } from "./plano.ts";
 import type { CotacaoProposta, LinhaCotada } from "../_shared/wa-proposta-cotacao.ts";
 
@@ -253,4 +254,15 @@ Deno.test("rodízio: a carteira que abre a fila gira com a data da rota", () => 
   const tres = ["2026-12-22", "2026-12-23", "2026-12-24"].map(ordem);
   assertEquals([...tres].sort(), ["a1 b1 c1 a2 b2", "b1 c1 a1 b2 a2", "c1 a1 b1 a2 b2"]);
   assertEquals(ordem("2026-12-25"), tres[0]);
+});
+
+Deno.test("falha que tira a vez: só a que pode ser do cliente; a de simulação, só entre simulações", () => {
+  const tira = (motivo: string | null, simulacao: string | null = null, real = true) => falhaTiraAVez({ motivo, simulacao }, real);
+  for (const m of ["edge_envio_http_401", "teto_diario_templates", "vaga sem envio liberada", "reserva: resposta ambígua",
+    "reserva: resposta ambígua (vaga não conferida)", "reserva: erro ?", "reserva: erro 40001", "reserva: erro 57014 (vaga não conferida)"]) {
+    assertEquals([m, tira(m)], [m, false]);
+  }
+  for (const m of ["reserva: erro 22023", "reserva: erro 22023 (vaga não conferida)", "recusa_do_provedor", "leitura: x",
+    "conflito_payload", "parametro_recusado:x", null]) assertEquals([m, tira(m)], [m, true]);
+  assertEquals([tira("leitura: x", "true"), tira("leitura: x", "true", false)], [false, true]);
 });

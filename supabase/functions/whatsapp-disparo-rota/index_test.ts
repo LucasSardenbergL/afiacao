@@ -36,7 +36,7 @@ type Opcoes = {
   /** Clientes cujo histórico de pedidos não lê / vem vazio. */
   leituraFalha?: string[]; semHistorico?: string[];
   /** Resposta do portão por cliente (undefined = reserva de verdade no ledger). */
-  reserva?: (cliente: string) => Resposta | undefined;
+  reserva?: (cliente: string, corpo: Record<string, unknown>) => Resposta | undefined;
   /** A reserva GRAVA a vaga, mas a resposta se perde. */
   reservaSemResposta?: string[];
   /** Vendedora de cada cliente (default: a mesma). */
@@ -99,11 +99,12 @@ async function executar(
     },
     "GET /rest/v1/whatsapp_conversations": () => ({ corpo: [] }),
     "POST /rest/v1/rpc/whatsapp_disparo_rota_reservar": (_b, c) => {
-      const recusa = reserva?.(String(c.p_customer_user_id));
+      const recusa = reserva?.(String(c.p_customer_user_id), c);
       if (recusa) return recusa;
       const id = `vaga-${banco.ledger.length + 1}`;
       banco.ledger.push({ id, customer_user_id: String(c.p_customer_user_id), decisao: "reservado", motivo: null,
-        data_rota: c.p_data_rota, dedupe_key: c.p_dedupe_key, execucao_id: c.p_execucao_id });
+        data_rota: c.p_data_rota, dedupe_key: c.p_dedupe_key, execucao_id: c.p_execucao_id,
+        send_id: null, criado_em: new DateReal(agora).toISOString() });
       if (reservaSemResposta.includes(String(c.p_customer_user_id))) return { status: 400, corpo: { code: "XX000", message: "resposta perdida" } };
       return { corpo: [{ resultado: "reservado", log_id: id }] };
     },
@@ -119,7 +120,11 @@ async function executar(
       if (patchErro?.(c)) return { status: 400, corpo: { code: "XX000", message: "falha simulada" } };
       if (patchNaoPega?.(c)) return { corpo: [] };
       const filtros = [...b.keys()].filter((k) => k !== "select");
-      const alvo = banco.ledger.filter((l) => filtros.every((k) => l[k] === eq(b, k)));
+      const alvo = banco.ledger.filter((l) => filtros.every((k) => {
+        const f = b.get(k)!;
+        if (f === "is.null") return l[k] === null;
+        return f.startsWith("lt.") ? String(l[k]) < f.slice(3) : l[k] === f.replace(/^eq\./, "");
+      }));
       alvo.forEach((l) => Object.assign(l, c));
       return { corpo: alvo.map((l) => ({ id: l.id })) };
     },
@@ -311,6 +316,50 @@ Deno.test("reserva sem resposta e nem deu para conferir a vaga ⇒ o ledger diz 
   igual(r.decisoes, [[A, "falhou", "reserva: erro 22023 (vaga não conferida)"], [B, "enviado", "enviado"]], "ledger");
 });
 
+const vagaDeA = (campos: Record<string, unknown>): Linha => ({ id: "vaga-solta", customer_user_id: A, decisao: "reservado", motivo: "vaga reservada",
+  data_rota: "2026-12-22", dedupe_key: chave(A), execucao_id: "outra", send_id: null, criado_em: "2026-12-21T11:59:00.000Z", ...campos });
+
+for (const [nome, daVaga] of [
+  ["a vaga é de OUTRA execução, em pleno envio", () => ({})],
+  ["a linha desta execução já é 'enviado'", (c: Record<string, unknown>) => ({ execucao_id: c.p_execucao_id, decisao: "enviado" })],
+] as Array<[string, (c: Record<string, unknown>) => Record<string, unknown>]>) {
+  Deno.test(`reserva sem resposta e ${nome} ⇒ não encosta nela`, async () => {
+    const banco = bancoNovo();
+    let antes = "";
+    await executar(banco, () => RECIBO, { reserva: (c, corpo) => {
+      if (c !== A) return undefined;
+      const vaga = vagaDeA(daVaga(corpo));
+      antes = JSON.stringify(vaga);
+      banco.ledger.push(vaga);
+      return ERRO_SQL;
+    } });
+    igual(JSON.stringify(banco.ledger.find((l) => l.id === "vaga-solta")), antes, "vaga intacta");
+    igual(banco.ledger.filter((l) => l.customer_user_id === A).map((l) => l.decisao).includes("falhou"), true, "a falha fica registrada à parte");
+  });
+}
+
+Deno.test("vaga velha sem envio (a reserva gravou depois da conferência) ⇒ a execução seguinte a fecha, e o cliente recebe", async () => {
+  const banco = bancoNovo();
+  banco.ledger.push(vagaDeA({ criado_em: "2026-12-21T09:00:00.000Z" }));
+  const r = await executar(banco, () => RECIBO);
+  igual([banco.ledger[0].decisao, banco.ledger[0].motivo], ["falhou", "vaga sem envio liberada"], "vaga velha");
+  igual(r.envios.map((e) => e.dedupeKey).sort(), [chave(A), chave(B)], "envios");
+});
+
+for (const [nome, campos] of [
+  ["já consumida por um envio", { criado_em: "2026-12-21T09:00:00.000Z", send_id: "envio-1" }],
+  ["recente (outra execução pode estar enviando)", {}],
+  ["antiga com resultado INCERTO", { criado_em: "2026-12-21T09:00:00.000Z", decisao: "incerto" }],
+] as Array<[string, Record<string, unknown>]>) {
+  Deno.test(`vaga viva ${nome} ⇒ não é liberada, e o cliente não recebe de novo`, async () => {
+    const banco = bancoNovo();
+    banco.ledger.push(vagaDeA(campos));
+    const r = await executar(banco, () => RECIBO);
+    igual(banco.ledger[0].decisao, campos.decisao ?? "reservado", "vaga intacta");
+    igual(r.envios.map((e) => e.dedupeKey), [chave(B)], "envios");
+  });
+}
+
 Deno.test("reservas que falham com uma que funciona no meio não são seguidas: o lote não para", async () => {
   const falha = [A, C, E1];
   const r = await executar(bancoNovo(), () => RECIBO, { clientes: [A, B, C, D, E1, E2], reserva: (c) => falha.includes(c) ? ERRO_SQL : undefined });
@@ -425,3 +474,14 @@ Deno.test("cidade que não grava na vaga ⇒ nenhum envio, o lote PARA, e o clie
   const r2 = await executar(banco, () => RECIBO);
   igual(r2.decisoes.map((d) => d[0]), [A, B], "ordem da execução seguinte");
 });
+
+for (const [codigo, ordem] of [["40001", [A, B]], ["22023", [B, A]]] as Array<[string, string[]]>) {
+  Deno.test(`reserva com erro ${codigo} ⇒ ordem da execução seguinte: ${ordem[0] === A ? "a vez fica" : "vai para o fim"}`, async () => {
+    const banco = bancoNovo();
+    const erro: Resposta = { status: 400, corpo: { code: codigo, message: "falha simulada" } };
+    const r = await executar(banco, () => { throw new Error("rede"); }, { reserva: (c) => c === A ? erro : { corpo: [{ resultado: "cap_dia", log_id: null }] } });
+    igual(r.decisoes[0], [A, "falhou", `reserva: erro ${codigo}`], "1ª execução");
+    const r2 = await executar(banco, () => RECIBO);
+    igual(r2.decisoes.map((d) => d[0]), ordem, "ordem da execução seguinte");
+  });
+}
