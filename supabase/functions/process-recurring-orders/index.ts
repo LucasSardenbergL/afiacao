@@ -62,7 +62,8 @@ Deno.serve(async (req) => {
         const { data: tools } = await supabase
           .from('user_tools')
           .select('id, tool_category_id, generated_name, custom_name, specifications, tool_categories(name)')
-          .in('id', schedule.tool_ids);
+          .in('id', schedule.tool_ids)
+          .eq('user_id', schedule.user_id);
 
         if (!tools || tools.length === 0) {
           results.push({ schedule_id: schedule.id, success: false, error: 'No tools found' });
@@ -96,6 +97,8 @@ Deno.serve(async (req) => {
             .from('addresses')
             .select('*')
             .eq('id', schedule.address_id)
+            // O endereço tem de ser do dono do agendamento: a edge lê com service_role.
+            .eq('user_id', schedule.user_id)
             .single();
           if (addr) {
             addressData = {

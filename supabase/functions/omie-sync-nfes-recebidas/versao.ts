@@ -66,7 +66,7 @@ export const EDGE = "omie-sync-nfes-recebidas";
 // v1.11: a fase da sombra relê (ConsultarRecebimento, só leitura) as NFs que a tabela ainda tem `pendente`, as mais
 // antigas primeiro, até 20 por run — antes congelavam ao sair da janela de 3 dias. Consulta que falha não publica.
 // `results.sombra` ganha `pendentes`.
-export const VERSAO = "v1.11-sombra-rele-pendentes";
+export const VERSAO = "v1.12-humano-so-master";
 
 /**
  * O fingerprint da FONTE, para o ECO carregá-lo também — não só a sonda.

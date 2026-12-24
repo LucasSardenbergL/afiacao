@@ -49,7 +49,7 @@ export function useSendWhatsapp(conversationId: string | undefined) {
           old ? old.filter((m) => m.id !== ctx.otimistaId) : old,
         );
       }
-      toast.error(e.message === 'window_closed' ? 'Janela de 24h fechada — precisa de template (PR2).' : 'Falha ao enviar.');
+      toast.error(e.message === 'opt_out' ? 'Este cliente pediu PARAR: não dá para enviar mensagem.' : e.message === 'window_closed' ? 'Janela de 24h fechada — precisa de template (PR2).' : 'Falha ao enviar.');
     },
     onSuccess: (data) => {
       // A edge envia ao cliente ANTES de persistir e responde persisted:false
