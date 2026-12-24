@@ -271,7 +271,7 @@ INSERT INTO omie_products (omie_codigo_produto, account, descricao, familia, ati
  (500002,'oben','R4 GALAO VELHO','Concentrados',true,'00'),
  (600001,'oben','R5 ANCORA','Concentrados',true,'00'),            -- âncora fresca, galão velho INATIVO → não vota → COMPRA
  (600002,'oben','R5 GALAO INATIVO','Concentrados',true,'00'),
- (400007,'oben','R7 DATA NULL','Concentrados',true,'00');        -- sem data, confirmado, sem grupo → COMPRA (nunca some calado)
+ (400007,'oben','R7 DATA NULL','Concentrados',true,'00');        -- sem data = época desconhecida → não compra + LOGA (nunca some calado)
 INSERT INTO sku_parametros (empresa, sku_codigo_omie, sku_descricao, fornecedor_nome, ponto_pedido, estoque_maximo, minimo_forcado_manual, habilitado_reposicao_automatica, tipo_reposicao) VALUES
  ('OBEN',400001,'R1 LINHA VELHA','Sayerlack',5,10,NULL,true,'automatica'),
  ('OBEN',400002,'R2 LINHA 23H','Sayerlack',5,10,NULL,true,'automatica'),
@@ -307,8 +307,8 @@ eq "R4 grupo velho SUPRIME âncora"  "$(conta '500001')" "0"
 eq "R4 motivo=grupo_retrato"        "$(log_motivo '500001')" "grupo_membro_retrato_fora_do_sync"
 eq "R5 galão velho inativo não vota" "$(conta '600001')" "1"
 eq "R0 controle C2 segue comprando" "$(conta '100002')" "1"
-eq "R7 data NULL compra (suprimido nunca NULL)" "$(conta '400007')" "1"
-eq "R7 data NULL não logou"         "$(log_conta '400007')" "0"
+eq "R7 data NULL não compra"        "$(conta '400007')" "0"
+eq "R7 data NULL LOGA (suprimido nunca NULL)" "$(log_motivo '400007')" "linha_retrato_fora_do_sync"
 
 falsify "linha-retrato-off" \
   "s/COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false) AS linha_retrato_fora_do_sync/false AS linha_retrato_fora_do_sync/" \
@@ -322,11 +322,6 @@ falsify "limiar-1h" \
 falsify "inv-salva-linha" \
   's/, false) AS linha_retrato_fora_do_sync/, false) AND isl.sku IS NULL AS linha_retrato_fora_do_sync/' \
   'conta 400003' "0"
-# sem o COALESCE da linha, data NULL deixa o suprimido NULL: nem compra nem loga (some calado) — revisão independente P3
-falsify "data-null-some" \
-  "s/COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false) AS linha_retrato_fora_do_sync/(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours') AS linha_retrato_fora_do_sync/" \
-  'conta 400007' "1"
-
 # ── [RETRATO VELHO ALTO] + [MEMBRO INATIVO VELHO] (2026-12-22) os 2 P2 da revisão independente do #4734 ──
 # V*: "acima do ponto" com número de outra época não prova que não precisa comprar → não compra E loga.
 # I*: membro inativo que SOMA número velho (retrato ou posição) suprime e loga o grupo; com contribuição zero não vota.
@@ -420,9 +415,101 @@ eq "S1 outro grupo travado continua travado"   "$(log_conta 720001)" "1"
 P -q -c "UPDATE sku_embalagem_equivalencia SET ativo=true WHERE sku_codigo_omie='720015'; TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;" >/dev/null; run_ciclo
 eq "S1 membro de volta trava de novo"          "$(log_conta 720005)" "1"
 
+# ── [SEM DATA] + [SEED ALTO] + [RELÓGIO ADIANTADO] (2026-12-23) os casos menores da revisão do #4743 ──
+echo "── sem data / seed alto / relógio adiantado ──"
+P -q <<'SQL'
+CREATE TEMP TABLE z (anc bigint, gal bigint, nome text, anc_fis numeric, anc_fonte text, anc_data timestamptz,
+                     gal_fis numeric, gal_fonte text, gal_data timestamptz, gal_ativo boolean);
+INSERT INTO z VALUES
+ (740001, NULL,  'Z1 LINHA SEM DATA ALTA',   90, 'ListarPosEstoque', NULL,  NULL, NULL, NULL, NULL),               -- LOGA
+ (740003, 740013,'Z3 GRUPO ATIVO SEM DATA',   0, 'ListarPosEstoque', now(), 90, 'ListarPosEstoque', NULL, true),   -- LOGA grupo
+ (740004, 740014,'Z4 INATIVO SEM DATA ALTO',  0, 'ListarPosEstoque', now(), 90, 'ListarPosEstoque', NULL, false),  -- LOGA grupo
+ (740005, 740015,'Z5 INATIVO SEM DATA ZERO',  0, 'ListarPosEstoque', now(),  0, 'ListarPosEstoque', NULL, false),  -- COMPRA 10
+ (740006, NULL,  'Z6 SEED FRESCO ALTO',      90, 'cold_start_seed',  now(), NULL, NULL, NULL, NULL),               -- LOGA seed
+ (740007, 740017,'Z7 GRUPO SEED FRESCO ALTO', 0, 'ListarPosEstoque', now(), 90, 'cold_start_seed', now(), true),   -- LOGA grupo seed
+ (740008, NULL,  'Z8 SEED ALTO COM POSICAO', 90, 'cold_start_seed',  now(), NULL, NULL, NULL, NULL),               -- confirmado: não loga
+ (740009, 740019,'Z9 GALAO SEM LINHA',        0, 'ListarPosEstoque', now(), NULL, NULL, NULL, true);               -- linha ausente não vota: COMPRA 10
+INSERT INTO omie_products (omie_codigo_produto, account, descricao, familia, ativo, tipo_produto)
+ SELECT anc,'oben',nome,'Concentrados',true,'00' FROM z UNION ALL
+ SELECT gal,'oben',nome||' GALAO','Concentrados',true,'00' FROM z WHERE gal IS NOT NULL;
+INSERT INTO sku_parametros (empresa, sku_codigo_omie, sku_descricao, fornecedor_nome, ponto_pedido, estoque_maximo, habilitado_reposicao_automatica, tipo_reposicao)
+ SELECT 'OBEN',anc,nome,'Sayerlack',5,10,true,'automatica' FROM z;
+INSERT INTO sku_estoque_atual (empresa, sku_codigo_omie, estoque_fisico, estoque_pendente_entrada, fonte_sync, ultima_sincronizacao)
+ SELECT 'OBEN',anc::text,anc_fis,0,anc_fonte,anc_data FROM z UNION ALL
+ SELECT 'OBEN',gal::text,gal_fis,0,gal_fonte,gal_data FROM z WHERE gal_fonte IS NOT NULL;
+INSERT INTO sku_status_omie (empresa, sku_codigo_omie, ativo_no_omie) SELECT 'OBEN',gal::text,gal_ativo FROM z WHERE gal IS NOT NULL;
+INSERT INTO sku_embalagem_equivalencia (empresa, grupo_id, sku_codigo_omie, fator_para_base, ativo)
+ SELECT 'oben', md5(anc::text)::uuid, anc::text, 1, true FROM z WHERE gal IS NOT NULL UNION ALL
+ SELECT 'oben', md5(anc::text)::uuid, gal::text, 4, true FROM z WHERE gal IS NOT NULL;
+INSERT INTO inventory_position (omie_codigo_produto, account, saldo, cmc, synced_at) VALUES (740008,'vendas',90,50,now());
+SQL
+roda() { P -q -c "TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;" >/dev/null; run_ciclo; }
+log_total() { Pq -c "SELECT count(*) FROM reposicao_estoque_nao_confirmado_log;"; }
+roda
+eq "Z1 linha sem data alta não compra"         "$(conta 740001)" "0"
+eq "Z1 linha sem data alta LOGA"               "$(log_motivo 740001)" "linha_retrato_fora_do_sync"
+eq "Z3 galão ativo sem data LOGA o grupo"      "$(log_motivo 740003)" "grupo_membro_retrato_fora_do_sync"
+eq "Z4 galão inativo sem data LOGA o grupo"    "$(log_motivo 740004)" "grupo_membro_retrato_fora_do_sync"
+eq "Z5 inativo sem data e zerado não trava"    "$(qtd 740005)" "10"
+eq "Z6 seed alto não compra"                   "$(conta 740006)" "0"
+eq "Z6 seed alto LOGA"                         "$(log_motivo 740006)" "linha_seed_only"
+eq "Z7 seed alto no grupo LOGA"                "$(log_motivo 740007)" "grupo_membro_seed_only"
+eq "Z8 seed com posição não loga"              "$(log_conta 740008)" "0"
+eq "Z9 galão sem linha de estoque não vota"    "$(qtd 740009)" "10"
+# o marcador contra um número contado à mão, não contra o próprio log que ele conta
+eq "Z marcador conta os 5 suprimidos do bloco a mais" \
+  "$(Pq -c "SELECT (SELECT suprimidos_n FROM reposicao_motor_run) - (SELECT count(*) FROM reposicao_estoque_nao_confirmado_log WHERE sku_codigo_omie NOT LIKE '74%');")" "5"
+# T1: uma linha adiantada não suprime as outras. T2: o relógio do sync adiantou (todas as frescas no futuro, a velha não).
+BASE_LOG="$(log_total)"
+futuro() { P -q -c "UPDATE sku_estoque_atual SET ultima_sincronizacao = now() + INTERVAL '3 days' WHERE sku_codigo_omie='740009';" >/dev/null; roda; }
+volta()  { P -q -c "UPDATE sku_estoque_atual SET ultima_sincronizacao = now() WHERE sku_codigo_omie='740009';" >/dev/null; }
+# as OUTRAS: a própria 740009 vale como sem data e é o T6
+log_com_futuro() { futuro; Pq -c "SELECT count(*) FROM reposicao_estoque_nao_confirmado_log WHERE sku_codigo_omie <> '740009';"; volta; }
+eq "T1 linha com data no futuro não suprime as outras" "$(log_com_futuro)" "$BASE_LOG"
+relogio_do_sync() { P -q -c "UPDATE sku_estoque_atual SET ultima_sincronizacao = ultima_sincronizacao $1 INTERVAL '3 days' WHERE ultima_sincronizacao > now() - INTERVAL '20 days';" >/dev/null; }
+velha_com_sync_adiantado() { relogio_do_sync +; roda; Pq -c "SELECT (SELECT count(*) FROM pedido_compra_item i JOIN pedido_compra_sugerido s ON s.id=i.pedido_id WHERE i.sku_codigo_omie='400001' AND $G) || '/' || (SELECT count(*) FROM reposicao_estoque_nao_confirmado_log WHERE sku_codigo_omie IN ('400001','710001'));"; relogio_do_sync -; }
+eq "T2 sync adiantado: a velha não compra e as 2 logam" "$(velha_com_sync_adiantado)" "0/2"
+# T3: o relógio adiantou 3 dias em TODAS as linhas, e a velha atrasou 3 dias e 18 h (cai 18 h ANTES de agora): parar em
+# agora a faria parecer fresca. O 1º número é C2, que é fresco e compra: a maioria adiantada não pode suprimir todo mundo.
+c2_velha_logs() { Pq -c "SELECT string_agg(n::text, '/' ORDER BY o) FROM (SELECT 1 o, count(*) n FROM pedido_compra_item i JOIN pedido_compra_sugerido s ON s.id=i.pedido_id WHERE i.sku_codigo_omie='100002' AND $G UNION ALL SELECT 2, count(*) FROM pedido_compra_item i JOIN pedido_compra_sugerido s ON s.id=i.pedido_id WHERE i.sku_codigo_omie='400001' AND $G UNION ALL SELECT 3, count(*) FROM reposicao_estoque_nao_confirmado_log WHERE sku_codigo_omie IN ('400001','710001')) x;"; }
+guarda_datas() { P -q -c "DROP TABLE IF EXISTS t_datas; CREATE TABLE t_datas AS SELECT empresa, sku_codigo_omie, ultima_sincronizacao d FROM sku_estoque_atual;" >/dev/null; }
+volta_datas()  { P -q -c "DELETE FROM sku_estoque_atual WHERE sku_codigo_omie::text LIKE '75%'; UPDATE sku_estoque_atual s SET ultima_sincronizacao = t.d FROM t_datas t WHERE t.empresa = s.empresa AND t.sku_codigo_omie = s.sku_codigo_omie;" >/dev/null; }
+adianta_todas() { P -q -c "UPDATE sku_estoque_atual SET ultima_sincronizacao = ultima_sincronizacao + INTERVAL '3 days'; UPDATE sku_estoque_atual SET ultima_sincronizacao = now() - INTERVAL '18 hours' WHERE sku_codigo_omie::text IN ('400001','710001');" >/dev/null; }
+velha_18h_atras() { guarda_datas; adianta_todas; roda; c2_velha_logs; volta_datas; }
+eq "T3 todas adiantadas: a fresca compra, a velha não, e as 2 logam" "$(velha_18h_atras)" "1/0/2"
+# T4: a fronteira da maioria, contada no motor. Empate para em agora (C2 compra); uma linha a mais vale o max cru (C2 fica velha).
+empate() { # $1 = linhas no futuro além da metade exata das recentes
+  guarda_datas
+  P -q -c "UPDATE sku_estoque_atual SET ultima_sincronizacao = now() - INTERVAL '40 days' WHERE sku_codigo_omie::text = '740009' AND (SELECT count(*) % 2 FROM sku_estoque_atual WHERE empresa='OBEN' AND fonte_sync LIKE 'ListarPosEstoque%' AND ultima_sincronizacao > now() - INTERVAL '24 hours') = 1;" >/dev/null
+  P -q -c "WITH r AS (SELECT sku_codigo_omie, row_number() OVER (ORDER BY (sku_codigo_omie::text = '100002'), sku_codigo_omie) k, count(*) OVER () n FROM sku_estoque_atual WHERE empresa='OBEN' AND fonte_sync LIKE 'ListarPosEstoque%' AND ultima_sincronizacao > now() - INTERVAL '24 hours') UPDATE sku_estoque_atual s SET ultima_sincronizacao = now() + INTERVAL '3 days' FROM r WHERE s.empresa='OBEN' AND s.sku_codigo_omie = r.sku_codigo_omie AND r.k <= r.n / 2 + $1;" >/dev/null
+  roda; conta 100002; volta_datas
+}
+eq "T4 metade exata no futuro ainda é minoria"  "$(empate 0)" "1"
+eq "T4 metade mais uma já é o relógio do sync"  "$(empate 1)" "0"
+# T5: a maioria é entre as RECENTES: 500 linhas mortas não diluem um sync inteiro adiantado.
+com_mortas() { guarda_datas; P -q -c "INSERT INTO sku_estoque_atual (empresa, sku_codigo_omie, estoque_fisico, estoque_pendente_entrada, fonte_sync, ultima_sincronizacao) SELECT 'OBEN', (750000+k)::text, 0, 0, 'ListarPosEstoque', now() - INTERVAL '100 days' FROM generate_series(1,500) k;" >/dev/null; adianta_todas; roda; c2_velha_logs; volta_datas; }
+eq "T5 linhas mortas não mudam a maioria"       "$(com_mortas)" "1/0/2"
+# T6: a própria linha isolada no futuro é número de época desconhecida: não compra (zero) nem cala (alto) sem log.
+data_em() { P -q -c "UPDATE sku_estoque_atual SET ultima_sincronizacao = now() + INTERVAL '$2' WHERE sku_codigo_omie::text='$1';" >/dev/null; }
+isolada() { guarda_datas; data_em "$1" "$2"; roda; echo "$(conta "$1")/$(log_conta "$1")"; volta_datas; }
+galao_futuro() { guarda_datas; data_em 740013 '3 days'; roda; log_conta 740003; volta_datas; }
+eq "T6 zero com data no futuro não compra e LOGA" "$(isolada 100002 '3 days')" "0/1"
+eq "T6 alto com data no futuro LOGA"              "$(isolada 740001 '3 days')" "0/1"
+eq "T6 galão do grupo com data no futuro LOGA"    "$(galao_futuro)" "1"
+eq "T6 dentro da folga de 1 h é fresca"           "$(isolada 100002 '30 minutes')" "1/0"
+# T7: a posição de um inativo com data no futuro também não confirma (a I7 é o par fresco: não loga).
+posicao_futura() { P -q -c "UPDATE inventory_position SET synced_at = now() + INTERVAL '3 days' WHERE omie_codigo_produto::text='720019';" >/dev/null; roda; log_conta 720009; P -q -c "UPDATE inventory_position SET synced_at = NULL WHERE omie_codigo_produto::text='720019';" >/dev/null; }
+eq "T7 posição de inativo com data no futuro LOGA" "$(posicao_futura)" "1"
+# N1: empresa sem nenhum retrato = sem referência: o gate de retrato não morde, nem pela posição sem data do inativo (I9).
+log_sem_ref() { P -q -c "UPDATE sku_estoque_atual SET fonte_sync='x_'||fonte_sync WHERE fonte_sync='ListarPosEstoque';" >/dev/null; roda; log_conta 720009
+  P -q -c "UPDATE sku_estoque_atual SET fonte_sync='ListarPosEstoque' WHERE fonte_sync='x_ListarPosEstoque';" >/dev/null; }
+eq "N1 sem referência a posição sem data não vota" "$(log_sem_ref)" "0"
+roda
+eq "N1 com a referência de volta ela vota"     "$(log_conta 720009)" "1"
+
 # As PÓS da fixture barram a sabotagem do texto que elas pinam: aqui elas saem, para a prova medir COMPORTAMENTO.
 falsify_sem_pos() { # $1 desc | $2 programa perl (tem de casar) | $3 valor | $4 são
-  perl -0pe 's/DO \$pos_rva\$.*?\$pos_rva\$;//s; s/DO \$pos_rf\$.*?\$pos_rf\$;//s;' "$MIG" > "$RODADA/base-sab.sql"
+  perl -0pe 's/DO \$pos_rva\$.*?\$pos_rva\$;//s; s/DO \$pos_rf\$.*?\$pos_rf\$;//s; s/DO \$pos_mc\$.*?\$pos_mc\$;//s;' "$MIG" > "$RODADA/base-sab.sql"
   if ! perl -0pe "\$n = $2; END { exit(\$n == 1 ? 0 : 3) }" "$RODADA/base-sab.sql" > "$RODADA/mig-gate-sab.sql"; then
     bad "FALSIFY $1 — a sabotagem não casou"; return
   fi
@@ -439,19 +526,46 @@ falsify_sem_pos "gatilho-cego-ao-velho" 's/OR COALESCE\(CASE WHEN dw\.estoque_fo
 falsify_sem_pos "log-so-qtde-positiva"  's/\(sn\.qtde_sugerida > 0 OR sn\.retrato_fora_do_sync\)/(sn.qtde_sugerida > 0)/' 'log_conta 710001' "1"
 falsify_sem_pos "gatilho-cego-ao-grupo" 's/ELSE ge\.grupo_retrato_fora_do_sync END,\n/ELSE false END,\n/' 'log_conta 710003' "1"
 # shellcheck disable=SC2016  # $1 é o grupo capturado do perl, não variável do shell
-falsify_sem_pos "loga-todo-mundo"       's/(OR COALESCE\(CASE WHEN dw\.estoque_fonte)/OR true $1/ && s/COALESCE\(b\.grupo_retrato_fora_do_sync, b\.linha_retrato_fora_do_sync\) AS/true AS/ && s/b\.linha_nao_confirmada OR b\.linha_retrato_fora_do_sync\) AS suprimido/true) AS suprimido/' 'log_conta 710002' "0"
+falsify_sem_pos "loga-todo-mundo"       's/(OR COALESCE\(CASE WHEN dw\.estoque_fonte)/OR true $1/ && s/COALESCE\(b\.grupo_retrato_fora_do_sync OR b\.grupo_nao_confirmado,.*?\) AS retrato_fora_do_sync/true AS retrato_fora_do_sync/s && s/b\.linha_nao_confirmada OR b\.linha_retrato_fora_do_sync\) AS suprimido/true) AS suprimido/' 'log_conta 710002' "0"
 falsify_sem_pos "inativo-soma-calado"   's/OR bool_or\(COALESCE\(ssg\.ativo_no_omie, true\) = false/OR bool_or(false/' 'log_conta 720001' "1"
 falsify_sem_pos "pendente-velho-calado" 's/\+ COALESCE\(sea\.estoque_pendente_entrada, 0\) \+ COALESCE\(et\.qtde, 0\) \* e\.conv <> 0/+ COALESCE(et.qtde, 0) * e.conv <> 0/' 'log_conta 720002' "1"
 falsify_sem_pos "caminho-velho-calado"  's/ \+ COALESCE\(et\.qtde, 0\) \* e\.conv <> 0/ <> 0/' 'log_conta 720006' "1"
 # shellcheck disable=SC2016  # $1 é o grupo capturado do perl, não variável do shell
 falsify_sem_pos "inativo-fresco-vota"   's/= false\n(\s+AND \()COALESCE\(sea\.ultima_sincronizacao < v_retrato_ref - INTERVAL .24 hours., false\)/= false\n$1true/' 'log_conta 720003' "0"
 falsify_sem_pos "inativo-zerado-trava"  's/\* e\.conv <> 0/* e.conv IS NOT NULL/' 'qtd 720004' "10"
-falsify_sem_pos "posicao-velha-calada"  's/OR COALESCE\(\(inv\.synced_at IS NULL/OR COALESCE(false AND (inv.synced_at IS NULL/' 'log_conta 720005' "1"
-falsify_sem_pos "posicao-fresca-vota"   's/inv\.synced_at < v_retrato_ref - INTERVAL .24 hours.\)\n/true)\n/' 'log_conta 720007' "0"
-falsify_sem_pos "posicao-sem-data-soma" 's/inv\.synced_at IS NULL OR //' 'log_conta 720009' "1"
+falsify_sem_pos "posicao-velha-calada"  's/OR COALESCE\((?=COALESCE\(CASE WHEN inv\.synced_at)/OR COALESCE(false AND /' 'log_conta 720005' "1"
+falsify_sem_pos "posicao-fresca-vota"   's/COALESCE\(CASE WHEN inv\.synced_at <= v_retrato_teto THEN inv\.synced_at END, .-infinity.::timestamptz\) < v_retrato_ref - INTERVAL .24 hours./true/' 'log_conta 720007' "0"
+falsify_sem_pos "posicao-sem-data-soma" 's/COALESCE\(CASE WHEN inv\.synced_at <= v_retrato_teto THEN inv\.synced_at END, .-infinity.::timestamptz\)/inv.synced_at/' 'log_conta 720009' "1"
 falsify_sem_pos "posicao-zero-trava"    's/AND inv\.saldo > GREATEST/AND inv.saldo >= GREATEST/' 'qtd 720008' "10"
 # As 2 camadas do WP estimado: sem a isenção no gatilho a linha entra; só vira pedido se a 2ª camada também cair.
 falsify_sem_pos "wp-estimado-acima-compra" 's/OR COALESCE\(CASE WHEN dw\.estoque_fonte = .estimado. THEN false ELSE/OR COALESCE(CASE WHEN false THEN false ELSE/ && s/AND sn\.estoque_efetivo <= sn\.ponto_pedido//' 'qtd 730001' "0"
+# casos menores (2026-12-23)
+falsify_sem_pos "sem-data-confirma-linha"  's/COALESCE\(CASE WHEN ultima_sincronizacao <= v_retrato_teto THEN ultima_sincronizacao END, .-infinity.::timestamptz\)(?= AS ultima_sincronizacao\n +FROM sku_estoque_atual\) sea ON sea\.empresa = sp\.empresa)/ultima_sincronizacao/' 'log_conta 740001' "1"
+falsify_sem_pos "sem-data-confirma-grupo"  's/COALESCE\(CASE WHEN ultima_sincronizacao <= v_retrato_teto THEN ultima_sincronizacao END, .-infinity.::timestamptz\)(?= AS ultima_sincronizacao\n +FROM sku_estoque_atual\) sea ON sea\.empresa = p_empresa)/ultima_sincronizacao/' 'log_conta 740003' "1"
+falsify_sem_pos "posicao-sem-data-sem-ref" 's/COALESCE\(CASE WHEN inv\.synced_at <= v_retrato_teto THEN inv\.synced_at END, .-infinity.::timestamptz\) < v_retrato_ref - INTERVAL .24 hours./(inv.synced_at IS NULL OR inv.synced_at < v_retrato_ref - INTERVAL \x2724 hours\x27)/' 'log_sem_ref' "0"
+falsify_sem_pos "seed-linha-calado"        's/sea\.fonte_sync = .cold_start_seed. AND isl\.sku IS NULL, false\)\)/false, false))/' 'log_conta 740006' "1"
+falsify_sem_pos "seed-grupo-calado"        's/OR COALESCE\(CASE WHEN dw\.estoque_fonte = .estimado. THEN false ELSE ge\.grupo_nao_confirmado END,/OR COALESCE(false,/' 'log_conta 740007' "1"
+falsify_sem_pos "seed-fora-do-log"         's/COALESCE\(b\.linha_fonte_sync, ..\) = .cold_start_seed./false/' 'log_conta 740006' "1"
+falsify_sem_pos "futuro-vira-referencia"   's/THEN now\(\) ELSE max\(ultima_sincronizacao\) END/THEN max(ultima_sincronizacao) ELSE max(ultima_sincronizacao) END/' 'log_com_futuro' "$BASE_LOG"
+falsify_sem_pos "teto-sempre-em-agora"     's/AND 2 \* count\(\*\)/AND 0 * count(*)/' 'velha_18h_atras' "1/0/2"
+falsify_sem_pos "futuro-descartado"        's/ELSE max\(ultima_sincronizacao\) END/ELSE max(ultima_sincronizacao) FILTER (WHERE ultima_sincronizacao <= now()) END/' 'velha_com_sync_adiantado' "0/2"
+falsify_sem_pos "sem-retrato-vira-agora"   's/ELSE max\(ultima_sincronizacao\) END/ELSE COALESCE(max(ultima_sincronizacao), now()) END/' 'log_sem_ref' "0"
+falsify_sem_pos "empate-vira-maioria"      's/<= count\(\*\) FILTER/< count(*) FILTER/' 'empate 0' "1"
+falsify_sem_pos "mortas-diluem"            's/<= count\(\*\) FILTER \(WHERE ultima_sincronizacao > now\(\) - INTERVAL .24 hours.\)/<= count(*)/' 'com_mortas' "1/0/2"
+falsify_sem_pos "futuro-confirma-linha"    's/CASE WHEN ultima_sincronizacao <= v_retrato_teto THEN ultima_sincronizacao END(?=, .-infinity.::timestamptz\) AS ultima_sincronizacao\n +FROM sku_estoque_atual\) sea ON sea\.empresa = sp\.empresa)/ultima_sincronizacao/' "isolada 740001 '3 days'" "0/1"
+falsify_sem_pos "futuro-confirma-grupo"    's/CASE WHEN ultima_sincronizacao <= v_retrato_teto THEN ultima_sincronizacao END(?=, .-infinity.::timestamptz\) AS ultima_sincronizacao\n +FROM sku_estoque_atual\) sea ON sea\.empresa = p_empresa)/ultima_sincronizacao/' 'galao_futuro' "1"
+falsify_sem_pos "futuro-confirma-posicao"  's/CASE WHEN inv\.synced_at <= v_retrato_teto THEN inv\.synced_at END/inv.synced_at/' 'posicao_futura' "1"
+falsify_sem_pos "teto-sem-folga"           's/GREATEST\(v_retrato_ref, now\(\)\) \+ INTERVAL .1 hour./GREATEST(v_retrato_ref, now())/' "isolada 100002 '30 minutes'" "1/0"
+
+# 2ª camada sozinha: com o gatilho aberto para todo mundo, quem está acima do ponto e não é suspeito continua sem comprar.
+if perl -0pe 's/DO \$pos_rva\$.*?\$pos_rva\$;//s; s/DO \$pos_rf\$.*?\$pos_rf\$;//s; s/DO \$pos_mc\$.*?\$pos_mc\$;//s; $n = s/(OR COALESCE\(CASE WHEN dw\.estoque_fonte = .estimado. THEN false ELSE ge\.grupo_retrato_fora_do_sync END)/OR true $1/; END { exit($n == 1 ? 0 : 3) }' "$MIG" > "$RODADA/aberto.sql"; then ok "2a camada: a abertura do gatilho casou"; else bad "2a camada: a abertura do gatilho não casou"; fi
+P -q -f "$RODADA/aberto.sql" >/dev/null; roda
+eq "2a camada segura sozinha a linha entre ponto e máximo" "$(conta 710006)" "0"
+perl -0pe '$n = s/AND sn\.estoque_efetivo <= sn\.ponto_pedido//g; END { exit($n >= 1 ? 0 : 3) }' "$RODADA/aberto.sql" > "$RODADA/aberto-sem2.sql" || bad "2a camada: a remoção não casou"
+P -q -f "$RODADA/aberto-sem2.sql" >/dev/null; roda
+eq "FALSIFY sem a 2a camada a mesma linha compra" "$(conta 710006)" "1"
+P -q -f "$MIG" >/dev/null
+
 
 # RELATIVO: o sync inteiro parado (tudo 60 d mais velho) NÃO suprime todo mundo — só quem ficou para trás DELE.
 P -q -c "UPDATE sku_estoque_atual SET ultima_sincronizacao = ultima_sincronizacao - interval '60 days';" >/dev/null
@@ -459,8 +573,8 @@ P -q -c "TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;" >/
 run_ciclo
 eq "R6 sync parado: C2 segue comprando"   "$(conta '100002')" "1"
 eq "R6 sync parado: R1 segue suprimido"   "$(conta '400001')" "0"
-falsify "relogio-absoluto" \
-  's/SELECT max(ultima_sincronizacao) INTO v_retrato_ref/SELECT now() INTO v_retrato_ref/' \
+falsify_sem_pos "relogio-absoluto" \
+  's/ELSE max\(ultima_sincronizacao\) END/ELSE now() END/' \
   'conta 100002' "1"
 
 echo "──────────────────────────────"
