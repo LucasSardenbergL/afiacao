@@ -51,7 +51,7 @@ export const respostaSonda = criarRespostaSonda("carteira-rebuild");
  * nascendo, não de haver outro sensor na edge. Mesmo precedente da `omie-analytics-sync`, que
  * também tinha canária (`doc_ambiguo_probe`) quando ganhou a sonda.
  */
-export const VERSAO = "v1.0-sensor-inicial";
+export const VERSAO = "v1.1-so-master";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

@@ -24,6 +24,10 @@ const EDGES: { nome: string; acao: string; corpo: unknown; ia?: boolean; cronBar
   { nome: "visit-score-recalc-batch", acao: "recalcular", corpo: {} },
   { nome: "scoring-recalc-batch", acao: "recalcular", corpo: {} },
   { nome: "omie-desconto-backfill", acao: "rodar", corpo: {} },
+  { nome: "carteira-rebuild", acao: "reconstruir", corpo: {} },
+  // Os dois abaixo só têm gate no ramo que escreve; o corpo é o do ramo (no monthly-report, por omissão).
+  { nome: "monthly-report", acao: "enviar", corpo: {} },
+  { nome: "fin-cashflow-engine", acao: "salvar", corpo: { company: "oben", save_snapshot: true } },
 ];
 
 const handlers = new Map<string, (r: Request) => Response | Promise<Response>>();
@@ -79,3 +83,32 @@ for (const e of EDGES) {
     },
   });
 }
+
+// O gate condicional não pode fechar o que o funcionário usa: a prévia do relatório e a projeção na tela.
+for (const [nome, corpo] of [
+  ["monthly-report", { preview_only: true }],
+  ["monthly-report", { send_email: false }],
+  ["fin-cashflow-engine", { company: "oben" }],
+] as [string, unknown][]) {
+  Deno.test({
+    name: `${nome} ${JSON.stringify(corpo)}: employee segue sem envio nem gravação`,
+    sanitizeOps: false,
+    sanitizeResources: false,
+    fn: async () => {
+      h.limpar();
+      const r = await chamar(nome, { Authorization: "Bearer jwt-employee" }, corpo);
+      igual(ehRecusaDoGate(r.status, await r.text()), false, "não é recusa do gate");
+      igual(h.chamadasForaDoGate().length > 0, true, "passou do gate e leu");
+    },
+  });
+}
+
+Deno.test("fin-cashflow-engine: horizonte fora de 1..52 → 400 antes de ler", async () => {
+  for (const horizon_weeks of [0, 53, 1.5, "13"]) {
+    h.limpar();
+    const r = await chamar("fin-cashflow-engine", { Authorization: "Bearer jwt-master" }, { company: "oben", horizon_weeks });
+    igual(r.status, 400, `horizon_weeks=${horizon_weeks}`);
+    igual((await r.text()).includes("horizon_weeks inválido"), true, "marca do ramo");
+    igual(h.chamadasForaDoGate().length, 0, "zero leitura");
+  }
+});

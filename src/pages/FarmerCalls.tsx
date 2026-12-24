@@ -11,7 +11,6 @@ import { useAuth } from '@/contexts/AuthContext';
 import { toast } from 'sonner';
 import { useFarmerScoring, type AgendaItem } from '@/hooks/useFarmerScoring';
 import { TranscriptionPanel } from '@/components/call/TranscriptionPanel';
-import type { NvoipCallState } from '@/hooks/useNvoipCall';
 import { useCallBackendOpcional } from '@/hooks/useCallBackend';
 import { useWebRTCCallOpcional } from '@/hooks/useWebRTCCall';
 import { Plus } from 'lucide-react';
@@ -144,7 +143,7 @@ const FarmerCalls = () => {
 
   // When Nvoip call ends, stop the active flag and pre-fill result
   useEffect(() => {
-    const terminal: NvoipCallState[] = ['finished', 'noanswer', 'busy', 'failed', 'error'];
+    const terminal: string[] = ['finished', 'noanswer', 'busy', 'failed', 'error'];
     if (terminal.includes(nvoipState) && isCallActive) {
       setIsCallActive(false);
       const map: Record<string, string> = {

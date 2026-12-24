@@ -19,7 +19,9 @@ export const respostaSonda = criarRespostaSonda("whatsapp-disparo-rota");
 // presa na virada do dia aparece no motivo do ledger (…:reserva_presa).
 // v1.6 (2026-12-23, 2ª revisão do Fable) — 500 com `nada_reservado` da send-template ⇒ falhou (cliente liberado, lote para),
 // não mais incerto (14 dias na cadência sem nada ter saído).
-export const VERSAO = "v1.6-nada-reservado";
+// v1.7 (2026-12-23) — falha provada (recusa do provedor, antes da reserva, leitura) não para mais o lote na 1ª: só na 3ª
+// seguida; e quem falhou nesta rota vai para o fim da fila (um cliente com falha permanente adiava todos os outros).
+export const VERSAO = "v1.7-falha-nao-trava-fila";
 
 /** O que um disparo (não-sonda) faz — citado no erro de sonda ambígua. */
 export const EFEITO =

@@ -561,6 +561,9 @@ const ANCORA_CLIENT: Record<string, string> = {
   // tem de responder antes dessas sete invocações pesadas.
   "fin-next-best-action": "invoke<",
   "omie-sync-status-produtos": "makeClient(",
+  // `nvoip-calls` está desligada (410) e não faz IO: a âncora é a própria recusa. A sonda tem de vir
+  // antes dela, senão não há como provar que o desligamento está no ar.
+  "nvoip-calls": "NVOIP_CALLS_DESLIGADA",
   // A `omie-webhook` é o outro desvio, e por causa oposta: o client não nasce no handler NENHUM —
   // é `const supabase = createClient(...)` no TOPO do módulo. `trechoDoHandler` corta a partir do
   // `Deno.serve(`, então `createClient(` não aparece lá e o gate cairia no ramo "controle positivo

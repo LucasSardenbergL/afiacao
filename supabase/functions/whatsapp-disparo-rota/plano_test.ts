@@ -158,9 +158,9 @@ Deno.test("resposta do envio: 408 e status fora do contrato são INCERTOS (retê
   }
 });
 
-Deno.test("resposta do envio: 500 com nada_reservado libera o cliente e para o lote; sem a marca segue INCERTO", () => {
+Deno.test("resposta do envio: 500 com nada_reservado libera o cliente e só para o lote se repetir; sem a marca segue INCERTO", () => {
   const f = classificarRespostaEnvio(500, { error: "falha ao ler carteira", nada_reservado: true });
-  assertEquals([f.decisao, f.motivo, f.parar], ["falhou", "antes_da_reserva:falha ao ler carteira", true]);
+  assertEquals([f.decisao, f.motivo, f.parar], ["falhou", "antes_da_reserva:falha ao ler carteira", "se_repetir"]);
   // só o booleano true no 500 é prova; qualquer outra forma retém a vaga
   for (const corpo of [{ error: "falha ao reservar envio" }, { nada_reservado: "true" }, { nada_reservado: false }, null]) {
     assertEquals(classificarRespostaEnvio(500, corpo).decisao, "incerto");
@@ -206,7 +206,7 @@ Deno.test("resposta do envio: opt_out pula; template inativo, teto e recusa do p
   assertEquals(classificarRespostaEnvio(409, null).decisao, "incerto");
   assertEquals(classificarRespostaEnvio(429, null).decisao, "incerto");
   const rec = classificarRespostaEnvio(502, { error: "send_failed" });
-  assertEquals([rec.decisao, rec.parar], ["falhou", true]);
+  assertEquals([rec.decisao, rec.parar], ["falhou", "se_repetir"]);
   assertEquals(classificarRespostaEnvio(400, { error: "x" }).parar, false);
   assertEquals(classificarRespostaEnvio(403, {}).parar, true);
 });

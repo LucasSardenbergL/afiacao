@@ -50,7 +50,7 @@ function builder(resposta: () => Resposta) {
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
     from: (tabela: string) => builder(() => porTabela[tabela] ?? OK_VAZIO),
-    rpc: () => Promise.resolve({ data: [], error: null }),
+    rpc: (nome: string) => Promise.resolve(porTabela[nome] ?? (nome === 'ciclo_oportunidade_eventos' ? { data: [{ campanhas: 0, aumentos: 0 }], error: null } : OK_VAZIO)),
     functions: { invoke: () => Promise.resolve({ data: {}, error: null }) },
   },
 }));
@@ -99,11 +99,22 @@ describe('AdminReposicaoOportunidades — falha da lista não vira "economia R$ 
   });
 
   it('ERRO no ciclo do dia: "—", não "Sem ciclo hoje"', async () => {
-    porTabela = { fornecedor_aumento_anunciado: FALHA };
+    porTabela = { ciclo_oportunidade_eventos: FALHA };
     renderPagina();
     await screen.findByText('Nenhuma oportunidade ativa');
     await waitFor(() => expect(screen.queryByText('Sem ciclo hoje')).toBeNull());
     expect(screen.getAllByText('Não foi possível carregar').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('há evento no prazo: o botão de gerar aparece; sem evento, não', async () => {
+    porTabela = { ciclo_oportunidade_eventos: { data: [{ campanhas: 1, aumentos: 0 }], error: null } as unknown as Resposta };
+    const { unmount } = renderPagina();
+    expect((await screen.findAllByRole('button', { name: /Gerar ciclo oportunidade/ })).length).toBeGreaterThan(0);
+    unmount();
+    porTabela = {};
+    renderPagina();
+    expect(await screen.findByText('Sem ciclo hoje')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Gerar ciclo oportunidade/ })).toBeNull();
   });
 
   it('DESATUALIZADO: refetch que falha mantém a linha e avisa que é a leitura anterior', async () => {
@@ -176,7 +187,7 @@ describe('AdminReposicaoOportunidades — falha da lista não vira "economia R$ 
 
   it.each([
     ['sku_parametros', /de — SKUs ativos/],
-    ['promocao_campanha', /Não foi possível carregar/],
+    ['ciclo_oportunidade_eventos', /Não foi possível carregar/],
   ])('contagem NULA sem erro em %s é desconhecida, não 0', async (tabela, texto) => {
     porTabela = { [tabela]: { data: [], error: null, count: null } };
     const { qc } = renderPagina();

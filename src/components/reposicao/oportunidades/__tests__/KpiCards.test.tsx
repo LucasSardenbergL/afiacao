@@ -29,7 +29,7 @@ describe("KpiCards", () => {
     expect(screen.getByText(/600,00/)).toBeTruthy();
     expect(screen.getByText(/1\.000,00/)).toBeTruthy();
     expect(screen.getByText(/em 3 dias/)).toBeTruthy();
-    expect(screen.getByText(/2 eventos encerra/)).toBeTruthy();
+    expect(screen.getByText(/2 eventos pedem o ciclo hoje/)).toBeTruthy();
     fireEvent.click(screen.getByText("Gerar ciclo oportunidade"));
     expect(onGerarCiclo).toHaveBeenCalled();
   });

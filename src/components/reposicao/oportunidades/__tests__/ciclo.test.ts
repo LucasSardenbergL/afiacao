@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { lerResultadoCiclo, descreverMotivo } from "../ciclo";
+import { contarEventosDoCiclo, lerResultadoCiclo, descreverMotivo } from "../ciclo";
 
 // Forma REAL do PostgREST para `RETURNS TABLE(...)` de ciclo_oportunidade_do_dia: lista de 1 linha.
 describe("lerResultadoCiclo — retorno da RPC ciclo_oportunidade_do_dia", () => {
@@ -39,4 +39,18 @@ describe("lerResultadoCiclo — retorno da RPC ciclo_oportunidade_do_dia", () =>
     expect(lerResultadoCiclo(null)).toEqual({ tipo: "forma_inesperada" });
     expect(lerResultadoCiclo("ok")).toEqual({ tipo: "forma_inesperada" });
   });
+});
+
+describe("contarEventosDoCiclo — RPC ciclo_oportunidade_eventos", () => {
+  it("soma campanhas e aumentos; zero lido é zero", () => {
+    expect(contarEventosDoCiclo([{ campanhas: 2, aumentos: 1 }])).toBe(3);
+    expect(contarEventosDoCiclo([{ campanhas: 0, aumentos: 0 }])).toBe(0);
+  });
+
+  it.each([[[]], [null], [[{ campanhas: 1 }]], [[{ campanhas: null, aumentos: 0 }]], [{ campanhas: 1, aumentos: 0 }]])(
+    "forma inesperada lança, nunca vira 0: %j",
+    (data) => {
+      expect(() => contarEventosDoCiclo(data)).toThrow(/ciclo_oportunidade_eventos respondeu/);
+    },
+  );
 });
