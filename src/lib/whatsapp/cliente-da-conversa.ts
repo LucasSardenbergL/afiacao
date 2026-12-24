@@ -29,6 +29,32 @@ export function lerCandidatos(linhas: LinhaCandidato[] | null): CandidatoConvers
   }));
 }
 
+// Outra conversa do mesmo celular (com ou sem o 9) que não tem o mesmo cliente desta: o envio automático barra as duas.
+export type SituacaoOutraConversa = 'corrigir' | 'gestao' | 'parou';
+export interface OutraConversa { conversaId: string; situacao: SituacaoOutraConversa }
+
+export function lerOutrasConversas(linhas: { conversa_id: string; situacao: string }[] | null): OutraConversa[] {
+  // resposta sem lista não é "nenhuma outra conversa"
+  if (!Array.isArray(linhas)) throw new Error('resposta sem a lista de conversas');
+  return linhas.map((l) => {
+    if (l.situacao !== 'corrigir' && l.situacao !== 'gestao' && l.situacao !== 'parou') {
+      throw new Error('situação desconhecida da outra conversa');
+    }
+    return { conversaId: l.conversa_id, situacao: l.situacao };
+  });
+}
+
+/** `soLeitura`: na lente "Ver como" a carteira conferida é a de quem olha, não a da pessoa vista: sem instrução. */
+export function textoOutraConversa(s: SituacaoOutraConversa, soLeitura: boolean): string {
+  const base = 'Este celular tem outra conversa sem o mesmo cliente, e o envio automático fica parado.';
+  if (soLeitura && s !== 'parou') return base;
+  switch (s) {
+    case 'corrigir': return `${base} Abra a outra conversa e escolha o mesmo cliente nela, ou corrija o desta.`;
+    case 'gestao': return `${base} Há cliente de outra carteira: peça à gestão para acertar.`;
+    case 'parou': return 'Na outra conversa deste celular, a pessoa pediu para parar. O envio automático não sai para este número.';
+  }
+}
+
 export function mensagemDeErroVinculo(e: unknown): string {
   const codigo = (e as { code?: unknown } | null)?.code;
   const texto = (e as { message?: unknown } | null)?.message;

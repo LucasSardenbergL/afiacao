@@ -213,5 +213,12 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - *Escolha da equipe* (migration `20261224140000`): vale na linha; a conversa nova nasce com o cliente escolhido (inbound e send-template usam a mesma `whatsapp_cliente_do_telefone`, sem mexer em edge); a conversa irmã acompanha a escolha e a correção, com trilha própria. Irmã em `opt_out` ou de outro cliente não é tocada.
 - *OFERTAS depois da escolha* é do cliente escolhido (e o que chegou antes, sem dono, passa a ser dele em qualquer das duas chaves), enquanto nenhum cadastro novo entrar no número.
 - *Corrida com a revogação:* o gatilho que grava o fato de revogação já trava todas as variantes. O Fable reproduziu: parada da equipe numa chave em voo, reserva pela outra espera e recusa.
-- *Fica como aviso futuro:* se a conversa irmã já é de um terceiro cliente, a escolha não a toca e o motor barra os dois; a tela ainda não avisa.
+- *Fica como aviso futuro:* se a conversa irmã já é de um terceiro cliente, a escolha não a toca e o motor barra os dois; a tela avisa desde a migration `20261224190000` (abaixo).
 - Prova: `db/test-whatsapp-escolha-na-linha.sh`; 17 sabotagens, cada uma no conjunto exato de cenários, em C e pt_BR.
+- **Conversas do mesmo celular com clientes diferentes, e a ordem das travas da parada** (migration `20261224190000`, achados do Fable na revisão do #4811):
+  - *Aviso na tela:* `get_whatsapp_conversa_linha` usa o MESMO predicado do veto `telefone_sem_dono_inequivoco` (`whatsapp_phone_candidates` + `IS DISTINCT FROM`), não o da linha provada: a conversa irmã sem cliente e a série 6 também barram. Responde só quem resolve (`corrigir`, `gestao`, `parou`), sem nome nem documento. Falha de leitura aparece como "não consegui conferir".
+  - *Série 6:* a escolha não alinha as duas conversas sozinha, mas escolher o mesmo cliente na outra resolve.
+  - *Travas:* `whatsapp_consentimento_revogar` e `_registrar_parada` travam as duas chaves da linha em ordem crescente, como o gatilho e a escolha; antes a parada podia cair em 40P01 contra uma escolha ou outra parada.
+  - *Ficou de fora, de propósito:* a corrida da send-template com a troca de cliente (janela mínima, falha fechada; fazer quando a edge for tocada).
+  - *Aceito:* celular com 9 seguido de 1 a 5 (faixa sem uso) tem como "variante" um fixo; o motor barra e ninguém alinha pela tela. E o botão "abrir a outra" só mostra a faixa se ela está entre as 200 conversas mais recentes.
+  - Prova: `db/test-whatsapp-linha-dividida.sh`; 10 sabotagens, em C e pt_BR.

@@ -139,7 +139,8 @@ export default function WhatsappInbox() {
           <EmptyState tone="operational" icon={MessageCircle} title="Selecione uma conversa" description="" />
         ) : (
           <>
-            {ativa && <ClienteDaConversa key={ativa.id} conversaId={ativa.id} clienteId={ativa.customer_user_id} />}
+            {ativa && <ClienteDaConversa key={ativa.id} conversaId={ativa.id} clienteId={ativa.customer_user_id}
+              onAbrirConversa={setActiveId} />}
             <div className="flex-1 overflow-y-auto p-4 space-y-2">
               {threadQuery.isError ? (
                 <EmptyState tone="operational" icon={MessageCircle} title="Não consegui carregar a conversa"
