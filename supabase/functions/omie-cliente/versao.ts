@@ -73,7 +73,7 @@ export const respostaSonda = criarRespostaSonda("omie-cliente");
  * virava 500 no `buscar_por_documento` e o cadastro de cliente novo travava na 1ª etapa; a
  * `pesquisar_clientes` sem resultado também dava 500 em vez de lista vazia.
  */
-export const VERSAO = "v1.16-nao-existem-registros";
+export const VERSAO = "v1.17-documento-sem-resposta-publica";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

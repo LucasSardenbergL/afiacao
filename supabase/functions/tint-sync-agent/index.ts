@@ -128,15 +128,15 @@ Deno.serve(async (req) => {
   const sb = createClient(supabaseUrl, serviceKey);
   const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
 
-  async function authorizeStaff(): Promise<{ ok: true } | { ok: false; resp: Response }> {
+  async function authorizeMaster(): Promise<{ ok: true } | { ok: false; resp: Response }> {
     const authHeader = req.headers.get("Authorization") || req.headers.get("authorization");
     if (!authHeader) return { ok: false, resp: json({ ok: false, error: "Unauthorized" }, 401) };
     const userClient = createClient(supabaseUrl, anonKey, { global: { headers: { Authorization: authHeader } } });
     const { data: userData, error: userErr } = await userClient.auth.getUser();
     if (userErr || !userData?.user) return { ok: false, resp: json({ ok: false, error: "Unauthorized" }, 401) };
     const { data: roles } = await sb.from("user_roles").select("role").eq("user_id", userData.user.id);
-    const allowed = new Set(["employee", "master"]);
-    if (!roles?.some((r: { role: string }) => allowed.has(r.role))) {
+    // Só master: `tint_integration_settings` é master-only na RLS e estas rotas leem com service_role.
+    if (!roles?.some((r: { role: string }) => r.role === "master")) {
       return { ok: false, resp: json({ ok: false, error: "Forbidden" }, 403) };
     }
     return { ok: true };
@@ -869,7 +869,7 @@ Deno.serve(async (req) => {
 
     // ============ SIMULATE (admin - JWT auth) ============
     if (path === "simulate" && req.method === "POST") {
-      const authResult = await authorizeStaff();
+      const authResult = await authorizeMaster();
       if (!authResult.ok) return authResult.resp;
 
       const body = await req.json();
@@ -1020,7 +1020,7 @@ Deno.serve(async (req) => {
 
     // ============ RECONCILE (admin - JWT auth) ============
     if (path === "reconcile" && req.method === "POST") {
-      const authResult = await authorizeStaff();
+      const authResult = await authorizeMaster();
       if (!authResult.ok) return authResult.resp;
 
       const body = await req.json();

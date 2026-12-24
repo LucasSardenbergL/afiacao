@@ -27,6 +27,7 @@ import {
   VERSAO,
 } from "./versao.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -155,7 +156,8 @@ function jsonRes(corpo: Record<string, unknown>, status = 200) {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
-  if (!(await authorizeCronOrStaff(req)).ok) {
+  const auth = await authorizeCronOrStaff(req);
+  if (!auth.ok) {
     return jsonRes({ error: "Unauthorized" }, 401);
   }
 
@@ -170,8 +172,17 @@ Deno.serve(async (req) => {
     return jsonRes({ error: erroSondaAmbigua(decisaoSonda.valor, EFEITO) }, 400);
   }
 
+  // Humano só master: o ciclo termina recalculando parâmetro de compra, que o banco reserva ao master
+  // (scanner Lovable, lote 10). O cron segue como sempre.
+  const recusa = await recusarHumanoNaoMaster(req, auth, "rodar o ciclo diário do Omie");
+  if (recusa) return recusa;
+
   const t0 = Date.now();
-  const empresa = typeof body?.empresa === "string" ? body.empresa : "OBEN";
+  const empresa = body?.empresa === undefined ? "OBEN" : body.empresa;
+  // Lista fechada: fora de OBEN o recálculo vai direto, sem run nem reverter — nada de nome livre.
+  if (empresa !== "OBEN" && empresa !== "COLACOR") {
+    return jsonRes({ error: "empresa inválida (use OBEN ou COLACOR)" }, 400);
+  }
 
   const resultados: Record<string, StepResult> = {};
   const dias = 3;

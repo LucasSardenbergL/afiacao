@@ -119,7 +119,7 @@ CREATE TABLE public.reposicao_teto_cobertura_log (id uuid DEFAULT gen_random_uui
   empresa text, sku_codigo_omie text, sku_descricao text, grupo_codigo text, classe_abc text, teto_dias numeric, demanda_diaria numeric,
   estoque_efetivo numeric, ponto_pedido numeric, estoque_maximo numeric, cap_teto_ancora numeric, qtde_sem_teto numeric, qtde_final numeric, motivo text);
 -- fontes da FOTO (consumo efetivo e substituicao) — tabela no lugar da view: mesma assinatura lida
-CREATE TABLE public.venda_items_history (empresa text, data_emissao date);
+CREATE TABLE public.venda_items_history (empresa text, data_emissao date, sku_codigo_omie bigint, quantidade numeric);
 CREATE TABLE public.v_sku_demanda_efetiva (empresa text, sku_codigo_omie bigint, quantidade numeric, data_emissao date);
 CREATE TABLE public.sku_substituicao (id bigserial, empresa text, sku_codigo_antigo text, sku_codigo_novo text, acao_parametros text, status text);
 -- o motor e INVOKER: o staff (authenticated) le/escreve estas tabelas no "Recalcular" — GRANT como na prod

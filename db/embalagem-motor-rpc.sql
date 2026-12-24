@@ -3,7 +3,8 @@
 --
 -- O guard src/lib/reposicao/__tests__/embalagem-motor-paridade.test.ts exige que este arquivo, do CREATE OR
 -- REPLACE até o FIM, seja IGUAL ao trecho da ÚLTIMA migration que recria a função (a que vence em prod).
--- Desde 2026-12-23 essa migration é a 20261223210000_reposicao_motor_estoque_sem_data_seed_e_relogio.sql (sem data = velho,
+-- Desde 2026-12-24 essa migration é a 20261224210000_reposicao_motor_soma_saldo_codigo_antigo.sql (soma o saldo
+-- que resta no código substituído); antes, a 20261223210000 (sem data = velho,
 -- seed alto vai ao log, relógio adiantado não vira referência); antes, a 20261222120000 (retrato velho
 -- acima do ponto vai ao log; membro inativo que soma número velho suprime o grupo); antes, a 20261221190000 ([RETRATO FORA DO
 -- SYNC]); antes, a 20261205160000_tint_politica_wp_motor.sql ([POLÍTICA WP]: decisao_wp por âncora
@@ -293,6 +294,39 @@ BEGIN
             ELSE ARRAY[lower(p_empresa)] END)
     ORDER BY omie_codigo_produto, synced_at DESC NULLS LAST
   ),
+  -- [CÓDIGO ANTIGO] saldo que ainda resta no código SUBSTITUÍDO, somado ao estoque do código novo. A demanda dele já é
+  -- consolidada no novo (sku_substituicao, acao 'consolidar_demanda'): sem o saldo, o motor comprava para uma demanda que
+  -- a prateleira ainda atende (2026-12-24: 13 galões sugeridos com 8 do código antigo em estoque).
+  -- PRECISÃO > RECALL, aqui ao contrário do comprometido: supercontar é SUBCOMPRAR. Na dúvida não soma (= a conta de antes):
+  --   · só a posição do Omie (inv_saldo) do MESMO retrato (24 h). Nunca o sku_estoque_atual: o sync não renova SKU
+  --     desabilitado e o número do antigo fica congelado (medido: 6 num retrato de 85 dias, com 0 na posição);
+  --   · menos o já vendido em aberto do próprio antigo (nunca negativo: a dívida do antigo não vira compra do novo aqui);
+  --   · antigo membro de grupo de embalagem fica fora (o grupo já soma o estoque dele), e só linha SEM grupo recebe;
+  --   · um antigo com dois novos não soma em nenhum (não há como repartir);
+  --   · só antigo ATIVO e com venda em 90 dias (a janela da demanda que ele leva ao novo): saldo parado não atende
+  --     demanda nenhuma e calaria a compra do novo para sempre, sem log.
+  -- 1:1, a conversão da consolidação de demanda. O a caminho do antigo não entra: sem retrato dele, contaria o já recebido.
+  residual_antigo AS (
+    SELECT ss.novo AS sku, SUM(GREATEST(0, inv.saldo - COALESCE(cpa.qtde, 0))) AS qtde
+    FROM (SELECT btrim(sku_codigo_antigo) AS antigo, min(btrim(sku_codigo_novo)) AS novo
+            FROM sku_substituicao
+           WHERE empresa = p_empresa AND status = 'aplicada' AND acao_parametros = 'consolidar_demanda'
+             AND btrim(sku_codigo_novo) <> btrim(sku_codigo_antigo)
+           GROUP BY 1
+          HAVING count(DISTINCT btrim(sku_codigo_novo)) = 1) ss
+    JOIN inv_saldo inv ON inv.sku = ss.antigo AND inv.saldo > 0
+                      AND inv.synced_at >= v_retrato_ref - INTERVAL '24 hours' AND inv.synced_at <= v_retrato_teto
+    LEFT JOIN comprometido cpa ON cpa.sku = ss.antigo
+    WHERE NOT EXISTS (SELECT 1 FROM equiv eqa WHERE eqa.sku = ss.antigo)
+      AND NOT EXISTS (SELECT 1 FROM omie_products opa WHERE opa.omie_codigo_produto::text = ss.antigo
+                        AND opa.account = lower(p_empresa) AND opa.ativo = false)
+      AND NOT EXISTS (SELECT 1 FROM sku_status_omie ssa WHERE ssa.empresa = p_empresa AND ssa.sku_codigo_omie = ss.antigo
+                        AND ssa.ativo_no_omie = false)
+      AND EXISTS (SELECT 1 FROM venda_items_history vh
+                   WHERE vh.empresa = p_empresa AND vh.quantidade > 0 AND vh.data_emissao >= p_data_ciclo - 90
+                     AND vh.sku_codigo_omie = CASE WHEN ss.antigo ~ '^[0-9]{1,18}$' THEN ss.antigo::bigint END)
+    GROUP BY ss.novo
+  ),
   -- [P1-f] Membro ELEGÍVEL p/ a decisão: preço-app FRESCO + portal-map + CATÁLOGO OK (ativo, tipo≠04, família
   -- comprável, ativo_no_omie) — os MESMOS filtros que protegem a âncora, agora também no SKU que pode ser escolhido.
   membro_elegivel AS (
@@ -405,7 +439,8 @@ BEGIN
            -- NEGATIVO (vendido > físico): a compra cobre o pedido E repõe o máximo.
            COALESCE(wpx.fisico + wpx.acaminho, ge.estoque_grupo,
                     COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)
-                    - COALESCE(cp.qtde, 0)) AS estoque_efetivo,
+                    - COALESCE(cp.qtde, 0) + COALESCE(ra.qtde, 0)) AS estoque_efetivo,   -- [CÓDIGO ANTIGO] ra só sem grupo
+           ra.qtde AS estoque_codigo_antigo,   -- rastro: NULL = nada do código antigo entrou na conta
            -- rastro: NULL = desconto não se aplica (SKU de grupo ou desligado); 0 = aplicado, nada em aberto.
            CASE WHEN ea.grupo_id IS NULL AND v_comp_ativo THEN COALESCE(cp.qtde, 0) END AS estoque_comprometido,
            ee.sku_escolhido, ee.fator_escolhido, ee.preco_escolhido, ee.custo_base_escolhido,
@@ -464,6 +499,7 @@ BEGIN
     LEFT JOIN membro_elegivel me_anc ON me_anc.grupo_id = ea.grupo_id AND me_anc.sku = sp.sku_codigo_omie::text
     LEFT JOIN portal_fator pf ON pf.sku = sp.sku_codigo_omie::text AND pf.fornecedor_nome = sp.fornecedor_nome
     LEFT JOIN comprometido cp ON cp.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL   -- [COMPROMETIDO] só sem grupo
+    LEFT JOIN residual_antigo ra ON ra.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL AND ra.qtde > 0   -- [CÓDIGO ANTIGO]
     -- [POLÍTICA WP] a decisão só vale com o grupo de equivalência (sem ele ligariam o teto de SKU isolado e a conversão
     -- relativa). wpx = o físico e o a caminho que o motor usa nesta linha.
     LEFT JOIN decisao_wp dw ON dw.ancora_sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NOT NULL
@@ -507,7 +543,7 @@ BEGIN
       -- (grupo decide se há grupo; WP estimado isenta), então nunca vira pedido.
       AND (COALESCE(wpx.fisico + wpx.acaminho, ge.estoque_grupo,
                     COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)
-                    - COALESCE(cp.qtde, 0)) <= COALESCE(dw.pp_ef, sp.ponto_pedido)
+                    - COALESCE(cp.qtde, 0) + COALESCE(ra.qtde, 0)) <= COALESCE(dw.pp_ef, sp.ponto_pedido)
            OR COALESCE(CASE WHEN dw.estoque_fonte = 'estimado' THEN false ELSE ge.grupo_retrato_fora_do_sync END,
                        sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
            -- [SEED ALTO] o mesmo para o número de seed sem posição: acima do ponto ele calava a compra sem log. Linha
@@ -530,7 +566,7 @@ BEGIN
            b.fornecedor_nome, b.grupo_codigo, b.ponto_pedido, b.estoque_maximo,
            COALESCE(b.fisico_grupo, b.estoque_fisico_proprio)  AS estoque_fisico,
            COALESCE(b.acaminho_grupo, b.acaminho_proprio)      AS estoque_a_caminho,
-           b.estoque_efetivo, b.estoque_comprometido,
+           b.estoque_efetivo, b.estoque_comprometido, b.estoque_codigo_antigo,
            ceil((b.estoque_maximo - b.estoque_efetivo) / COALESCE(b.conv_ancora, 1)) AS qtde_sugerida,  -- gate >0; EMBALAGENS da âncora [UNIDADES #2849]
            -- nº de embalagens do SKU escolhido: ceil(necessidade em unidades Omie / conv) [UNIDADES #2849];
            -- SKU sem grupo divide por 1 (idêntico ao de antes).
@@ -665,7 +701,7 @@ BEGIN
   ),
   skus_necessitando AS (
     SELECT sd.empresa, sd.sku_codigo_omie, sd.sku_descricao, sd.fornecedor_nome, sd.grupo_codigo,
-           sd.ponto_pedido, sd.estoque_maximo, sd.estoque_fisico, sd.estoque_a_caminho, sd.estoque_efetivo, sd.estoque_comprometido,
+           sd.ponto_pedido, sd.estoque_maximo, sd.estoque_fisico, sd.estoque_a_caminho, sd.estoque_efetivo, sd.estoque_comprometido, sd.estoque_codigo_antigo,
            sd.qtde_sugerida,
            CASE WHEN sd.fator_embalagem IS NOT NULL AND sd.qtde_final > 0
                 THEN trim_scale(round(GREATEST(1, ceil(round(sd.qtde_final * sd.fator_embalagem, 6))) / sd.fator_embalagem, 6))
@@ -751,12 +787,12 @@ BEGIN
     pedido_id, sku_codigo_omie, sku_descricao, estoque_atual, ponto_pedido, estoque_maximo,
     qtde_sugerida, qtde_final, preco_unitario, valor_linha, primeira_compra,
     estoque_fisico, estoque_a_caminho, qtde_sem_teto, teto_cobertura_aplicado, fator_embalagem_portal,
-    estoque_comprometido, politica_wp_id, estoque_fonte, estimativa_estado, estoque_wp_total_l
+    estoque_comprometido, estoque_codigo_antigo, politica_wp_id, estoque_fonte, estimativa_estado, estoque_wp_total_l
   )
   SELECT pfg.id, sn.sku_codigo_omie, sn.sku_descricao, sn.estoque_efetivo, sn.ponto_pedido, sn.estoque_maximo,
          sn.qtde_sugerida, sn.qtde_final, sn.preco_unitario, sn.qtde_final * sn.preco_unitario, sn.primeira_compra,
          sn.estoque_fisico, sn.estoque_a_caminho, sn.qtde_sem_teto, (sn.qtde_final < sn.qtde_sem_teto),
-         sn.fator_embalagem_portal, sn.estoque_comprometido,
+         sn.fator_embalagem_portal, sn.estoque_comprometido, sn.estoque_codigo_antigo,
          sn.politica_wp_id, sn.estoque_fonte, sn.estimativa_estado, sn.estoque_wp_total_l
   FROM skus_inseriveis sn
   JOIN pedidos_por_fornecedor_grupo pfg
@@ -1046,3 +1082,34 @@ BEGIN
   RAISE NOTICE 'MOTOR-CASOS-MENORES-OK';
 END
 $pos_mc$;
+
+-- ── [CÓDIGO ANTIGO] (2026-12-24) rastro no item: quanto do efetivo veio do código substituído. NULL = nada entrou.
+ALTER TABLE public.pedido_compra_item ADD COLUMN IF NOT EXISTS estoque_codigo_antigo numeric;
+COMMENT ON COLUMN public.pedido_compra_item.estoque_codigo_antigo IS
+  'Saldo do(s) código(s) substituído(s) (sku_substituicao aplicada, consolidar_demanda) que o motor somou ao estoque efetivo da linha, já sem o vendido em aberto deles. NULL = nada entrou na conta.';
+
+-- PÓS, autocontida: o saldo do antigo entra nos DOIS lugares (quantidade e gatilho), só da posição fresca, e o rastro existe.
+DO $pos_ca$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+  v_soma text := $c$- COALESCE(cp.qtde, 0) + COALESCE(ra.qtde, 0))$c$;
+BEGIN
+  IF (length(v_cod) - length(replace(v_cod, v_soma, ''))) / length(v_soma) IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION 'POS-CA1 FALHOU: o saldo do código antigo não entra na quantidade E no gatilho';
+  END IF;
+  IF position($c$AND inv.synced_at >= v_retrato_ref - INTERVAL '24 hours' AND inv.synced_at <= v_retrato_teto$c$ IN v_cod) = 0
+     OR position('HAVING count(DISTINCT btrim(sku_codigo_novo)) = 1' IN v_cod) = 0
+     OR position('WHERE eqa.sku = ss.antigo' IN v_cod) = 0
+     OR position('vh.data_emissao >= p_data_ciclo - 90' IN v_cod) = 0 OR position('ssa.ativo_no_omie = false' IN v_cod) = 0
+     OR position('opa.ativo = false' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-CA2 FALHOU: o saldo do código antigo entra sem as travas (posição velha, dois novos, grupo, inativo ou parado) = subcompra';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+                  WHERE a.attrelid = 'public.pedido_compra_item'::regclass AND a.attname = 'estoque_codigo_antigo' AND NOT a.attisdropped)
+     OR position('sn.estoque_comprometido, sn.estoque_codigo_antigo' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-CA3 FALHOU: o rastro do código antigo não chega ao item';
+  END IF;
+  RAISE NOTICE 'MOTOR-CODIGO-ANTIGO-OK';
+END
+$pos_ca$;

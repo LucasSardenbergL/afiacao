@@ -1,6 +1,6 @@
 // supabase/functions/carteira-positivacao-snapshot/index.ts
 // Cron mensal (dia 1) — congela o mês FECHADO anterior em carteira_positivacao_snapshot.
-// Idempotente (upsert por mes,customer_user_id). Auth via x-cron-secret OU staff.
+// Idempotente (upsert por mes,customer_user_id). Auth via x-cron-secret OU master.
 //
 // Body opcional { mes: 'yyyy-mm-01' } pra backfill manual de um mês específico.
 // Default = mês anterior (fuso America/Sao_Paulo).
@@ -15,6 +15,7 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { authorizeCronOrStaff, corsHeaders } from '../_shared/auth.ts';
+import { recusarHumanoNaoMaster } from '../_shared/gate-master.ts';
 import {
   carregarCarteiraComElegibilidade,
   carregarContatadosNoMes,
@@ -57,6 +58,10 @@ Deno.serve(async (req) => {
       { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
     );
   }
+
+  // Humano só master: `mes` vem do corpo e o upsert regrava o mês CONGELADO de todos os clientes.
+  const recusa = await recusarHumanoNaoMaster(req, auth, 'regravar o retrato mensal da carteira');
+  if (recusa) return recusa;
 
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,

@@ -37,6 +37,7 @@
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff, corsHeaders as sharedCors } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 import {
@@ -431,6 +432,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
     const decisaoSonda = classificarSonda(corpo);
     if (decisaoSonda.tipo === "sonda") return json(respostaSonda(VERSAO) as unknown as Record<string, unknown>, 200);
     if (decisaoSonda.tipo === "ambiguo") return json({ error: erroSondaAmbigua(decisaoSonda.valor, EFEITO) }, 400);
+    // Humano só master: a sonda consulta serviço e parâmetro escolhidos no corpo e devolve o bruto.
+    const recusa = await recusarHumanoNaoMaster(req, auth, "rodar a sonda de recebimento do Omie");
+    if (recusa) return recusa;
     const empresa = typeof corpo.empresa === "string" ? corpo.empresa : "OBEN";
     const limite = typeof corpo.limite === "number"
       ? Math.max(1, Math.min(10, corpo.limite))

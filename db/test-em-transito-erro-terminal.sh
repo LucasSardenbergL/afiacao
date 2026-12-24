@@ -73,6 +73,9 @@ CREATE TABLE public.company_config (key text UNIQUE, value text);
 -- [COMPROMETIDO] o motor lê sales_orders desde a 20261010210000 (o vendido em pedido aberto) e a fixture concede
 -- SELECT de uma coluna dela ao authenticated: stub com as colunas que o motor lê, vazio (o desconto é zero aqui).
 DO $r$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF; END $r$;
+-- [CÓDIGO ANTIGO] o motor soma o saldo do código substituído (20261224210000): stub vazio (nada a somar aqui).
+CREATE TABLE public.sku_substituicao (empresa text, sku_codigo_antigo text, sku_codigo_novo text, acao_parametros text, status text);
+CREATE TABLE public.venda_items_history (empresa text, sku_codigo_omie bigint, quantidade numeric, data_emissao date);
 CREATE TABLE public.sales_orders (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), items jsonb NOT NULL DEFAULT '[]'::jsonb,
   status text NOT NULL DEFAULT 'rascunho', account text NOT NULL DEFAULT 'oben', hash_payload text, omie_numero_pedido text,
   omie_reconciliado_em timestamptz, deleted_at timestamptz);
