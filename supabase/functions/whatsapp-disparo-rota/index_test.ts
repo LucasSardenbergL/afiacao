@@ -47,13 +47,15 @@ type Opcoes = {
   patchNaoPega?: (corpo: Record<string, unknown>) => boolean;
   /** PATCH do ledger que dá ERRO para o corpo que casar. */
   patchErro?: (corpo: Record<string, unknown>) => boolean;
+  /** `{ simular: true }` no comando. */
+  simular?: boolean;
   /** O orçamento não grava. */
   orcamentoFalha?: boolean;
 };
 /** Uma execução do motor. `envio` é a send-template simulada (pode lançar: rede). `clientes` vem na ordem da fila. */
 async function executar(
   banco: Banco, envio: (e: Envio) => Resposta,
-  { clientes = [A, B], leituraFalha = [], semHistorico = [], reserva, reservaSemResposta = [], vendedoraDe = {}, msPorCotacao = 0, patchNaoPega, patchErro, orcamentoFalha }: Opcoes = {},
+  { clientes = [A, B], leituraFalha = [], semHistorico = [], reserva, reservaSemResposta = [], vendedoraDe = {}, msPorCotacao = 0, patchNaoPega, patchErro, orcamentoFalha, simular }: Opcoes = {},
 ) {
   let agora = AGORA;
   const DateReal = globalThis.Date;
@@ -107,7 +109,9 @@ async function executar(
       return { corpo: [{ resultado: "reservado", log_id: id }] };
     },
     "GET /rest/v1/whatsapp_disparo_rota_log": (b) => ({ corpo: banco.ledger.filter((l) => l.decisao === eq(b, "decisao")
-      && l.data_rota === eq(b, "data_rota") && b.get("customer_user_id")!.includes(l.customer_user_id)) }),
+      && l.data_rota === eq(b, "data_rota") && b.get("customer_user_id")!.includes(l.customer_user_id)) 
+      // o select projeta `simulacao:detalhe->>simulacao`
+      .map((l) => ({ ...l, simulacao: (l.detalhe as Record<string, unknown> | undefined)?.simulacao === true ? "true" : null })) }),
     "POST /rest/v1/whatsapp_disparo_rota_log": (_b, c) => {
       banco.ledger.push({ ...c, id: `log-${banco.ledger.length + 1}` } as Linha);
       return { status: 201, corpo: null };
@@ -149,10 +153,10 @@ async function executar(
     const resp = await h.handler()(new Request(`${ENV_TESTE.SUPABASE_URL}/functions/v1/whatsapp-disparo-rota`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-cron-secret": ENV_TESTE.CRON_SECRET },
-      body: JSON.stringify({ origem: "cron" }),
+      body: JSON.stringify({ origem: "cron", ...(simular ? { simular } : {}) }),
     }));
     const corpo = await resp.json();
-    igual([resp.status, corpo.ok, corpo.bloqueios, corpo.avaliados], [200, true, [], clientes.length], `a execução foi até o envio: ${logs.join(" | ")}`);
+    igual([resp.status, corpo.ok, corpo.bloqueios, corpo.avaliados], [200, true, simular ? ["simulacao_pedida"] : [], clientes.length], `a execução foi até o envio: ${logs.join(" | ")}`);
     return { corpo, envios, decisoes: banco.ledger.slice(antes).map((l) => [l.customer_user_id, l.decisao, l.motivo]) };
   } finally {
     globalThis.Date = DateReal;
@@ -436,3 +440,48 @@ Deno.test("enviado sem orçamento ⇒ pendência visível, e o lote PARA", async
   igual(r.decisoes, [[A, "enviado", "enviado_sem_orcamento"], [B, "adiado", "envio_enviado_sem_orcamento"]], "ledger");
   igual(r.envios.length, 1, "um envio só");
 });
+
+// Falha que não é do cliente não tira a vez dele (revisão do Fable sobre o #4797).
+for (const [nome, resposta] of [
+  ["a edge de envio recusou na porta (401)", { status: 401, corpo: { error: "Unauthorized" } }],
+  ["teto diário de templates", { status: 429, corpo: { error: "teto_diario" } }],
+  ["template inativo", { status: 409, corpo: { error: "template inativo (aguardando aprovação Meta?)" } }],
+] as Array<[string, Resposta]>) {
+  Deno.test(`falha geral (${nome}) ⇒ o lote PARA, e o 1º da fila continua o 1º na execução seguinte`, async () => {
+    const banco = bancoNovo();
+    const r = await executar(banco, () => resposta);
+    igual(r.decisoes.map((d) => d.slice(0, 2)), [[A, "falhou"], [B, "adiado"]], "1ª execução");
+    const r2 = await executar(banco, () => RECIBO);
+    igual(r2.decisoes.map((d) => d[0]), [A, B], "ordem da execução seguinte");
+  });
+}
+
+Deno.test("falha de leitura numa SIMULAÇÃO não tira a vez no envio real, mas conta entre simulações", async () => {
+  const banco = bancoNovo();
+  const r = await executar(banco, () => RECIBO, { simular: true, leituraFalha: [A] });
+  igual([r.decisoes.map((d) => d.slice(0, 2)), r.envios.length], [[[A, "falhou"], [B, "simulado"]], 0], "simulação");
+  const s = await executar(banco, () => RECIBO, { simular: true });
+  igual(s.decisoes.map((d) => d[0]), [B, A], "simulação seguinte: quem falhou é o último");
+  const real = await executar(banco, () => RECIBO);
+  igual(real.decisoes.map((d) => d[0]), [A, B], "envio real: ordem da fila");
+});
+
+Deno.test("cidade que não grava na vaga ⇒ nenhum envio, o lote PARA, e o cliente não perde a vez", async () => {
+  const banco = bancoNovo();
+  const r = await executar(banco, () => RECIBO, { patchNaoPega: (c) => "rota_cidade" in c });
+  igual(r.decisoes, [[A, "falhou", "cidade_nao_gravada"], [B, "adiado", "cidade_nao_gravada"]], "ledger");
+  igual([r.envios.length, r.corpo.parou_por], [0, "cidade_nao_gravada"], "nada enviado");
+  const r2 = await executar(banco, () => RECIBO);
+  igual(r2.decisoes.map((d) => d[0]), [A, B], "ordem da execução seguinte");
+});
+
+for (const [codigo, ordem] of [["40001", [A, B]], ["22023", [B, A]]] as Array<[string, string[]]>) {
+  Deno.test(`reserva com erro ${codigo} ⇒ ordem da execução seguinte: ${ordem[0] === A ? "a vez fica" : "vai para o fim"}`, async () => {
+    const banco = bancoNovo();
+    const erro: Resposta = { status: 400, corpo: { code: codigo, message: "falha simulada" } };
+    const r = await executar(banco, () => { throw new Error("rede"); }, { reserva: (c) => c === A ? erro : { corpo: [{ resultado: "cap_dia", log_id: null }] } });
+    igual(r.decisoes[0], [A, "falhou", `reserva: erro ${codigo}`], "1ª execução");
+    const r2 = await executar(banco, () => RECIBO);
+    igual(r2.decisoes.map((d) => d[0]), ordem, "ordem da execução seguinte");
+  });
+}
