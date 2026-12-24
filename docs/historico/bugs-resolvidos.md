@@ -1392,3 +1392,10 @@ Achado na revisão dos PRs LucasSardenbergL/afiacao#4721 a #4787 pelo Fable (a c
 - **2ª revisão (Fable, sobre a própria correção):** rodar em vários dias até o prazo reoferecia no sábado o que o comprador cortou na sexta; e a vigência própria de um item do aumento não disparava o ciclo. Os dois saíram antes de aplicar.
 - **Lição:** a prova da migration mais nova não herda a cobertura das irmãs, que instalam corpos já substituídos. 14 erros inseridos na função vigente passaram verdes na prova dela.
 - **Prova:** `db/test-oportunidade-travas-e-prazo.sh`.
+
+### Gatilho do ciclo de oportunidade ignorava o recesso da empresa e rodava por evento sem SKU (2026-12-24, latente)
+
+- **Causa:** `ciclo_oportunidade_eventos` antecipava o ciclo só pelo calendário do fornecedor. Com a Oben fechada de 18/12 a 01/01, uma campanha com prazo em 31/12 geraria pedido só em 30 e 31/12, sem ninguém para aprovar. Também contava aumento sem SKU mapeado (e o ciclo comprava as promoções dias antes) e casava o calendário pelo nome digitado no aumento.
+- **Corrigir só o gatilho criaria outro defeito:** a trava que impede o SKU cortado de voltar usa a mesma conta. Pelo dia do fornecedor, o corte de 17/12 voltaria em 18/12. Gatilho e gerador leem `oportunidade_proximo_dia_util`.
+- **O evento sai da view que o gerador lê**, não das tabelas de cadastro. SKU preso por trava de compra ainda conta: é o alerta do ciclo que avisa quem ficou fora.
+- **Prova:** `db/test-oportunidade-gatilho-recesso.sh`; a base comum das duas provas está em `db/lib/oportunidade-base.sh`.
