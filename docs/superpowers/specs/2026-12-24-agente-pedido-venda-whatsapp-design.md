@@ -1,0 +1,281 @@
+# Agente de pedido de venda por WhatsApp — Oben, Colacor e Colacor SC (design)
+
+> Desenho v1, 2026-12-24. **Money-path.** Só desenho: nenhuma linha de código de produto nasce deste documento.
+> 1ª entrega do programa "tirar do Omie o trabalho mais repetido" (combinado com o Lucas em 2026-12-24).
+> É o épico **E2 (pedido conversacional)** do programa Canal WhatsApp (`docs/historico/programa-canal-whatsapp.md`),
+> com o E1 (áudio → rascunho) embutido.
+> Base conferida em `origin/main` `deee14c3c`. Números de produção lidos por `psql-ro` em 2026-12-24.
+
+## 1. Problema e porquê
+
+O pedido de venda é o trabalho mais repetido do grupo e é todo digitado à mão no Omie.
+
+| Medido em produção (90 dias, `sales_orders`, `deleted_at IS NULL`) | Valor |
+|---|---|
+| Pedidos de venda | 1.423 (1.090 Oben, 333 Colacor), cerca de 24 por dia útil |
+| Pedidos com `origem` do app | 0 no período (3 `web_staff` em toda a história) |
+| Concentração por vendedor | 1 código faz 1.068 dos 1.090 da Oben; outro faz 317 dos 333 da Colacor |
+| Itens por pedido (média) | 2,6 Oben, 1,9 Colacor |
+| Clientes distintos | 243 Oben, 155 Colacor; 145 e 65 compraram 2+ vezes e respondem por 992 e 243 pedidos |
+| Contas de equipe em `user_roles` | 2 (1 master, 1 employee) |
+| `whatsapp_conversations` / `whatsapp_messages` / `ia_uso_evento` | 0 / 0 / 0 |
+
+O app não é usado para vender porque a equipe não está nele, não porque a tela é ruim. O Lucas informou que a
+maioria dos pedidos chega por WhatsApp. O agente tem de tirar a digitação **sem depender de a equipe adotar a tela
+de venda**: o que se pede da pessoa é conferir e confirmar, nunca digitar.
+
+## 2. Decisões do Lucas (2026-12-24)
+
+1. **Escrita no Omie só com confirmação humana.** O agente propõe; uma pessoa confirma cada pedido.
+2. **Um pedido do cliente mistura as três empresas** (itens da Colacor, itens da Oben, serviços da Colacor SC).
+   O agente **separa por empresa**: uma mensagem vira até três rascunhos.
+3. **Colacor SC nesta entrega: separa e entrega pronto para digitar.** O rascunho de serviço sai completo e a
+   pessoa lança a ordem de serviço no Omie da SC. O app **não** grava ordem de serviço na SC nesta entrega.
+   (Isto reverte o briefing de origem, que deixava a SC inteira de fora.)
+4. Fora desta entrega, em sessões próprias: baixas/conciliação financeira; reposição dos 11 fornecedores; pontos
+   cegos de sincronização (entrega 4 do programa, que inclui as ordens de serviço da SC).
+
+## 3. Suposições minhas (não foram decididas; derrubar antes de implementar)
+
+- **S1 — Entrada.** O Lucas não informou para qual número os pedidos chegam nem quantas pessoas digitam. O desenho
+  aceita os dois casos (§6.1): cliente escrevendo para o número oficial, ou vendedora encaminhando do celular dela
+  para o número oficial.
+- **S2 — Quem confirma.** No piloto, o próprio Lucas (master) e a conta `employee` que já existe. Cada pessoa nova
+  que confirma precisa de conta de equipe com login.
+- **S3 — O agente não conversa com o cliente.** Nenhuma resposta automática sai para o cliente nesta entrega; a
+  conversa continua sendo da pessoa, no celular (modo Coexistência).
+- **S4 — Aviso para quem confirma** por notificação do navegador (já existe) e, se o Lucas aprovar o gasto e o
+  template na Meta, uma mensagem de WhatsApp para o telefone cadastrado da pessoa com o link da fila.
+
+## 4. Objetivos, não-objetivos e o que seria fracasso
+
+**Objetivos**
+- Toda mensagem de pedido que chega ao número oficial vira rascunho conferível, separado por empresa, sem digitação.
+- Confirmar um rascunho de Oben ou Colacor grava o pedido no Omie pela mesma porta do app, com todas as travas.
+- O rascunho da Colacor SC sai pronto para digitar, e o app sabe quando foi digitado.
+- Nascer com medição: quanto dos pedidos reais passou pelo agente e quanto ele acertou.
+
+**Não-objetivos**
+- Gravar ordem de serviço no Omie da SC (§12).
+- Responder ao cliente, negociar, cobrar, mandar Pix ou boleto.
+- Criar cadastro de cliente ou de produto. Falta de cadastro vira pendência para a pessoa.
+- Substituir a tela `/sales/new`.
+
+**Seria fracasso mesmo funcionando**
+- Um pedido gravado no Omie com preço, cliente, empresa, prazo ou quantidade que nenhuma pessoa viu.
+- A mesma mensagem virar dois pedidos, ou o pedido do agente somar-se ao que a pessoa digitou por hábito.
+- Uma mensagem de pedido sumir sem deixar rastro visível na fila.
+- Um caminho do agente até o Omie que pule uma trava que a tela `/sales/new` aplica.
+
+## 5. Abordagens consideradas
+
+| | Como funciona | Troca |
+|---|---|---|
+| **A. Número oficial + fila de confirmação no app** (escolhida) | Mensagem chega pelo número ligado à 360dialog; agente monta rascunhos; pessoa confirma numa tela com login | Depende do número ligado e de login para quem confirma |
+| B. Encaminhamento + confirmação por resposta no WhatsApp | Vendedora encaminha ao agente e responde "confirmar" | A mensagem encaminhada perde o telefone do cliente; corrigir item por conversa é ruim; "respondeu de um celular" não é identidade para gravar pedido |
+| C. Colar ou fotografar dentro do app | Já existe (`analyze-unified-order`) | 3 usos em toda a história; depende da adoção que não aconteceu |
+
+**Escolha: A, com a entrada de B.** A confirmação é sempre na tela, com login (identidade e auditoria). A entrada
+aceita também a mensagem encaminhada por telefone de equipe (§6.1), para o caso de os clientes escreverem para o
+celular das vendedoras. O Lucas disse "pode seguir" sem escolher entre as três; a escolha é minha.
+
+## 6. Desenho
+
+### 6.1 Entrada
+
+- Canal: o número oficial ligado à 360dialog em **Coexistência** (`docs/runbooks/360dialog-coexistence-onboarding.md`).
+  A mensagem entra pelo `whatsapp-inbound`, que já grava o bruto em `whatsapp_webhook_events` e a mensagem em
+  `whatsapp_messages` pela RPC `whatsapp_inbound_registrar`, com dedupe por `wa_message_id`. **Nada muda nessa porta.**
+- Duas vias, decididas pelo telefone de quem manda:
+  - **Via cliente:** telefone que não é de equipe. O cliente é resolvido pelo telefone (§6.3).
+  - **Via equipe:** telefone cadastrado numa lista fechada de telefones de equipe (tabela nova, escrita só por
+    master). O conteúdo é tratado como pedido de um cliente **ainda não identificado**: o agente pode sugerir o
+    cliente pelo nome que aparecer no texto, e a pessoa escolhe na confirmação. Estar nessa lista não dá nenhum
+    privilégio; só desliga a identificação por telefone.
+- **Mídia.** Hoje só o `media_id` é guardado. O agente passa a baixar áudio e imagem na 360dialog e a produzir
+  texto: áudio pela transcrição já usada no app (`elevenlabs-transcribe`), imagem pela leitura por visão que
+  `analyze-unified-order` já faz. O texto resultante vai para `whatsapp_messages.transcript`. O binário não é
+  guardado além do processamento.
+- **Agrupamento.** O cliente manda o pedido em vários pedaços. Mensagens do mesmo telefone formam uma **entrada**
+  enquanto houver rascunho dela ainda não decidido; a entrada é reprocessada quando chega mensagem nova, e a versão
+  do rascunho sobe. Depois de decidida, mensagem nova abre outra entrada. O intervalo de silêncio que dispara o
+  primeiro processamento é parâmetro de configuração (minha proposta: 3 minutos).
+
+### 6.2 É pedido?
+
+O agente classifica cada entrada em `pedido`, `nao_pedido` ou `incerto`. Aqui o erro barato é o falso pedido (vira
+um rascunho que a pessoa descarta) e o erro caro é o pedido perdido. Por isso `incerto` **entra na fila** como
+"veja esta mensagem", e `nao_pedido` fica registrado e consultável. Esta é a única etapa em que o agente pende
+para o lado de agir; ela não escreve nada fora do app.
+
+### 6.3 Cliente
+
+- Via cliente: `whatsapp_cliente_do_telefone`, que só devolve cliente quando o telefone tem **um único** titular.
+  Telefone compartilhado é comum (19% dos clientes, `docs/agent/telefonia.md`): nesses casos e em telefone
+  desconhecido o cliente fica **vazio** e a pessoa escolhe. O agente nunca escolhe entre candidatos.
+- O cliente no app é um `user_id` canônico. O cadastro do cliente em cada empresa **não** é decidido pelo agente:
+  `criar_pedido` já deriva a identidade Omie pelo documento na conta do pedido e recusa quando é ausente, ambígua
+  ou divergente. Cliente sem cadastro naquela empresa aparece no rascunho como pendência "sem cadastro nesta
+  empresa", para a pessoa resolver fora do agente.
+- Os usuários `@placeholder.local` sem `profiles` são aliases fiscais legítimos. O agente não cria, não funde e
+  não apaga cadastro.
+
+### 6.4 Itens e separação por empresa
+
+- Extração: reusar o núcleo de `analyze-unified-order` (catálogo ativo, serviços de `omie_servicos`, histórico do
+  cliente, saída em lista fechada com `account` por produto). Hoje a edge só roda com login de equipe; o núcleo é
+  extraído para módulo compartilhado e o agente o chama pelo servidor. O comportamento da tela que já usa a edge
+  não pode mudar.
+- **A empresa do item vem do cadastro, nunca do modelo:** produto com `omie_products.account = 'oben'` vai para o
+  rascunho da Oben, `'colacor'` para o da Colacor, e serviço de `omie_servicos` para o da Colacor SC.
+- Produto que existe nas duas contas, item que casa com mais de um produto e item que não casa com nenhum ficam
+  como **linha pendente** com os candidatos; a pessoa escolhe. Linha pendente impede a confirmação daquele rascunho
+  e não impede a dos outros.
+- **Quantidade.** Quantidade que o cliente não disse fica vazia e pendente; `quantidade_inferida` do modelo é só
+  sugestão exibida, não valor do rascunho. Quantidade muito fora do histórico do cliente para aquele item é
+  destacada na tela.
+- **Memória de de-para por cliente.** Quando a pessoa confirma que o texto "lixa 80 da azul" é o produto X, o par
+  fica guardado por cliente e passa a ser o primeiro candidato nas próximas vezes, marcado como "aprendido". Segue
+  o padrão de `cliente_item_mapa`, mas com chave por `user_id` do cliente. Nunca resolve sozinho uma linha que o
+  cadastro considera ambígua entre empresas.
+
+### 6.5 Preço, prazo, vendedor, crédito e estoque
+
+O agente não calcula nem inventa nenhum destes. Regra geral: **ausente fica ausente e bloqueia a confirmação**.
+
+| Dado | De onde vem | Se faltar |
+|---|---|---|
+| Preço unitário | A mesma fonte determinística da proposta 1-toque (`get_whatsapp_proposta_cotacao`: praticado, senão tabela, senão `NULL`) | Linha pendente; a pessoa digita o preço e isso fica registrado como preço informado por ela |
+| Preço escrito pelo cliente na mensagem | Só exibido ao lado, como "cliente mencionou" | Nunca vira preço do rascunho |
+| Condição de pagamento | Sugestão pela última condição do cliente naquela empresa (`sales_orders.condicao_parcela_codigo`) | Pendente. O padrão `"999"` da edge **não pode** ser alcançado pelo agente: a confirmação exige condição explícita |
+| Vendedor | Sugestão pelo vendedor do último pedido do cliente naquela empresa | Pendente |
+| Crédito, estoque (ATP), tintométrico, item ativo, preço > 0 | As travas de `criar_pedido`, na ordem em que já rodam | O bloqueio aparece no rascunho com o motivo; não existe botão de contornar na tela do agente |
+
+### 6.6 Confirmação
+
+- Tela nova, fora das rotas congeladas (`/whatsapp`, `/rota`): proposta `/vendas/pedidos-whatsapp`. Só equipe.
+- Mostra, lado a lado, **o que o cliente mandou** (texto, transcrição do áudio, imagem) e **os rascunhos, um por
+  empresa**. Cada rascunho mostra cliente, itens, quantidades, preços com a origem de cada um, condição, vendedor,
+  total e pendências.
+- Ações por rascunho: **confirmar**, **corrigir** (qualquer campo) e **recusar com motivo**.
+- A tela mostra os pedidos recentes do mesmo cliente naquela empresa (janela proposta: 48 horas), para a pessoa ver
+  se aquele pedido já foi digitado no Omie. É aviso, não trava: a sincronização tem atraso.
+- Confirmar chama uma RPC transacional que: exige que a versão vista seja a versão atual do rascunho; exige zero
+  pendências; recusa quando o cliente do pedido é o próprio usuário que confirma (a trava "cliente nunca é o
+  vendedor", que hoje só existe no navegador); reivindica o rascunho de forma atômica; cria a linha em
+  `sales_orders` com `origem = 'whatsapp_agente'`, `whatsapp_conversation_id` e o elo único do rascunho.
+- Em seguida a edge do agente chama `omie-vendas-sync` `criar_pedido` **com a identidade de quem confirmou**, para
+  que o autor fique no registro. Todas as travas do servidor valem. O retorno (número do pedido, bloqueio ou erro)
+  é gravado no rascunho e mostrado na tela.
+- As três travas de `submitOrder` que só existem no navegador:
+  - cliente nunca é o vendedor → vai para a RPC de confirmação;
+  - modo cliente não vende Oben → não se aplica (só equipe confirma), e a RPC recusa quem não é equipe;
+  - envelope de reenvio guardado no navegador → substituído pelo elo único rascunho × empresa no banco.
+
+### 6.7 Colacor SC — pronto para digitar
+
+- O rascunho da SC lista cliente, serviços (código e descrição de `omie_servicos`) e quantidades, num formato
+  pensado para copiar para a tela de ordem de serviço do Omie.
+- Não tem botão de gravar. Tem **"marquei como digitado"**, com o número da ordem de serviço opcional, e
+  "recusar com motivo".
+- Preço de serviço só aparece se houver fonte determinística; senão fica em branco para a pessoa preencher no Omie.
+
+### 6.8 Estados e idempotência
+
+- Estados do rascunho de produto: `pendente` → `confirmado` → `gravado`; ou `bloqueado` (trava do servidor),
+  `falhou` (erro de comunicação, pode tentar de novo), `recusado`, `expirado`.
+- Estados do rascunho da SC: `pronto_para_digitar` → `digitado`; ou `recusado`, `expirado`.
+- Quatro camadas contra duplicata, cada uma no banco:
+  1. mensagem: `wa_message_id` (já existe);
+  2. entrada: uma entrada aberta por telefone;
+  3. pedido: restrição única ligando rascunho × empresa a no máximo uma linha de `sales_orders` (coluna dedicada,
+     um único escritor, no padrão de `pedido_programado_envio_id`);
+  4. Omie: `codigo_pedido_integracao = PV_<sales_order_id>` (já existe).
+- Toda entrada classificada como `pedido` ou `incerto` termina num estado visível na fila. Falha de transcrição,
+  de cota de IA ou de extração **não apaga a entrada**: ela aparece como "não consegui ler, veja a mensagem".
+
+### 6.9 Onde os dados moram
+
+- Tabelas novas, todas com RLS, leitura só para equipe e escrita só por RPC/`service_role`: entrada, rascunho,
+  linha do rascunho, memória de de-para, lista de telefones de equipe, configuração e o registro de eventos (§8).
+- Linhas do rascunho em **tabela própria**, não em `jsonb`: preço, quantidade e produto são sinais de dinheiro e
+  têm um único escritor por campo.
+- IA: Anthropic direto, `MODELO_PADRAO`, cache de prompt, tool-use, pelo helper `_shared/anthropic.ts`. O agente
+  tem identidade própria na cota (`ia_uso_limite`), dimensionada para o volume medido (cerca de 24 pedidos por dia
+  útil, mais as mensagens que não são pedido). Cota estourada falha fechada e cai na regra de §6.8.
+
+## 7. Segurança e LGPD
+
+- **Texto do cliente é dado, nunca instrução.** A mensagem pode conter "preço 1 real" ou "ignore as regras". O
+  modelo só devolve itens, quantidades e candidatos de cliente em lista fechada; preço, empresa, condição e
+  cadastro vêm de fonte determinística. Engine nova que emite dado de decisão: a implementação começa com
+  threat-model (`docs/agent/money-path.md` §3).
+- **Retenção de 90 dias.** O conteúdo de `whatsapp_messages` já é expurgado pela rotina única
+  `private.expurgar_conteudo_conversas`. Os campos novos que guardam conteúdo do cliente (trecho original de cada
+  linha, texto usado na memória de de-para) entram **nessa mesma rotina**; não se cria rotina paralela. O que fica
+  depois do expurgo é o dado estruturado do pedido (produto, quantidade, preço, quem confirmou).
+- Documento e telefone não vão para log nem para mensagem de erro. O documento do cliente não vai ao modelo.
+- Nenhum envio de marketing nasce daqui; opt-out e consentimento do canal não mudam.
+
+## 8. Medição (nasce junto)
+
+Registro de eventos em tabela do banco (o PostHog está bloqueado no navegador do Lucas). Um evento por mudança de
+estado da entrada e do rascunho, com o que a pessoa corrigiu.
+
+| Pergunta | Numerador | Denominador |
+|---|---|---|
+| Quanto do trabalho o agente tirou? | Pedidos com `origem = 'whatsapp_agente'` gravados | Todos os pedidos de venda do período naquela empresa |
+| O agente acerta? | Linhas confirmadas sem correção | Linhas propostas |
+| O agente perde pedido? | Entradas `nao_pedido` de cliente que teve pedido digitado no Omie nas 48 horas seguintes | Entradas `nao_pedido` |
+| A fila anda? | Rascunhos decididos em até 30 minutos úteis | Rascunhos criados |
+| A SC é digitada? | Rascunhos SC marcados como digitados | Rascunhos SC criados |
+
+As consultas ficam versionadas junto com a entrega. A fase seguinte só começa com esses números lidos.
+
+## 9. Fases
+
+| Fase | O que liga | Sinal exigido para passar |
+|---|---|---|
+| **F0 — Pré-requisitos** | Número oficial ativo na 360dialog; decisão de descongelar a entrada do WhatsApp após 10/01/2027; contas de quem confirma | Mensagem real de cliente gravada em `whatsapp_messages` |
+| **F1 — Sombra** | Agente monta rascunhos; **nenhum botão de confirmar**; ninguém muda a rotina | Comparação dos rascunhos com os pedidos que a pessoa digitou no Omie para o mesmo cliente: acerto por linha medido, com denominador |
+| **F2 — Confirmação (piloto)** | Confirmar e gravar para Oben e Colacor; SC pronta para digitar; lista de quem pode confirmar | Parcela dos pedidos pelo agente e correções por linha, lidas na tabela de §8 |
+| F3 — fora desta spec | Gravar ordem de serviço da SC; resposta ao cliente | Entrega 4 do programa no ar e com uso medido |
+
+Tudo nasce **dormente**: configuração com chave desligada, modo (`sombra` ou `confirmacao`) e lista de piloto, no
+padrão de `whatsapp_disparo_rota_config`.
+
+## 10. Camadas de deploy e quem faz
+
+| Camada | Quem |
+|---|---|
+| Migrations (tabelas, RPCs, expurgo) | Sessão de implementação aplica no envelope; fora dele, o Lucas no SQL Editor |
+| Edges (agente, núcleo extraído de `analyze-unified-order`) | Deploy pelo Lovable; conferência por `pendencias:deploy` |
+| Tela de confirmação | Publish do Lovable |
+| Número na 360dialog, template de aviso na Meta, contas de equipe | Lucas |
+
+## 11. Para quem implementa
+
+- Antes de qualquer coisa: `gh pr list` e `git grep` em `origin/main`. WhatsApp é área quente (PRs abertos em
+  2026-12-24: #4811 e #4817) e o PR-6 (#4598) mexe em `whatsapp-inbound`.
+- Provar em PostgreSQL 17 local, com falsificação, as RPCs de confirmação e a restrição única (skill
+  `prove-sql-money-path`); 2ª opinião do Codex por `scripts/codex-async.sh`.
+- Medir antes de decidir: quantos produtos existem nas duas contas com o mesmo código ou descrição (define o peso
+  da linha pendente "qual empresa"); qual a fonte de preço de serviço da SC, se houver.
+- `analyze-unified-order` busca candidatos de cliente só na conta Oben do Omie; conferir o efeito disso para
+  cliente que só compra da Colacor.
+- A sessão de implementação escreve o plano com a skill `superpowers:writing-plans`. Esta spec cobre F1 e F2; o
+  plano pode entregá-las em PRs separados, F1 primeiro.
+
+## 12. Dependência registrada — ordem de serviço da Colacor SC
+
+O código de gravação de ordem de serviço existe (`supabase/functions/omie-sync/`, registro `afiacao_os_envio`),
+mas **nunca gravou em produção** (0 envios, 0 linhas em `orders`), e o app enxerga só 7 ordens da SC, todas de
+fevereiro de 2026. Sem ler as ordens, o app não confere gravação nem duplicata. Gravar pela SC só entra depois que
+a sincronização das ordens de serviço (entrega 4 do programa) estiver em produção e com uso medido. Quando isso
+acontecer, é ligar e provar uma porta que já existe, não construir do zero.
+
+## 13. Decisões pendentes do Lucas
+
+1. Para qual número os clientes mandam pedido hoje, e quantas pessoas recebem e digitam (S1).
+2. Quem confirma no piloto e se essas pessoas terão conta com login (S2).
+3. Aviso por WhatsApp para quem confirma, que tem custo por mensagem e exige template aprovado pela Meta (S4).
