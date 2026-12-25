@@ -42,8 +42,10 @@ export const respostaSonda = criarRespostaSonda("sayerlack-captura-precos");
  *
  * `v1.7-espera-preco`: espera o preço MAIOR que zero ("0,0000" passava como pronto), registra as células lidas e só grava
  * preço cuja conta fecha para UMA embalagem.
+ *
+ * `v1.8-segura-worker`: a captura completa passa dos 150s do gateway; o waitUntil mantém o worker vivo até gravar.
  */
-export const VERSAO = "v1.7-espera-preco";
+export const VERSAO = "v1.8-segura-worker";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

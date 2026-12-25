@@ -23,3 +23,13 @@ describe('edge sayerlack-captura-precos: sem caminho até o Efetivar', () => {
     }
   });
 });
+
+// Fulls de jul/ago/out/dez de 2026 morreram aos 150s do gateway com o run preso em 'running' e 0 preço gravado.
+describe('edge sayerlack-captura-precos: worker vivo até gravar', () => {
+  it('entrega ao waitUntil o MESMO trabalho que a resposta aguarda', () => {
+    const fim = readFileSync(EDGE, 'utf8').split('const trabalho = processar();')[1];
+    expect(fim, 'o processamento precisa sair numa promise única').toBeDefined();
+    expect(fim).toMatch(/^\s*if \(!segurarWorker\(trabalho\)\)/);
+    expect(fim).toMatch(/return await trabalho;\s*\}\);\s*$/);
+  });
+});
