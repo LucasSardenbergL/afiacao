@@ -1,0 +1,4 @@
+# Histórico forjável: cancelar de novo um pedido já cancelado trocava autor, data e motivo; e quem escrevia logado mandava o
+# created_at que quisesse em 4 tabelas. 24 casos por rodada (furos, primeiro cancelamento e vetos, escrita do servidor,
+# tabela sem a coluna); corpos de produção antes, migration 2x, 2 recusas da PRE, 3 da PÓS e 7 sabotagens.
+db/test-historico-forjavel-cancelamento-created-at.sh 15
