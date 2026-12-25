@@ -606,6 +606,8 @@ acontecer, é ligar e provar uma porta que já existe, não construir do zero.
   - P2: onde mora de fato a janela de 180 dias; leitura de praticado própria para o servidor; faixa de margem
     com quatro valores; um envelope por empresa assumido; reenvio usa o recibo congelado; transportadora do
     cadastro; duas permissões.
+- **A v3 foi aprovada pelo Lucas no chat em 2026-12-25**, ciente de que ela troca o clique por linha do preço de
+  tabela pela paridade com a tela e de que só o dono resolve um envio pendente.
 - **A v3 não foi relida por revisor independente.** Duas rodadas seguidas reprovaram no detalhe do contrato do
   recibo; a implementação deve começar pela tabela decisão → ação e pela tabela de transições, e passar pelo
   Codex antes do código.
