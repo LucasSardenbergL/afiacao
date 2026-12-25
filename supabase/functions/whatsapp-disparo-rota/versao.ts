@@ -27,7 +27,7 @@ export const respostaSonda = criarRespostaSonda("whatsapp-disparo-rota");
 // cidade que não grava na vaga para o lote.
 // v1.10 (2026-12-24, revisão do Fable sobre a fila) — no envio real, quem não tem aceite de ofertas é pulado antes de cotar;
 // na simulação vai para o fim, cotado. Pulados e adiados gravados em lote; o orçamento de tempo conta desde o início.
-export const VERSAO = "v1.10-aceite-antes-de-cotar";
+export const VERSAO = "v1.11-humano-so-master";
 
 /** O que um disparo (não-sonda) faz — citado no erro de sonda ambígua. */
 export const EFEITO =

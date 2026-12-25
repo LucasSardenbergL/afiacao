@@ -13,6 +13,7 @@
 // 'simulado' com o motivo. Toda decisão vai ao ledger whatsapp_disparo_rota_log. Lógica pura: plano.ts.
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff, corsHeaders } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { FalhaLeituraCritica, exigirLeitura } from "../_shared/leitura-critica.ts";
 import { fetchAll } from "../_shared/paginate.ts";
 import { somarDias } from "../_shared/hoje-sp.ts";
@@ -615,6 +616,9 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
   const auth = await authorizeCronOrStaff(req);
   if (!auth.ok) return auth.response;
+  // Humano só master (P2 da revisão dos lotes 8 a 11, 25/12/2026): nenhuma tela chama; o cron segue passando.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, "disparar o WhatsApp da rota");
+  if (recusaMaster) return recusaMaster;
 
   // ⚠️ SONDA ANTES de qualquer efeito: corpo lido UMA vez (ver versao.ts / _shared/sonda-versao.ts).
   // JSON ilegível vira `undefined` (não `{}`): um comando ilegível é RECUSADO, nunca vira lote real.
