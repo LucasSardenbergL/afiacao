@@ -46,6 +46,6 @@ Revisor adversarial em contexto separado (Fable), com leitura de produção: nen
 
 | Camada | Estado |
 |---|---|
-| Migrations `20261225140000` e `20261225140100` | Pendentes de aplicação |
+| Migrations `20261225140000` e `20261225140100` | Aplicadas em produção em 25/12/2026 por `bun run db:aplicar`, com ensaio antes (recibos #2146 e #2148). Conferidas por `psql-ro` em outra conexão: trava de leitura nas 7 tabelas, `fin_alertas` com UPDATE só nas 5 colunas e service_role intacto, 6 policies de escrita dos buckets só com master e as 2 de leitura ainda com a equipe |
 | 8 funções de servidor | Pendentes de deploy |
 | Publish | Não precisa: nenhuma tela mudou |
