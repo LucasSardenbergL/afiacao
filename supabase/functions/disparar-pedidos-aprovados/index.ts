@@ -1129,8 +1129,11 @@ async function persistirDesfechoDoOmie(
 /**
  * Trava da compra em dobro: pedido em falha_envio cujos itens já estão em pedido mais novo não volta a ser enviado.
  * `null` = pode seguir. Fail-CLOSED: sem resposta clara do banco, não envia.
- * v1.24: roda TRÊS vezes — no início do run e de novo colada em cada efeito irreversível (envio ao portal, IncluirPedCompra).
+ * v1.24: roda no início do run e de novo colada em cada efeito irreversível que o run alcança (envio ao portal, IncluirPedCompra).
  * Entre a primeira e o efeito cabem minutos (pedidos anteriores do run, espera do portal), e a recompra pode nascer ali.
+ * v1.25: quem sabe se o pedido ainda é falha_envio é o BANCO (a RPC só bloqueia nesse status). `p.status` é do início do run:
+ * outro disparo do mesmo pedido pode tê-lo levado a falha_envio depois. O atalho por ele fica só no laço inicial, onde é fresco.
+ * O que sobra: o envio ao portal roda em background por dezenas de segundos depois da pergunta, e lá ninguém pergunta de novo.
  * Pedido que o portal já aceitou volta livre da RPC, de propósito: a compra já existe na fábrica e o PO tem de ser criado.
  */
 async function barrarRecomprado(
@@ -1139,8 +1142,10 @@ async function barrarRecomprado(
   modo: "dry_run" | "producao",
   parcial: Partial<ProcessResult> = {},
 ): Promise<ProcessResult | null> {
-  if (p.status !== "falha_envio") return null;
-  const base = { ...parcial, pedido_id: p.id, fornecedor: p.fornecedor_nome, valor: p.valor_total, canal: p.canal_pedido ?? "—" };
+  const base = {
+    ...parcial, pedido_id: p.id, fornecedor: p.fornecedor_nome, valor: p.valor_total,
+    canal: parcial.canal ?? p.canal_pedido ?? "—",
+  };
   const { data: linhas, error: recErr } = await db.rpc("reposicao_falha_recomprada", { p_pedido_ids: [p.id] });
   let v: VereditoRecompra = recErr
     ? { tipo: "nao_conferido", motivo: mensagemDeErro(recErr) ?? "sem mensagem" }
@@ -1156,7 +1161,8 @@ async function barrarRecomprado(
       const r = await conciliarCanceladoNoPortalPorConsulta(
         db, p.id, modo, getOmieCreds(p.empresa),
         { ...base, status_final: "", pedidos_novos: v.pedidosNovos, recompra_com_disparo_pendente: true },
-        {}, String(pend.disparo_claim_em), "recomprado",
+        p.override_minimo ? { override_minimo: true, override_minimo_por: p.override_minimo_por ?? null } : {},
+        String(pend.disparo_claim_em), "recomprado",
       );
       console.warn(`[disparar-pedidos] Pedido ${p.id}: ${r.erro ?? r.aviso}`);
       return r;

@@ -30,7 +30,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "credito-fila-recomendar": "bb3078fa7db18ea9071dd7ae70d57f3fdbee9e9746cfbdafea4959632d3fef65",
   "credito-ia-avaliar": "e720434bdbf951aa6360ef8af93d565e21d561baf03f24e608eae2f7c1bcf776",
   "desligar-funcionario": "784107f51a46be9aeb007c4a9c2e9ec156c0baacb63dfc56d4d4e7047af90286",
-  "disparar-pedidos-aprovados": "d73c1936842bcf93eaf6c890be7a50187855d74f62d64a72a9809e3ab04ed5ef",
+  "disparar-pedidos-aprovados": "553bc1aa081c4dfe95e49a83411fa4c213b8280fc08b30e99dba0ba471b519cc",
   "dispatch-notifications": "1128db7705fcab5998034aef7f7a3a1cebc297c65ac58894ea998892866f9cbe",
   "elevenlabs-scribe-token": "b2aade1fe56a14d70f0767e3abfe54ad3fed0608cedf22c76db74f569f2c23d9",
   "elevenlabs-transcribe": "c61046b0523d8e2196fd8eda02e4238040180b1a14be68aab4ca5135fbcbb0e0",
