@@ -255,12 +255,13 @@ describe('o repo', () => {
     // nem o contrafactual a traz de volta.
     // A 20261001014210 (universo de pedidos) recria get_regua_preco POR CIMA da FIX e herda o hoje de SP; a
     // 20261015221700 (falha honesta do cursor de vendas) faz o mesmo com vendas_sync_semear_janela, e a
-    // 20261019225545 (guard de CNPJ alfanumérico) com radar_atribuir_tarefa. No contrafactual elas saem
+    // 20261019225545 (guard de CNPJ alfanumérico) com radar_atribuir_tarefa; a 20261225130000 (trava de mês
+    // fechado confere OLD e NEW, #4806) com fin_period_lock_trigger. No contrafactual elas saem
     // juntas, senão o corpo não volta cru (a última a recriar vence).
     const SUCESSORAS = [
       'supabase/migrations/20261001014210_universo_pedidos_preco.sql',
       'supabase/migrations/20261015221700_vendas_sync_cursor_falha_honesta.sql',
-      'supabase/migrations/20261019225545_radar_rpcs_cnpj_alfanumerico.sql',
+      'supabase/migrations/20261019225545_radar_rpcs_cnpj_alfanumerico.sql',      'supabase/migrations/20261225130000_fin_period_lock_confere_old_e_new.sql',
     ];
     const semFix = REPO.arquivos.filter((a) => a.caminho !== FIX && !SUCESSORAS.includes(a.caminho));
     const v = veredito(analisar(semFix, await corposCedendo(semFix)), true);
