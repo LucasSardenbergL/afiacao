@@ -35,7 +35,7 @@ export function textoRecomprado(r: Pick<Recompra, 'pedidosNovos'>): string {
 
 /** Recomprado, mas um disparo anterior ficou sem desfecho: a edge só consulta o Omie, e o banco recusa o cancelamento. */
 export const AVISO_DISPARO_PENDENTE =
-  'Um disparo anterior ficou sem resposta e o Omie pode ter este pedido. "Conferir no Omie" só consulta: se existir, registra; nunca cria outro';
+  'Um disparo anterior ficou sem resposta e o Omie pode ter este pedido. "Conferir no Omie" só consulta: se existir, registra; se não existir, libera o cancelamento; nunca cria outro';
 
 /** Travas dos pedidos em falha das listas da tela. A chave fica sob 'pedidos-ciclo': toda ação da tela a invalida. */
 export function useFalhasRecompradas(pedidos: readonly { id: number; status: string }[]): Record<number, Recompra> {

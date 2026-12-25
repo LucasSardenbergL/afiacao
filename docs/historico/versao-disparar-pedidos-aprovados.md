@@ -98,4 +98,10 @@ não criou nada, comprava em dobro. Agora, recomprado + pendência ⇒ SÓ `Cons
 e avisa que os itens também estão no pedido novo; não achou ou erro, `nao_disparado`, nada criado e pendência aberta. Sem
 recompra, a recuperação por `IncluirPedCompra` segue igual. Resposta ganha `recompra_com_disparo_pendente`. Banco: migration
 20261224233000 (sem ela a RPC responde "livre" e o comportamento é o da v1.21; com ela e a edge v1.21, recusa sem consultar).
+
+`v1.23-recomprada-encerra-sem-po` (2026-12-24): na consulta do recomprado, a negativa do Omie que cita este `AFI-<id>` encerra a
+pendência por `reposicao_encerrar_disparo_sem_po` e o desfecho vira `recomprado_em_outro_pedido` (dá para cancelar). O banco recusa
+o encerramento se houve atividade nos últimos 15 min (`recompra_aguarda_prazo`). Corpo ganha `so_consulta`, do botão "Conferir no
+Omie": exige `pedido_id`, nunca chega ao `IncluirPedCompra` e alcança a recusa definitiva do portal; sem recompra responde
+`consulta_sem_recompra`. Banco: migration 20261224235500 (sem ela a RPC não existe e a pendência só continua aberta).
 ```

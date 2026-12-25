@@ -1,0 +1,3 @@
+# Saídas da trava da falha recomprada: encerrar o disparo sem desfecho quando o Omie nega o PO (e só então cancelar, pela RPC real e
+# com os triggers ligados) e o retry da Sayerlack que pula o recomprado. 5 sabotagens com controle, 2 da postcondição, 1 da pré-condição.
+db/test-falha-recomprada-saidas.sh 32

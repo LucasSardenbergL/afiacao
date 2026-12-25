@@ -64,6 +64,9 @@ export interface RespostaDisparo {
   pedidos_novos?: number[] | null;
   // Edge v1.22+: recomprado com disparo anterior sem desfecho — só consultou o Omie.
   recompra_com_disparo_pendente?: number | null;
+  // Edge v1.23+: dos acima, os que o Omie negou e esperam o prazo; e o "Conferir" que não achou mais recompra.
+  recompra_aguarda_prazo?: number | null;
+  consulta_sem_recompra?: number | null;
 }
 
 // Traduz a resposta da edge disparar-pedidos-aprovados num toast.
@@ -83,6 +86,18 @@ export function interpretarRespostaDisparo(
     return {
       tone: 'error',
       message: `Pedido #${pedidoId}: o pedido de compra existe no Omie, mas não ficou registrado aqui. Confira o PC no Omie (código AFI-${pedidoId}) — um novo disparo reaproveita o mesmo código e reconcilia, não duplica`,
+    };
+  }
+  if ((data?.consulta_sem_recompra ?? 0) > 0) {
+    return {
+      tone: 'info',
+      message: `Pedido #${pedidoId}: os itens não estão mais em outro pedido. Nada foi enviado. Atualize a tela para ver a ação certa`,
+    };
+  }
+  if ((data?.recompra_aguarda_prazo ?? 0) > 0) {
+    return {
+      tone: 'info',
+      message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas houve movimento há menos de 15 minutos. Confira de novo daqui a pouco para liberar o cancelamento`,
     };
   }
   if ((data?.recompra_com_disparo_pendente ?? 0) > 0) {
@@ -345,8 +360,8 @@ export function acaoLinhaAtencao(
   /** Os itens já estão em pedido mais novo (ver ./falha-recomprada): nenhum disparo, nem o do mínimo — só cancelar. */
   recomprado = false,
 ): AcaoLinhaAtencao {
-  // Com disparo sem desfecho o banco recusa cancelar: a saída é consultar o Omie (a recusa definitiva barra antes na edge).
-  if (recomprado && p.disparo_claim_em) return p.status_envio_portal === 'erro_nao_retentavel' ? 'nenhuma' : 'conferir';
+  // Com disparo sem desfecho o banco recusa cancelar: antes, consultar o Omie. Se ele negar o PO, a pendência se encerra.
+  if (recomprado && p.disparo_claim_em) return 'conferir';
   if (recomprado) return 'cancelar';
   if (p.status_envio_portal === 'erro_nao_retentavel') {
     return podeCancelarPorRecusaDefinitiva(p) ? 'cancelar' : 'nenhuma';

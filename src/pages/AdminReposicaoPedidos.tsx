@@ -761,6 +761,28 @@ export default function AdminReposicaoPedidos() {
     },
   });
 
+  // "Conferir no Omie": a mesma edge com `so_consulta`, que nunca cria pedido de compra, nem se a recompra sumir antes do clique.
+  const conferirMutation = useMutation({
+    mutationFn: async (pedidoId: number) => {
+      const { data, error } = await supabase.functions.invoke('disparar-pedidos-aprovados', {
+        body: { empresa: EMPRESA, pedido_id: pedidoId, so_consulta: true },
+      });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: (data, pedidoId) => {
+      const { tone, message } = interpretarRespostaDisparo(data as RespostaDisparo, pedidoId);
+      if (tone === 'error') toast.error(message);
+      else if (tone === 'warning') toast.warning(message);
+      else if (tone === 'info') toast.info(message);
+      else toast.success(message);
+      queryClient.invalidateQueries({ queryKey: ['pedidos-ciclo'] });
+    },
+    onError: (e: Error) => {
+      toast.error(`Erro ao conferir no Omie: ${e.message}`);
+    },
+  });
+
   // Override do gate de mínimo de faturamento (gestor/master). Mesma edge, com ignorar_minimo.
   // Separada da dispararMutation pra não confundir o estado de loading por linha; o edge
   // reforça gestor/master no servidor (403 se não autorizado → cai no onError).
@@ -789,12 +811,15 @@ export default function AdminReposicaoPedidos() {
   // linha trava enquanto qualquer disparo daquele pedido está em voo.
   const disparandoLinha = (pedidoId: number) =>
     (dispararMutation.isPending && dispararMutation.variables === pedidoId) ||
+    (conferirMutation.isPending && conferirMutation.variables === pedidoId) ||
     (dispararOverrideMutation.isPending && dispararOverrideMutation.variables === pedidoId);
 
   // `mutate` é estável no TanStack Query v5 — o objeto da mutação, não.
   const { mutate: dispararPedido } = dispararMutation;
   const { mutate: dispararPedidoOverride } = dispararOverrideMutation;
+  const { mutate: conferirPedido } = conferirMutation;
   const disparar = useCallback((p: PedidoSugerido) => dispararPedido(p.id), [dispararPedido]);
+  const conferir = useCallback((p: PedidoSugerido) => conferirPedido(p.id), [conferirPedido]);
   const dispararIgnorandoMinimo = useCallback((p: PedidoSugerido) => dispararPedidoOverride(p.id), [dispararPedidoOverride]);
 
   const bloqueados = (pedidos ?? []).filter((p) => p.status === 'bloqueado_guardrail');
@@ -1092,7 +1117,7 @@ export default function AdminReposicaoPedidos() {
                               <XCircle className="w-4 h-4 mr-1" />Cancelar
                             </Button>
                           ) : acaoDaLinhaAtencao(p) === 'conferir' ? (
-                            <Button size="sm" variant="outline" onClick={() => dispararMutation.mutate(p.id)} disabled={disparandoLinha(p.id)}>
+                            <Button size="sm" variant="outline" onClick={() => conferirMutation.mutate(p.id)} disabled={disparandoLinha(p.id)}>
                               <Search className="w-4 h-4 mr-1" />Conferir no Omie
                             </Button>
                           ) : acaoDaLinhaAtencao(p) === 'override' ? (
@@ -1140,7 +1165,7 @@ export default function AdminReposicaoPedidos() {
           disparandoLinha={disparandoLinha}
           recompradas={recompradas}
           onCancelar={podeEscrever ? setCancelarPedido : undefined}
-          onConferir={podeEscrever ? (p) => dispararMutation.mutate(p.id) : undefined}
+          onConferir={podeEscrever ? (p) => conferirMutation.mutate(p.id) : undefined}
         />
           {poSumidoPedeAcao && poSumidoCard}
         </section>
@@ -1212,6 +1237,7 @@ export default function AdminReposicaoPedidos() {
                         onCancelar={setCancelarPedido}
                         onVerPortal={setPortalPedido}
                         onDisparar={disparar}
+                        onConferir={conferir}
                         onDispararIgnorandoMinimo={podeOverride ? dispararIgnorandoMinimo : undefined}
                         disparando={disparandoLinha(p.id)}
                         somenteLeitura={!podeEscrever}
@@ -1269,6 +1295,7 @@ export default function AdminReposicaoPedidos() {
                             onCancelar={setCancelarPedido}
                             onVerPortal={setPortalPedido}
                             onDisparar={disparar}
+                            onConferir={conferir}
                             onDispararIgnorandoMinimo={podeOverride ? dispararIgnorandoMinimo : undefined}
                             disparando={disparandoLinha(p.id)}
                             somenteLeitura={!podeEscrever}
