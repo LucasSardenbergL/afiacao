@@ -941,6 +941,8 @@ acontecer, é ligar e provar uma porta que já existe, não construir do zero.
   implementação com teste resolve: o lock trigger × cron com duas sessões, as falsificações de §11, a extração
   do núcleo com caracterização, grants por coluna, o comportamento do recibo no descarte de envelope, o celular.
   Não verificado por ele: banco vivo, `sales_order_excluir_conferido`, o ramo `afiacao`, `recibo/*`, §7.
+- **A v6 foi aprovada pelo Lucas no chat em 2026-12-25**, incluídas as duas escolhas desta sessão: "salvar como
+  orçamento" desligado na tela aberta pelo agente, e a F2a não liga se a tela não exigir condição de pagamento.
 - A segunda opinião do Codex foi **substituída pelas revisões do Fable** por decisão do Lucas (2026-12-25). O
   ritual do Codex volta a valer no código da implementação (`docs/agent/money-path.md`).
 - **RÉGUA da F2a:** (1) preço, condição, crédito e estoque são os da tela de venda, sem ramo novo; (2) o agente
