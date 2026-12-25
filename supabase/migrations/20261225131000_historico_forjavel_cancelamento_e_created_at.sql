@@ -8,6 +8,12 @@
 --    Escrita sem usuário (service_role, cron) continua como estava. acoes_execucoes não tem created_at e não muda.
 --    Limite: carteira_coverage só tem este trigger no UPDATE, então o created_at do INSERT dela segue vindo do cliente.
 --
+-- Limites do item 1 (revisão adversarial, 2026-12-25), fora desta migration:
+--   a) a trava é da RPC. Quem tem cap_compras_escrever ainda consegue UPDATE direto em pedido_compra_sugerido (policy
+--      staff_pedido_compra_sugerido_update) e trocar cancelado_por/cancelado_em. Fechar isso pede trigger na tabela.
+--   b) pedido em 'cancelado', 'expirado_sem_aprovacao' ou 'split_em_filhos' continua aceitando o cancelamento humano pela RPC
+--      (vira cancelado_humano). Já era assim; a tela não chega lá.
+--
 -- Medido em prod (psql-ro, 2026-12-25): 71 pedidos em cancelado_humano; nenhuma tela escreve created_at nessas 4 tabelas.
 -- Prova: db/test-historico-forjavel-cancelamento-created-at.sh. Molde TRAVA → PRE anti-deriva → CREATE → PÓS;
 -- predecessor = md5 do corpo vivo na PROD. Sem BEGIN/COMMIT: a transação é do executor (bun run db:aplicar).
@@ -28,7 +34,7 @@ DECLARE
   v_can text := (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.cancelar_pedido_sugerido(bigint,text,text)'));
   v_car text := (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('private.carimba_autoria()'));
 BEGIN
-  IF v_can IS NULL OR v_can NOT IN ('8f49cbaf46816002731601c2121e5e4b', '67eff91c22089b20622a1695786e5034') THEN
+  IF v_can IS NULL OR v_can NOT IN ('8f49cbaf46816002731601c2121e5e4b', '6d4ef95b20095a5571a07ee751932d64') THEN
     RAISE EXCEPTION 'PRE: cancelar_pedido_sugerido viva nao e a revisada (md5 %)', COALESCE(v_can, 'ausente');
   END IF;
   IF v_car IS NULL OR v_car NOT IN ('063917ef940cfd121be5fdd67018200b', '54330e8483cc284998678de072b66ee1') THEN
@@ -86,7 +92,7 @@ BEGIN
     RETURN jsonb_build_object('error',
       'pedido já estava cancelado' ||
       COALESCE(' por ' || NULLIF(btrim(v_canc_por), ''), '') ||
-      COALESCE(' em ' || v_canc_em::text, '') ||
+      COALESCE(' em ' || to_char(v_canc_em AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY HH24:MI'), '') ||
       ' — nada foi alterado');
   END IF;
 

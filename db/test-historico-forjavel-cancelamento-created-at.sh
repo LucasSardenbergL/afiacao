@@ -91,7 +91,7 @@ CREATE FUNCTION public.t_pedido(p_id bigint) RETURNS text LANGUAGE sql AS \$f\$
     CASE WHEN atualizado_em = now() THEN 'sim' ELSE 'nao' END)
   FROM public.pedido_compra_sugerido WHERE id = p_id \$f\$;
 -- Resposta da RPC resumida: 'ok' ou os 48 primeiros caracteres do erro (o relógio da transação vira <agora>).
-CREATE FUNCTION public.t_resp(r jsonb) RETURNS text LANGUAGE sql AS \$f\$ SELECT COALESCE(r->>'status', 'erro: ' || left(replace(r->>'error', now()::text, '<agora>'), 48)) \$f\$;
+CREATE FUNCTION public.t_resp(r jsonb) RETURNS text LANGUAGE sql AS \$f\$ SELECT COALESCE(r->>'status', 'erro: ' || left(replace(r->>'error', to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY HH24:MI'), '<agora>'), 48)) \$f\$;
 -- created_at: é o relógio da transação, o valor semeado, ou o que o cliente mandou?
 CREATE FUNCTION public.t_data(d timestamptz) RETURNS text LANGUAGE sql AS \$f\$
   SELECT CASE WHEN d = now() THEN 'agora' WHEN d = '2026-06-01 00:00+00' THEN 'semeada' WHEN d = '2020-01-01 00:00+00' THEN 'FORJADA' ELSE d::text END \$f\$;
@@ -151,7 +151,7 @@ bateria() {
 }
 
 cat > "$RODADA/esperado.txt" <<'EOF'
-canc_de_novo_nao_reescreve|erro: pedido já estava cancelado por ana em 2026-01-02 => cancelado_humano por=ana em=2026-01-02 motivo=motivo da ana portal=nao_aplicavel tocado=nao
+canc_de_novo_nao_reescreve|erro: pedido já estava cancelado por ana em 02/01/2026 => cancelado_humano por=ana em=2026-01-02 motivo=motivo da ana portal=nao_aplicavel tocado=nao
 canc_duas_vezes_seguidas|ok / erro: pedido já estava cancelado por ana em <agora> —  => cancelado_humano por=ana em=agora motivo=primeiro portal=nao_aplicavel tocado=sim
 canc_de_novo_sem_autor|erro: pedido já estava cancelado — nada foi alterado => cancelado_humano por=- em=- motivo=- portal=erro_retentavel tocado=nao
 canc_primeiro_funciona|ok => cancelado_humano por=bia em=agora motivo=motivo da bia portal=nao_aplicavel tocado=sim
