@@ -107,7 +107,12 @@ Omie": exige `pedido_id`, nunca chega ao `IncluirPedCompra` e alcança a recusa 
 
 `v1.24-recompra-rechecada` (2026-12-25): a trava da recompra rodava só no início do run, e a recompra podia nascer nos minutos até
 o envio (pedidos anteriores, espera do portal). `barrarRecomprado` roda de novo colada no envio ao portal e no claim que antecede o
-`IncluirPedCompra`; barrado ali, nada é criado e nenhuma pendência fica aberta. Sobra a janela entre essa pergunta e a chamada
-(instantes), que só uma trava no banco fecharia. Resposta ganha `recompra_liberacao_falhou` (o Omie negou, a RPC deu erro), antes
+`IncluirPedCompra`; barrado ali, nada é criado e nenhuma pendência fica aberta. Sobra a janela entre essa pergunta e o efeito:
+instantes no Omie, mas dezenas de segundos no portal Sayerlack, cujo envio roda em background depois da pergunta. Resposta ganha `recompra_liberacao_falhou` (o Omie negou, a RPC deu erro), antes
 confundido com consulta sem resposta. "Conferir no Omie" sem desfecho não gera mais e-mail de problema. Sem migration.
+
+`v1.25-recompra-status-do-banco` (2026-12-25): as perguntas coladas no portal e no Omie pulavam o pedido lido como aprovado no
+início do run; se outro disparo o levasse a `falha_envio` no meio e o motor recomprasse, passava. Agora quem diz o status é o banco:
+uma pergunta a mais por pedido aprovado, e sem resposta não envia. Barrado no meio do run, o log mantém o canal real (portal,
+simulação), e o PO achado na consulta guarda quem liberou o mínimo. Sem migration.
 ```

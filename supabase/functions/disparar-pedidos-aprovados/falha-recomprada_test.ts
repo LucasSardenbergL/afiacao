@@ -57,7 +57,7 @@ async function clicar(rpc: () => Response, pedido: Record<string, unknown> = {},
       const linha = { ...PEDIDO, ...pedido };
       return json((r.headers.get("accept") ?? "").includes("vnd.pgrst.object") ? linha : [linha]);
     }
-    if (rota === "empresa_configuracao_custos") return json([{ modo_disparo_pedidos: "producao", email_notificacoes: "" }]);
+    if (rota === "empresa_configuracao_custos") return json([{ modo_disparo_pedidos: modoCfg, email_notificacoes: "" }]);
     if (rota === "company_config") {
       return json([{ key: "reposicao_alerta_pedido_valor_minimo", value: "3000" }, { key: "reposicao_alerta_pedido_fornecedor_ilike", value: "%SAYERLACK%" }]);
     }
@@ -78,6 +78,7 @@ let relerFalha = false;
 /** Respostas do banco que levam o run até o portal e o IncluirPedCompra; vazio = o pedido para nos itens. */
 let fluxo: Record<string, unknown> = {};
 let portal = 0;
+let modoCfg = "producao";
 let encerrou: Record<string, unknown>[] = [];
 let encerrarResponde: () => Response = () => json(true);
 const CLAIM = { disparo_claim_em: "2026-12-01T12:00:00Z" };
@@ -214,6 +215,7 @@ const ATE_O_FIM: Record<string, unknown> = {
   fornecedor_omie_cache: [{ omie_codigo_cliente_fornecedor: 9, razao_social_omie: "FORN F", cnpj: null }],
   "rpc/reposicao_claim_disparo": { claimed: true, desde: new Date().toISOString() },
   "rpc/iniciar_envio_portal_pre_claim": true,
+  sync_state: [{ status: "complete", last_sync_at: new Date().toISOString() }],
   "/functions/v1/enviar-pedido-portal-sayerlack": { accepted: true },
 };
 const SAYERLACK = { fornecedor_nome: "RENNER SAYERLACK S/A", valor_total: 5000 };
@@ -263,7 +265,46 @@ teste("v1.24: a segunda conferência falha ⇒ não cria (fail-closed)", async (
   }
 });
 
-teste("v1.24: pedido aprovado (não falhou) segue sem pergunta nenhuma até o Omie", async () => {
-  const s = await ateOFim(travado, { status: "aprovado_aguardando_disparo" });
-  igual([s.perguntas, s.corpo.disparados], [0, 1], "fluxo normal intocado");
+const APROVADO = { status: "aprovado_aguardando_disparo" };
+teste("v1.25: pedido aprovado segue até o Omie; quem confirma que ele não falhou é o banco", async () => {
+  const s = await ateOFim(livre, APROVADO);
+  igual([s.perguntas, s.corpo.disparados], [1, 1], "uma pergunta, colada no Omie");
+});
+
+teste("v1.25: lido como aprovado, falhou por outro disparo e foi recomprado ⇒ nada criado", async () => {
+  const s = await ateOFim(travado, APROVADO);
+  igual([s.omie, s.escritas.includes("POST rpc/reposicao_claim_disparo"), s.corpo.disparados], [[], false, 0], "o status velho não libera o Omie");
+  igual([s.corpo.recomprado_em_outro_pedido, s.corpo.pedidos_novos], [1, [777]], "resposta");
+  const p = await ateOFim(travado, { ...APROVADO, ...SAYERLACK });
+  igual([portal, p.corpo.recomprado_em_outro_pedido], [0, 1], "nem o portal");
+});
+
+const COM_PROTOCOLO = { ...SAYERLACK, portal_protocolo: "123456", status_envio_portal: "sucesso_portal", condicao_origem: "portal" };
+teste("v1.25: Sayerlack com protocolo: livre cria o PO sem reenviar ao portal; banco sem resposta não cria", async () => {
+  const s = await ateOFim(livre, COM_PROTOCOLO);
+  igual([s.omie.filter((c) => c.startsWith("IncluirPedCompra")).length, portal, s.perguntas], [1, 0, 3], "PO criado na terceira pergunta");
+  const f = await ateOFim(mudaNa(3, () => json({ message: "boom" }, 500)), COM_PROTOCOLO);
+  igual([f.omie, f.corpo.nao_disparados], [[], 1], "a terceira pergunta também é fail-closed");
+  igual((resultado(f) as { protocolo_portal?: string }).protocolo_portal, "123456", "o log leva o protocolo da fábrica");
+  igual((resultado(f) as { canal?: string }).canal, "portal_sayerlack", "e o canal de verdade");
+});
+
+teste("v1.25: dry_run também cria no Omie, então também é barrado", async () => {
+  modoCfg = "dry_run";
+  try {
+    igual((await ateOFim(livre)).omie.filter((c) => c.startsWith("IncluirPedCompra")).length, 1, "controle: dry_run cria");
+    const s = await ateOFim(mudaNa(2, travado));
+    igual([s.omie, resultado(s).status_final], [[], "recomprado_em_outro_pedido"], "barrado");
+    igual((resultado(s) as { canal?: string }).canal, "DRY_RUN_OMIE_APENAS", "o log diz que era simulação");
+  } finally {
+    modoCfg = "producao";
+  }
+});
+
+teste("v1.25: PO achado na consulta guarda quem liberou o mínimo", async () => {
+  const achou = () => json({ cabecalho_consulta: { nCodPed: 9001, cNumero: "123" } });
+  const s = await clicar(travado, { ...CLAIM, override_minimo: true, override_minimo_por: "chefe" }, {}, achou);
+  const canal = s.patch.resposta_canal as Record<string, unknown>;
+  igual([canal.override_minimo, canal.override_minimo_por], [true, "chefe"], "marca preservada");
+  igual("override_minimo" in ((await clicar(travado, CLAIM, {}, achou)).patch.resposta_canal as object), false, "sem liberação, sem marca");
 });
