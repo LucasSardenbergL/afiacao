@@ -239,6 +239,7 @@ restaura
 # sabota <rótulo> <expressão sed> <casos que devem ficar vermelhos> [sem-antigos]
 sabota() {
   local rotulo="$1" expr="$2" devem="$3" modo="${4:-}" arq="$RODADA/sab.sql"
+  # shellcheck disable=SC2016  # o \$function\$ é texto literal do SQL, não variável do shell
   sed -n '/^CREATE OR REPLACE FUNCTION private.carimba_autoria/,/^\$function\$;/p' "$MIG" > "$RODADA/orig.sql"
   [ -s "$RODADA/orig.sql" ] || { echo "  ❌ $rotulo — não achei o corpo na migration"; FAIL=$((FAIL+1)); return; }
   sed "$expr" "$RODADA/orig.sql" > "$arq"
