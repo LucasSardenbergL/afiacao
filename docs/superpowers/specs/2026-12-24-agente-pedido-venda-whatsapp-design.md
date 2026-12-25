@@ -859,6 +859,8 @@ acontecer, é ligar e provar uma porta que já existe, não construir do zero.
   entrada com as duas contas; carrinho vazio; o que do núcleo de extração não se reaproveita; medição
   deduplicada; limiar da Sombra refeito; rótulos de F2b nas seções herdadas. Não verificado por ela: banco vivo,
   `/sales/new` no celular, se a tela exige condição de pagamento, o formato do webhook em Coexistência.
+- **A v5 foi aprovada pelo Lucas no chat em 2026-12-25**, incluídas as duas escolhas desta sessão: uma ida à tela
+  por entrada com Oben e Colacor juntas, e envelope pendente do mesmo cliente recusa abrir o rascunho.
 - **A v5 não foi relida por revisor independente**, e o Codex continua pendente.
 - **RÉGUA da F2a:** (1) preço, condição, crédito e estoque são os da tela de venda, sem ramo novo; (2) o agente
   nunca chama `criar_pedido`; (3) cada rascunho × conta gera no máximo uma linha de `sales_orders`, inclusive
