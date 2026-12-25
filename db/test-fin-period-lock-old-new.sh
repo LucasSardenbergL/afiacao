@@ -10,6 +10,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PGVER=17
 LOCALE_TESTE="${LOCALE_TESTE:-C}"; export LC_ALL="$LOCALE_TESTE" LANG="$LOCALE_TESTE"
+# shellcheck disable=SC1091  # o gate roda sem -x; o helper é versionado ao lado, em db/lib/
 . "$REPO_ROOT/db/lib/pg-harness.sh"
 RODADA="$(mktemp -d /tmp/fin-period-lock.XXXXXX)"; DATA="$RODADA/data"; PORT="${PORT_TESTE:-5496}"
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$RODADA"; }
@@ -186,6 +187,7 @@ PASS=0; FAIL=0
 # confere <rótulo> <arquivo> <casos que DEVEM divergir do esperado, separados por espaço (vazio = nenhum)>
 confere() {
   local rotulo="$1" arq="$2" devem divergiram
+  # shellcheck disable=SC2086  # a divisão em palavras é o que se quer: $3 é a lista de casos separada por espaço
   devem="$(printf '%s\n' $3 | sed '/^$/d' | sort | tr '\n' ' ')"
   [ "$(wc -l < "$arq" | tr -d ' ')" = "$(wc -l < "$RODADA/esperado.txt" | tr -d ' ')" ] || { echo "  ❌ $rotulo — a bateria não rodou inteira"; FAIL=$((FAIL+1)); return; }
   divergiram="$({ diff "$RODADA/esperado.txt" "$arq" || true; } | sed -n 's/^> \([^|]*\)|.*/\1/p' | sort | tr '\n' ' ')"
@@ -227,8 +229,10 @@ fi
 # sabota <rótulo> <expressão sed> <casos que devem ficar vermelhos>
 sabota() {
   local rotulo="$1" expr="$2" devem="$3" arq="$RODADA/sab.sql"
-  sed -n '/^CREATE OR REPLACE FUNCTION/,/^END \$function\$;/p' "$MIG" | sed "$expr" > "$arq"
-  if sed -n '/^CREATE OR REPLACE FUNCTION/,/^END \$function\$;/p' "$MIG" | cmp -s - "$arq"; then
+  # shellcheck disable=SC2016  # o $function$ é texto do SQL, não variável do shell: aspas simples de propósito
+  sed -n '/^CREATE OR REPLACE FUNCTION/,/^END \$function\$;/p' "$MIG" > "$RODADA/orig.sql"
+  sed "$expr" "$RODADA/orig.sql" > "$arq"
+  if cmp -s "$RODADA/orig.sql" "$arq"; then
     echo "  ❌ $rotulo — a sabotagem não alterou o corpo (sed sem efeito)"; FAIL=$((FAIL+1)); return
   fi
   P -q -f "$arq" >/dev/null
