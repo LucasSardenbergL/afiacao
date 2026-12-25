@@ -131,3 +131,15 @@ describe('ItensPreviewLinha', () => {
     });
   });
 });
+
+describe('ItensPreviewLinha — ordem', () => {
+  it('ordena por valor ANTES do corte: o item mais caro aparece mesmo sendo o último cadastrado', async () => {
+    const itens = Array.from({ length: 60 }, (_, i) => item({ id: i + 1, sku_codigo_omie: `S${i + 1}`, sku_descricao: `Item ${i + 1}` }));
+    itens[59] = item({ id: 60, sku_codigo_omie: 'S60', sku_descricao: 'O mais caro', preco_unitario: 999 });
+    resposta = { data: itens, error: null };
+    renderPrevia();
+    await screen.findByText('O mais caro');
+    expect(screen.getAllByRole('listitem')[0].textContent).toContain('O mais caro');
+    expect(screen.getAllByRole('listitem')).toHaveLength(50);
+  });
+});
