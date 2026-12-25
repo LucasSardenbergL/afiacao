@@ -35302,6 +35302,10 @@ export type Database = {
         Args: { p_empresa?: string }
         Returns: number
       }
+      reposicao_encerrar_disparo_sem_po: {
+        Args: { p_fault: string; p_pedido_id: number; p_pendente_desde: string }
+        Returns: boolean
+      }
       reposicao_encerrar_recusas_definitivas: {
         Args: { p_dias?: number }
         Returns: Json
