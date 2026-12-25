@@ -794,6 +794,9 @@ export const ACKNOWLEDGED_SENSITIVE = new Set<string>([
  * cada linha diz quem chama.
  */
 export const ACL_ONLY_INTERNAL = new Set<string>([
+  // Encerra a pendência de disparo com a negativa do Omie — só a edge `disparar-pedidos-aprovados` (service_role). INVOKER de
+  // propósito: escreve com o privilégio do chamador. Fecho: 20261224235500_reposicao_falha_recomprada_saidas.sql.
+  'public.reposicao_encerrar_disparo_sem_po',
   // Helper puro do custo canônico (cost_final → cost_price, finito e > 0, senão NULL). Não lê
   // tabela: recebe dois numerics do próprio chamador e devolve um deles — não revela custo que o
   // chamador já não tenha. Fechada por SUPERFÍCIE MÍNIMA, não por sensibilidade de capacidade.
