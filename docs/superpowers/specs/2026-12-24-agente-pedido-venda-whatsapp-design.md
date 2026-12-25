@@ -1,6 +1,6 @@
 # Agente de pedido de venda por WhatsApp — Oben, Colacor e Colacor SC (design)
 
-> Desenho v5, 2026-12-25 (quatro pareceres independentes do Fable: v1 e v2 reprovadas, v3 aprovada com ressalvas, v4 reprovada só no texto do piloto; §13). **Na v4 o piloto finaliza todo pedido na tela de venda; a confirmação direta de §6.6 fica adiada.** **Money-path.** Só desenho: nenhuma linha de código de produto nasce deste documento.
+> Desenho v6, 2026-12-25 (cinco pareceres independentes do Fable: v1 e v2 reprovadas, v3 aprovada com ressalvas, v4 reprovada só no texto do piloto, v5 aprovada com ressalvas; §13). **Na v4 o piloto finaliza todo pedido na tela de venda; a confirmação direta de §6.6 fica adiada.** **Money-path.** Só desenho: nenhuma linha de código de produto nasce deste documento.
 > 1ª entrega do programa "tirar do Omie o trabalho mais repetido" (combinado com o Lucas em 2026-12-24).
 > É o épico **E2 (pedido conversacional)** do programa Canal WhatsApp (`docs/historico/programa-canal-whatsapp.md`),
 > com o E1 (áudio → rascunho) embutido.
@@ -187,7 +187,11 @@ para o lado de agir; ela não escreve nada fora do app.
 > - **Reaproveita:** catálogo ativo, ranking de candidatos, leitura de imagem, `omie_servicos`, o formato de saída.
 > - **Não reaproveita:** a escolha de conta por estoque e os dois padrões. No agente, produto nas duas contas é
 >   linha **pendente**; quantidade ausente fica **nula**, nunca 1; o histórico vem de `sales_orders.items`.
-> - A edge da tela de venda **não muda**; o agente chama o núcleo por um caminho próprio.
+> - **O comportamento da edge da tela não muda; o arquivo muda** (a v5 dizia que a edge não mudava). O núcleo está
+>   dentro do handler, que exige JWT de usuário (`index.ts:305-1589`). Sem duplicar, o caminho é refatorar o
+>   handler numa função parametrizada: teste de caracterização **antes** da extração, depois bump de `VERSAO`,
+>   fingerprint e deploy. É caminho crítico da **F1**. O formato de saída ganha quantidade nula e candidatos nas
+>   duas contas, que hoje não tem.
 
 - Extração: reusar o núcleo de `analyze-unified-order` (catálogo ativo, serviços de `omie_servicos`, histórico do
   cliente, saída em lista fechada com `account` por produto). Hoje a edge só roda com login de equipe; o núcleo é
@@ -488,6 +492,59 @@ O que a F2a precisa, e não mais que isto:
   pequena. É item da F0: testar a finalização de um pedido real pelo celular antes de ligar a F2a; se não servir,
   o aviso leva à fila e a finalização fica para o computador.
 
+**Fechamentos da v6** (revisão da v5; onde um item abaixo contradiz um bullet acima, vale o de baixo):
+
+1. **Onde a referência mora antes do envio.** O envelope só nasce no clique de enviar
+   (`useUnifiedOrder.ts:1179-1197`); até lá a referência (rascunho × conta + versão) vive no estado da tela. O
+   rascunho local da tela não tem campo para ela (`UnifiedOrder.tsx:319-345` guarda carrinho, cliente,
+   observação, ordem de compra e parcelas). Uma recarga da aba no celular seguida de "restaurar rascunho" mandaria
+   o pedido ao Omie **sem a marca**, e a segunda pessoa finalizaria o mesmo rascunho. Regra: a referência **faz
+   parte do estado do carrinho**, é gravada no rascunho local e restaurada com ele; só cai quando o carrinho é
+   esvaziado ou o cliente trocado, e a tela avisa. A checagem de envelope pendente é repetida **no envio**
+   (`useUnifiedOrder.ts:1145-1153`), não só ao abrir: se o envelope reusado tem referência diferente da que está
+   na tela, o envio é barrado.
+2. **"Salvar como orçamento" fica desabilitado na tela aberta pelo agente** (escolha desta sessão para o piloto).
+   Orçamento é uma porta até o Omie sem envelope e sem marca: `submitQuote` insere direto em `sales_orders` com
+   `status='orcamento'` (`submitQuote.ts:81-88`) e `SalesQuotes` converte chamando `criar_pedido` sem recibo
+   (`SalesQuotes.tsx:166`). A alternativa, gravar a marca também no orçamento e herdá-la na conversão, fica para
+   depois do piloto.
+3. **"Linha sem a marca" tem definição:** linha de `sales_orders` daquele cliente com `omie_pedido_id IS NULL` e
+   status de rascunho ou orçamento. Lida ao pé da letra, a frase da v5 pegava todo o histórico do cliente.
+4. **Retomar não é recusar.** Envelope cuja referência é **este mesmo** rascunho não recusa abrir: retoma (é o
+   caso do sucesso parcial). Só envelope de **outro** pedido recusa.
+5. **"Chegou mensagem nova, reabra" não pode virar beco sem saída.** O envelope é comprometido e persistido antes
+   do envio (`useUnifiedOrder.ts:1192-1209`) e só o sucesso total o remove (`:1309`). Se o trigger recusa a
+   versão, sobraria um envelope com a versão velha e nenhuma linha; reenviar seria recusado de novo e reabrir
+   cairia na recusa por envelope pendente. Regra: recusa por versão, **sem linha criada** para aquele envelope,
+   **descarta o envelope** (nada foi despachado) e reaplica a versão vigente ao carrinho. O envelope congela o
+   id do rascunho; a versão é a das linhas carregadas no carrinho. (Não verificado: o que
+   `abrir_ou_retomar_rascunho` faz com o `pedido_rascunho` já aberto nesse descarte, `submitOrder.ts:292`;
+   conferir com teste.)
+6. **Corrida entre o trigger de versão e o reprocessamento.** Sem lock, o trigger lê a versão v, o cron sobe para
+   v+1 e o insert commita com v: a correção do cliente some e o pedido sai errado. O trigger da marca faz
+   `SELECT … FOR UPDATE` na entrada; o reprocessamento toma o mesmo lock e reconfere "sem linha marcada" antes de
+   subir a versão. É a mesma exigência que §6.6.2 item 1 faz para a F2b.
+7. **O estado é por rascunho × conta, não por entrada.** `submitOrder` retorna na falha do insert da Oben antes de
+   tentar a Colacor (`submitOrder.ts:387-395`). Se a Regina já gravou a Oben e o Lucas abre a entrada, o insert da
+   Oben bateria no índice único e a Colacor nunca sairia. Abrir aplica ao carrinho **só os rascunhos × conta ainda
+   sem linha marcada**.
+8. **`deleted_at` tem dois sentidos** (a v5 só conhecia um):
+   - **em curso:** existe linha em `sales_orders_exclusao_marca` sem desfecho; o servidor desfaz a marca que
+     ficou para trás depois de 2 horas (`20261127214433_order_feed_origem_fim_busca_exclusao.sql:19-25`);
+   - **baixa permanente:** o cron `omie-pv-exclusao-reconciliar` grava `deleted_at` quando o pedido foi excluído
+     direto no Omie, e essa marca nunca é desfeita nem a linha apagada. É estado terminal `excluido_no_omie`: o
+     rascunho **não reabre** e **sai do numerador** de §8.
+   O índice segue não parcial nos dois casos.
+9. **O trigger da marca confere quem insere** contra a lista de quem pode abrir; sem isso a lista seria portão só
+   de tela.
+10. **Pendência na F2a se resolve na fila**, não na tela: é a escolha na fila que alimenta a memória de de-para e
+    a métrica de acerto. A tela abre com o que estiver resolvido; o que a pessoa incluir à mão na tela conta como
+    linha acrescentada. "Corrigir" na fila da F2a muda cliente, produto, empresa e quantidade; não rederiva
+    preço, vendedor nem condição, que nascem na tela.
+11. **Condição de pagamento.** `submitOrder` manda `codigo_parcela … || null` (`submitOrder.ts:421,604`) e não
+    achamos exigência na tela. Fica decidido já: **se a tela não exige condição, a F2a não liga** até exigir,
+    porque vazia vira "999" na edge.
+
 O que a F2a **não** constrói: RPC de confirmação, ramo novo em `criar_pedido`, ATP forçado, chaves novas em
 `condicoes`, extração de `precoPartida` para o servidor (a prévia de preço da fila pode usar a leitura simples do
 último praticado, rotulada como prévia), leitura própria do preço alvo de repasse (a tela de venda não o mostra
@@ -586,6 +643,13 @@ previsão de entrega" (§6.6.1) são dois campos diferentes (`data_previsao` e `
 > `recusado`, `expirado`. `confirmado`, `bloqueado` e `falhou` resolvidos "na tela do agente por quem confirmou"
 > e "reenvio usa o recibo congelado" são da **F2b**. Bloqueio de crédito ou estoque na F2a aparece e se resolve
 > na tela de venda, como hoje.
+>
+> **Como derivar (v6).** `enviando`, "aberto na tela, não enviado", "envio pendente de <pessoa>" e bloqueio por
+> crédito ou estoque são todos "linha com a marca e `omie_pedido_id` nulo"; o que os separa é o **recibo**: sem
+> tentativa despachada / despachada sem conclusão / recusada com motivo. Estados a acrescentar: `bloqueado na
+> tela (motivo)`, `excluido_no_omie` (§6.6.1, item 8) e `cancelado no Omie` (a linha gêmea da sincronização vira
+> cancelada enquanto a marcada segue gravada; o estado do rascunho lê o par). Rascunho com linha marcada **não
+> expira nem pode ser recusado**. Rascunho liberado por exclusão concluída volta a `pendente`, na versão vigente.
 
 - Estados do rascunho de produto: `pendente` → `confirmado` → `gravado`; ou `bloqueado`, `falhou`, `recusado`,
   `expirado`.
@@ -699,6 +763,12 @@ de entrada, casada por `hash_payload` (`omie-vendas-sync/index.ts:1821-1823`;
 dobro e o detector alerta em todo pedido do próprio agente. (Os 1.423 pedidos medidos em §1 não sofrem disso:
 nenhum saiu do app.)
 
+Regras de contagem (v6): o numerador "pelo agente" é o par `(account, omie_pedido_id)` com **alguma** linha
+marcada (a marca fica só na linha do envio; a gêmea não herda nem colide); linha marcada sem `omie_pedido_id`
+não conta; `excluido_no_omie` sai. "Mesmo cliente", no detector e na Sombra, canonicaliza os dois cadastros do
+cliente do grupo, porque a gêmea pode trazer o do alias. O denominador usa o universo canônico de pedidos (sem
+orçamento, rascunho e cancelado), não a tabela crua.
+
 Na F2a, "linhas confirmadas sem correção" é a diferença entre as linhas do rascunho e `sales_orders.items` da
 linha marcada. "O aumento sugerido pega?" só é calculável se o alvo vigente for **gravado na linha do rascunho**
 no momento em que ele é montado.
@@ -746,7 +816,7 @@ registra zero linhas em 2026-12-09, e esta spec mede zero pedidos de origem do a
 primeiro uso real dessa porta. Antes da F2, ou alguns pedidos reais são enviados por `/sales/new` com o desfecho
 lido, ou o piloto assume que é a primeira carga e por isso nasce com teto diário e leitura de cada desfecho.
 
-Tudo nasce **dormente**: configuração com chave desligada, modo (`sombra` ou `confirmacao`) e lista de piloto, no
+Tudo nasce **dormente**: configuração com chave desligada, modo e lista de piloto, no
 padrão de `whatsapp_disparo_rota_config`. Modos: `sombra` (F1), `tela_de_venda` (F2a) e, se vier, `confirmacao`
 (F2b). A F0 inclui ainda: registro de operadores e base legal conferidos (§7), e a prova de como o **eco** chega
 em Coexistência — o leitor atual só lê `value.messages`, então a regra "remetente = número da conta" pode nunca
@@ -769,7 +839,10 @@ disparar se o eco vier noutro campo.
 > Itens deste capítulo sobre "provar as RPCs de confirmação" são da F2b. "Medir tinta e tipo 04" perdeu o
 > sentido na F2a, em que tudo vai pela tela. Para a F2a, a prova obrigatória é a da **marca**: sabotar e exigir
 > vermelho em (a) segunda linha para o mesmo rascunho × conta, (b) linha com `deleted_at` preenchido não libera,
-> (c) versão antiga recusada, (d) UPDATE da marca recusado, (e) envelope pendente recusa abrir.
+> (c) versão antiga recusada, (d) UPDATE da marca recusado, (e) envelope pendente de outro pedido recusa abrir
+> — esta é prova de front (vitest), não de PG17 —, (f) duas sessões PG17: reprocessamento concorrente com o
+> insert, em que ou o insert é recusado ou a mensagem abre entrada nova, (g) recarga da aba com restauração do
+> rascunho local mantém a referência, (h) quem não está na lista não insere linha marcada.
 
 - Antes de qualquer coisa: `gh pr list` e `git grep` em `origin/main`. WhatsApp é área quente (PRs abertos em
   2026-12-24: #4811 e #4817) e o PR-6 (#4598) mexe em `whatsapp-inbound`.
@@ -861,7 +934,15 @@ acontecer, é ligar e provar uma porta que já existe, não construir do zero.
   `/sales/new` no celular, se a tela exige condição de pagamento, o formato do webhook em Coexistência.
 - **A v5 foi aprovada pelo Lucas no chat em 2026-12-25**, incluídas as duas escolhas desta sessão: uma ida à tela
   por entrada com Oben e Colacor juntas, e envelope pendente do mesmo cliente recusa abrir o rascunho.
-- **A v5 não foi relida por revisor independente**, e o Codex continua pendente.
+- **Revisão independente da v5 (Fable, 2026-12-25, no lugar do Codex, por instrução do Lucas): APROVAR COM
+  RESSALVAS.** Nenhum P0; 6 P1, todos decisões de uma ou duas frases, conferidos no código por esta sessão e
+  fechados na **v6** (§6.6.1, "Fechamentos da v6"; §6.8; §6.4; §8; §11). O parecer conclui que, com eles no
+  texto, **não é necessária nova rodada de revisão de desenho antes do plano da F2a**, e separa o que só a
+  implementação com teste resolve: o lock trigger × cron com duas sessões, as falsificações de §11, a extração
+  do núcleo com caracterização, grants por coluna, o comportamento do recibo no descarte de envelope, o celular.
+  Não verificado por ele: banco vivo, `sales_order_excluir_conferido`, o ramo `afiacao`, `recibo/*`, §7.
+- A segunda opinião do Codex foi **substituída pelas revisões do Fable** por decisão do Lucas (2026-12-25). O
+  ritual do Codex volta a valer no código da implementação (`docs/agent/money-path.md`).
 - **RÉGUA da F2a:** (1) preço, condição, crédito e estoque são os da tela de venda, sem ramo novo; (2) o agente
   nunca chama `criar_pedido`; (3) cada rascunho × conta gera no máximo uma linha de `sales_orders`, inclusive
   com exclusão em curso, envelope pendente e duas pessoas; (4) nenhuma mensagem de pedido termina sem estado
