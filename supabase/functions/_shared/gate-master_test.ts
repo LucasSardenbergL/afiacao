@@ -25,9 +25,31 @@ const EDGES: { nome: string; acao: string; corpo: unknown; ia?: boolean; cronBar
   { nome: "scoring-recalc-batch", acao: "recalcular", corpo: {} },
   { nome: "omie-desconto-backfill", acao: "rodar", corpo: {} },
   { nome: "carteira-rebuild", acao: "reconstruir", corpo: {} },
+  // Lote 10. Empresa fora da lista: o controle passa do gate e para no 400, sem disparar as filhas.
+  { nome: "omie-cron-diario", acao: "rodar o ciclo", corpo: { empresa: "OUTRA" } },
+  { nome: "omie-sonda-recebimento", acao: "rodar a sonda", corpo: {} },
+  { nome: "omie-sync-nfes-recebidas", acao: "sincronizar as notas", corpo: { empresa: "OBEN", dias: 1 } },
+  { nome: "omie-sync-ctes-recebidos", acao: "sincronizar os fretes", corpo: { empresa: "OBEN", dias: 1 } },
+  { nome: "omie-sync-pedidos-compra", acao: "sincronizar os pedidos de compra", corpo: { empresa: "OBEN", dias: 1 } },
+  { nome: "omie-sync-vendas-items", acao: "sincronizar os itens de venda", corpo: { empresa: "OBEN", dias: 1 } },
+  { nome: "omie-sync-sku-items", acao: "sincronizar os itens por SKU", corpo: { empresa: "OBEN", dias: 1 } },
+  // Lote 11 do scanner (24/12/2026): escrita ou processamento em massa que nenhuma tela chama.
+  { nome: "cmc-snapshot-backfill", acao: "regravar o histórico de custo", corpo: { modo: "grade", account: "vendas" } },
+  { nome: "reposicao-depara-sayerlack-auto", acao: "gravar o de-para", corpo: {} },
+  { nome: "sinais-batch", acao: "analisar as ligações", corpo: {} },
+  { nome: "carteira-positivacao-snapshot", acao: "regravar o retrato mensal", corpo: { mes: "2026-01-01" } },
   // Os dois abaixo só têm gate no ramo que escreve; o corpo é o do ramo (no monthly-report, por omissão).
   { nome: "monthly-report", acao: "enviar", corpo: {} },
   { nome: "fin-cashflow-engine", acao: "salvar", corpo: { company: "oben", save_snapshot: true } },
+  // P2 da revisão dos lotes 8 a 11 (25/12/2026): sem tela, só o cron chama.
+  { nome: "omie-malha-sync", acao: "sincronizar a malha de produção", corpo: {action: "x"} },
+  { nome: "omie-nfe-reconcile", acao: "reconciliar as notas de entrada", corpo: {} },
+  { nome: "omie-pv-exclusao-reconciliar", acao: "reconciliar os pedidos excluídos", corpo: {} },
+  { nome: "picking-fila-omie", acao: "sincronizar a fila de separação", corpo: {modo: "sincronizar", conta: "x"} },
+  { nome: "analytics-outbox-drain", acao: "escoar a fila de eventos", corpo: {} },
+  { nome: "email-crs-ajuste-lote", acao: "enviar o e-mail ao fornecedor", corpo: {} },
+  { nome: "whatsapp-disparo-rota", acao: "disparar o WhatsApp da rota", corpo: {x: 1} },
+  { nome: "whatsapp-status-pedido", acao: "avisar o cliente do status do pedido", corpo: {} },
 ];
 
 const handlers = new Map<string, (r: Request) => Response | Promise<Response>>();

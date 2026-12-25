@@ -34,6 +34,8 @@ export interface PedidoSugerido {
   pedido_anterior_valor: number | null;
   delta_vs_anterior_perc: number | null;
   status: Status;
+  /** Disparo que não chegou ao desfecho: o Omie pode ter este PO. Com ele, o banco recusa o cancelamento. */
+  disparo_claim_em?: string | null;
   mensagem_bloqueio: string | null;
   omie_pedido_compra_numero: string | null;
   aprovado_em: string | null;
@@ -98,13 +100,15 @@ export interface PedidoItem {
   pedido_id: number;
   sku_codigo_omie: string;
   sku_descricao: string | null;
-  estoque_atual: number | null; // efetivo no momento da geração = físico + a caminho − comprometido
+  estoque_atual: number | null; // efetivo no momento da geração = físico + a caminho − comprometido + código antigo
   // Snapshot do split do efetivo (migration 20260626150457). NULL em itens anteriores → UI cai no efetivo.
   estoque_fisico: number | null; // saldo físico = o que aparece no Omie
   estoque_a_caminho: number | null; // pendente de entrada + em trânsito
   // Vendido em pedido de venda aberto no Omie (sem NF), descontado pelo motor (migration 20261010210000).
   // NULL = o desconto não se aplica (SKU de grupo de equivalência, desligado, ou item anterior).
   estoque_comprometido?: number | null;
+  // Saldo do código substituído que o motor somou ao efetivo (migration 20261224210000). NULL = nada entrou na conta.
+  estoque_codigo_antigo?: number | null;
   estoque_minimo: number | null;
   // Enriquecido (JOIN manual em useDetalhesModal): produto ficou inativo no Omie DEPOIS da geração
   // do pedido (o pedido é snapshot congelado; a exibição não filtra). undefined = não checado.

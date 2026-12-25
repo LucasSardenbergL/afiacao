@@ -225,6 +225,12 @@ CV_PREDECESSORAS=(
 #   · 20261222120000 (reposição · retrato velho alto e membro inativo no motor) recria a MESMA função e a PRE exige o
 #     corpo de prod da 20261221190000 (md5 59c4740f…), que está FORA (acima). Prova que cobre:
 #     db/test-gate-estoque-nao-confirmado.sh (fixture viva = esta migration do CREATE ao fim; blocos V* e I*).
+#   · 20261223210000 (reposição · estoque sem data, seed alto e relógio adiantado no motor) recria a MESMA função e a PRE
+#     exige o corpo de prod da 20261222120000 (md5 ba3f14a7…), que está FORA (acima). Prova que cobre:
+#     db/test-gate-estoque-nao-confirmado.sh (fixture viva = esta migration do CREATE ao fim; blocos Z*, T* e N*).
+#   · 20261224210000 (reposição · saldo do código antigo no motor) recria a MESMA função e a PRE exige o corpo de prod da
+#     20261223210000 (md5 983733de…), que está FORA (acima). Prova que cobre: db/test-motor-residual-codigo-antigo.sh
+#     (25 asserts, 16 sabotagens, nos dois locales).
 CV_FORA=(
   "20261111100000_radar_acompanhamento_pacote_g.sql"
   "20261111134000_radar_posse_pacote_l.sql"
@@ -239,6 +245,8 @@ CV_FORA=(
   "20261213120000_whatsapp_disparo_rota.sql"
   "20261221190000_reposicao_motor_retrato_fora_do_sync.sql"
   "20261222120000_reposicao_motor_retrato_velho_alto_e_inativo.sql"
+  "20261223210000_reposicao_motor_estoque_sem_data_seed_e_relogio.sql"
+  "20261224210000_reposicao_motor_soma_saldo_codigo_antigo.sql"
 )
 _cv_fora() {
   local x
@@ -307,11 +315,19 @@ CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $f$
                   nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role')
 $f$;
 GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
--- Pré-requisito da 20261223230000 (entra na cadeia por user_roles/profiles/scores e lê esta tabela em
--- private.perfil_proprio_editavel). Quem a cria é a 20261127120000, posterior ao snapshot e fora da cadeia
--- por não tocar objeto guardado. Só a coluna lida; sai no re-dump do snapshot.
-CREATE TABLE public.funcionario_desligamentos (user_id uuid NOT NULL);
-ALTER TABLE public.funcionario_desligamentos ENABLE ROW LEVEL SECURITY;
+-- Pré-requisitos das 20261223230000 e 20261224150000 (entram na cadeia por tocar tabela guardada), todos
+-- posteriores ao snapshot; saem no re-dump. As duas funções têm o corpo vivo de 2026-12-24 (quem as cria é a
+-- 20261104192942); a 20261127120000 (tabela de desligamentos e desligar_funcionario) entra inteira, abaixo.
+CREATE FUNCTION private.carteira_ve_tudo() RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO '' AS $f$
+  SELECT (SELECT auth.uid()) IS NOT NULL AND COALESCE(public.has_role((SELECT auth.uid()), 'master'::public.app_role), false)
+$f$;
+CREATE FUNCTION private.carteira_clientes_visiveis() RETURNS SETOF uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO '' AS $f$
+  SELECT a.customer_user_id FROM public.carteira_assignments a WHERE a.owner_user_id = (SELECT auth.uid()) AND a.eligible IS TRUE
+  UNION
+  SELECT a.customer_user_id FROM public.carteira_assignments a JOIN public.carteira_coverage c ON c.covered_user_id = a.owner_user_id
+   WHERE c.covering_user_id = (SELECT auth.uid()) AND a.eligible IS TRUE AND c.active AND (c.valid_until IS NULL OR c.valid_until > now())
+$f$;
+GRANT EXECUTE ON FUNCTION private.carteira_ve_tudo(), private.carteira_clientes_visiveis() TO authenticated;
 -- prova.sqlstate(sql): executa como QUEM CHAMA (invoker) e devolve 'OK' ou a SQLSTATE, com a CAMADA que
 -- negou quando é 42501 — GRANT de função, de tabela/coluna ou de schema, ou a policy: todas dão 42501,
 -- e sabotar UMA camada tem de mudar o veredito (o anon, barrado no EXECUTE da RPC, ainda bateria no
@@ -340,6 +356,7 @@ EXCEPTION WHEN OTHERS THEN
     ELSE '/?' END;
 END $f$;
 SQL
+  P --single-transaction -v ON_ERROR_STOP=1 -q -f "$REPO_ROOT/supabase/migrations/20261127120000_desligamento_funcionario.sql"
   # pg_cron não roda no PG local, e o stubs-supabase.sql só cria as TABELAS de cron. Migration da cadeia
   # que agenda job (a 20261012205652, retenção LGPD, faz DDL em whatsapp_conversations e agenda o expurgo)
   # precisa das funções — mesma assinatura do pg_cron, gravando em cron.job, para a pós-condição dela medir.

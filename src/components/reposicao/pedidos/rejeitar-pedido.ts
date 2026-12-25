@@ -19,6 +19,7 @@
 // founder registrada no PR; este helper reduz a janela, não a elimina.
 import { supabase as defaultClient } from '@/integrations/supabase/client';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
+import { lerRecompradas } from './falha-recomprada';
 
 /** Nunca aprovado: nada foi enviado ao fornecedor. É o que o LOTE pode rejeitar. */
 export const STATUS_CANCELAVEIS_EM_LOTE: ReadonlySet<string> = new Set(['pendente_aprovacao', 'bloqueado_guardrail']);
@@ -26,7 +27,7 @@ export const STATUS_CANCELAVEIS_EM_LOTE: ReadonlySet<string> = new Set(['pendent
 /**
  * Cancelável por um humano numa ação INDIVIDUAL (linha do ciclo, botão Cancelar da lista): inclui o
  * veto de um auto-aprovado que ainda aguarda o cron. `falha_envio` fica FORA de propósito: a
- * tentativa de envio já aconteceu — conciliar antes de cancelar.
+ * tentativa de envio já aconteceu — conciliar antes de cancelar. Exceção: a via `falha_recomprada`.
  */
 export const STATUS_CANCELAVEIS_PELO_HUMANO: ReadonlySet<string> = new Set([
   ...STATUS_CANCELAVEIS_EM_LOTE,
@@ -45,8 +46,9 @@ export interface PedidoRejeitavel {
 export interface RejeitarOpts {
   usuario: string;
   justificativa: string;
-  /** Via da ação: `lote` usa a allowlist estreita; `individual` inclui o veto do auto-aprovado. */
-  via: 'lote' | 'individual';
+  /** Via da ação: `lote` usa a allowlist estreita; `individual` inclui o veto do auto-aprovado; `falha_recomprada` cancela
+   *  SÓ `falha_envio` que o banco confirma, na hora, sem sinal de envio e com os itens em pedido mais novo. */
+  via: 'lote' | 'individual' | 'falha_recomprada';
 }
 
 export interface ResultadoRejeicao {
@@ -93,7 +95,8 @@ export async function rejeitarPedidos(
 ): Promise<ResultadoRejeicao> {
   const r: ResultadoRejeicao = { rejeitados: [], pulados: [], falhas: [] };
   if (pedidos.length === 0) return r;
-  const permitidos = via === 'lote' ? STATUS_CANCELAVEIS_EM_LOTE : STATUS_CANCELAVEIS_PELO_HUMANO;
+  const permitidos: ReadonlySet<string> =
+    via === 'lote' ? STATUS_CANCELAVEIS_EM_LOTE : via === 'falha_recomprada' ? new Set(['falha_envio']) : STATUS_CANCELAVEIS_PELO_HUMANO;
   let atual: Map<number, string | null>;
   try {
     atual = await statusAtual(pedidos.map((p) => p.id), client);
@@ -114,6 +117,10 @@ export async function rejeitarPedidos(
       continue;
     }
     try {
+      if (via === 'falha_recomprada' && !(await lerRecompradas([p.id], client))[p.id]) {
+        r.pulados.push({ id: p.id, status, motivo: 'o pedido não está mais recomprado, ou há sinal de que o envio aconteceu — confira a linha antes de cancelar' });
+        continue;
+      }
       const { data, error } = await client.rpc('cancelar_pedido_sugerido', {
         p_pedido_id: p.id,
         p_usuario: usuario,

@@ -1,0 +1,269 @@
+// deno test --no-remote --allow-read=supabase/functions supabase/functions/disparar-pedidos-aprovados/
+// Executa o HANDLER real com o Supabase simulado: o clique em "Re-disparar" de um pedido em falha_envio.
+import { ENV_TESTE, igual, instalarHarness } from "../_shared/harness-handler_test.ts";
+import { lerRecompra, mensagemRecomprado } from "./falha-recomprada.ts";
+
+const h = instalarHarness({ ...ENV_TESTE, OMIE_OBEN_APP_KEY: "chave-de-teste", OMIE_OBEN_APP_SECRET: "segredo-de-teste" });
+// Query própria: o `index_test.ts` importa o mesmo módulo, e o cache não chamaria `Deno.serve` de novo.
+await import(new URL("./index.ts?falha-recomprada", import.meta.url).href);
+
+const json = (b: unknown, status = 200) =>
+  new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+const PEDIDO = {
+  id: 501, empresa: "OBEN", fornecedor_nome: "FORN F", grupo_codigo: null, data_ciclo: "2026-12-01", valor_total: 100,
+  num_skus: 1, status: "falha_envio", portal_protocolo: null, status_envio_portal: "nao_aplicavel", split_parent_id: null,
+};
+
+interface Saida { corpo: Record<string, unknown>; status: number; leuItens: boolean; escritas: string[]; log: Record<string, unknown>; perguntas: number; omie: string[]; patch: Record<string, unknown> }
+
+async function clicar(rpc: () => Response, pedido: Record<string, unknown> = {}, extra: Record<string, unknown> = {}, omieResponde: () => Response = () => json({ faultstring: "ERROR: Pedido não cadastrado" }, 500)): Promise<Saida> {
+  h.limpar();
+  encerrou = [];
+  portal = 0;
+  const escritas: string[] = [];
+  let log: Record<string, unknown> = {};
+  let leuItens = false;
+  let perguntas = 0;
+  const omie: string[] = [];
+  let patch: Record<string, unknown> = {};
+  h.responderForaDoGate(async (r) => {
+    const u = new URL(r.url);
+    if (u.hostname.endsWith("omie.com.br")) {
+      const c = await r.json();
+      omie.push(`${c.call} ${c.param?.[0]?.cCodIntPed ?? ""}`.trim());
+      return omieResponde();
+    }
+    const rota = u.pathname.replace("/rest/v1/", "");
+    if (rota === "sync_reprocess_log") {
+      log = await r.json();
+      return json(null, 201);
+    }
+    if (rota === "rpc/reposicao_falha_recomprada") {
+      perguntas++;
+      igual(await r.json(), { p_pedido_ids: [501] }, "pergunta só pelo pedido clicado");
+      return rpc();
+    }
+    if (rota === "rpc/reposicao_encerrar_disparo_sem_po") {
+      encerrou.push(await r.json());
+      return encerrarResponde();
+    }
+    if (r.method !== "GET") escritas.push(`${r.method} ${rota}`);
+    if (rota === "pedido_compra_sugerido" && r.method === "PATCH") {
+      patch = await r.json();
+      return json([{ id: 501, ...patch }]);
+    }
+    if (rota === "pedido_compra_sugerido" && r.method === "GET") {
+      if (u.searchParams.get("select") === "disparo_claim_em" && relerFalha) return json({ message: "caiu" }, 500);
+      const linha = { ...PEDIDO, ...pedido };
+      return json((r.headers.get("accept") ?? "").includes("vnd.pgrst.object") ? linha : [linha]);
+    }
+    if (rota === "empresa_configuracao_custos") return json([{ modo_disparo_pedidos: "producao", email_notificacoes: "" }]);
+    if (rota === "company_config") {
+      return json([{ key: "reposicao_alerta_pedido_valor_minimo", value: "3000" }, { key: "reposicao_alerta_pedido_fornecedor_ilike", value: "%SAYERLACK%" }]);
+    }
+    if (rota === "pedido_compra_item") leuItens = true;
+    if (rota.endsWith("/enviar-pedido-portal-sayerlack")) portal++;
+    const resposta = fluxo[rota];
+    if (resposta !== undefined) return json((r.headers.get("accept") ?? "").includes("vnd.pgrst.object") ? (resposta as unknown[])[0] : resposta);
+    return json([]);
+  });
+  const r = await h.handler()(new Request(`${ENV_TESTE.SUPABASE_URL}/functions/v1/disparar-pedidos-aprovados`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-cron-secret": ENV_TESTE.CRON_SECRET },
+    body: JSON.stringify({ empresa: "OBEN", pedido_id: 501, ...extra }),
+  }));
+  return { corpo: await r.json(), status: r.status, leuItens, escritas, log, perguntas, omie, patch };
+}
+let relerFalha = false;
+/** Respostas do banco que levam o run até o portal e o IncluirPedCompra; vazio = o pedido para nos itens. */
+let fluxo: Record<string, unknown> = {};
+let portal = 0;
+let encerrou: Record<string, unknown>[] = [];
+let encerrarResponde: () => Response = () => json(true);
+const CLAIM = { disparo_claim_em: "2026-12-01T12:00:00Z" };
+const travado = () => json([{ pedido_id: 501, bloqueado: true, pedidos_novos: [777], skus: ["7614"] }]);
+const livre = () => json([{ pedido_id: 501, bloqueado: false, pedidos_novos: [], skus: [] }]);
+const teste = (nome: string, fn: () => Promise<void> | void) =>
+  Deno.test({ name: `falha recomprada: ${nome}`, fn, sanitizeOps: false, sanitizeResources: false });
+
+teste("item já em pedido mais novo ⇒ nada é enviado nem escrito", async () => {
+  const s = await clicar(travado);
+  igual([s.status, s.leuItens, s.escritas], [200, false, []], "o disparo parou antes de ler itens, sem escrita");
+  igual([s.corpo.recomprado_em_outro_pedido, s.corpo.pedidos_novos], [1, [777]], "a resposta aponta o pedido novo");
+  igual([s.corpo.falhas, s.corpo.nao_disparados, s.corpo.disparados], [0, 0, 0], "não conta como falha nem como disparo");
+  const res = (s.log.metadata as { resultados: { status_final: string; aviso: string }[] }).resultados[0];
+  igual(res.status_final, "recomprado_em_outro_pedido", "desfecho no log");
+  igual(res.aviso.includes("#777") && res.aviso.includes("7614"), true, "o log diz o pedido e o SKU");
+});
+
+teste("reenvio legítimo segue: o disparo chega aos itens", async () => {
+  const s = await clicar(livre);
+  igual([s.leuItens, s.perguntas, s.corpo.recomprado_em_outro_pedido], [true, 1, 0], "seguiu para o disparo");
+});
+
+teste("erro ou resposta sem o pedido ⇒ não dispara", async () => {
+  for (const rpc of [() => json({ message: "boom" }, 500), () => json([]), () => json([{ pedido_id: 502, bloqueado: false }])]) {
+    const s = await clicar(rpc);
+    igual([s.leuItens, s.escritas, s.corpo.nao_disparados], [false, [], 1], "sem prova, não dispara e não escreve");
+  }
+});
+
+teste("vem antes do mínimo de faturamento, que regravaria a linha", async () => {
+  const s = await clicar(travado, { fornecedor_nome: "RENNER SAYERLACK S/A" });
+  igual([s.escritas, s.corpo.falhas, s.corpo.recomprado_em_outro_pedido], [[], 0, 1], "sem PATCH do mínimo");
+});
+
+teste("pedido aprovado (não falhou) não passa pela pergunta", async () => {
+  const s = await clicar(travado, { status: "aprovado_aguardando_disparo" });
+  igual([s.perguntas, s.leuItens], [0, true], "fluxo normal intocado");
+});
+
+teste("disparo sem desfecho + recomprado: o Omie não confirma ⇒ só consulta, nada criado nem escrito", async () => {
+  const s = await clicar(travado, CLAIM);
+  igual(new Set(s.omie), new Set(["ConsultarPedCompra AFI-501"]), "só consulta, nunca IncluirPedCompra");
+  igual([s.leuItens, s.escritas], [false, []], "pendência intocada");
+  igual([s.corpo.disparados, s.corpo.nao_disparados, s.corpo.recompra_com_disparo_pendente, s.corpo.pedidos_novos], [0, 1, 1, [777]], "resposta");
+});
+
+teste("disparo sem desfecho + recomprado: o Omie tem o PO ⇒ registra e avisa da compra em dobro", async () => {
+  const s = await clicar(travado, CLAIM, {}, () => json({ cabecalho_consulta: { nCodPed: 9001, cNumero: "123" } }));
+  igual([s.omie, s.leuItens], [["ConsultarPedCompra AFI-501"], false], "uma consulta, nenhuma criação");
+  igual([s.patch.status, s.patch.omie_pedido_compra_id, s.patch.omie_pedido_compra_numero], ["disparado", "9001", "123"], "vínculo gravado");
+  igual([s.corpo.disparados, s.corpo.recompra_com_disparo_pendente, s.corpo.pedidos_novos], [1, 1, [777]], "resposta");
+  const res = (s.log.metadata as { resultados: { erro: string }[] }).resultados[0];
+  igual(res.erro.includes("#777") && res.erro.includes("compra em dobro"), true, "o log diz onde está a outra compra");
+  igual("so_consulta" in res, false, "disparo de verdade não se passa por consulta");
+});
+
+teste("disparo sem desfecho e SEM recompra ⇒ a recuperação de sempre segue", async () => {
+  const s = await clicar(livre, CLAIM);
+  igual([s.leuItens, s.corpo.recompra_com_disparo_pendente], [true, 0], "chegou aos itens, como antes");
+});
+
+teste("não conseguiu ler se há disparo pendente ⇒ não dispara nem consulta", async () => {
+  relerFalha = true;
+  try {
+    const s = await clicar(travado, CLAIM);
+    igual([s.omie, s.leuItens, s.escritas, s.corpo.nao_disparados, s.corpo.recomprado_em_outro_pedido], [[], false, [], 1, 0], "fail-closed");
+  } finally {
+    relerFalha = false;
+  }
+});
+
+teste("lerRecompra só libera com a linha do próprio pedido", () => {
+  igual(lerRecompra(1, [{ pedido_id: "1", bloqueado: false }]).tipo, "livre", "bigint como texto");
+  igual(lerRecompra(1, null).tipo, "nao_conferido", "null");
+  igual(lerRecompra(1, [{ pedido_id: 1 }]).tipo, "nao_conferido", "sem o campo");
+  igual(lerRecompra(1, [{ pedido_id: 1, bloqueado: null }]).tipo, "nao_conferido", "campo nulo");
+  igual(mensagemRecomprado([8, 9], ["A"]).startsWith("Já recomprado no pedido #8, #9 (SKU A)."), true, "mensagem");
+});
+
+const negou = () => json({ faultstring: "ERROR: Pedido não cadastrado para o Código de Integração [AFI-501] !" }, 500);
+const resultado = (s: Saida) => (s.log.metadata as { resultados: { status_final: string; aviso?: string; erro?: string; so_consulta?: boolean }[] }).resultados[0];
+
+teste("o Omie NEGA o PO ⇒ encerra a pendência consultada e manda cancelar", async () => {
+  encerrarResponde = () => json(true);
+  const s = await clicar(travado, CLAIM, { so_consulta: true }, negou);
+  igual(s.omie, ["ConsultarPedCompra AFI-501"], "só consulta");
+  igual(encerrou, [{ p_pedido_id: 501, p_pendente_desde: CLAIM.disparo_claim_em, p_fault: "ERROR: Pedido não cadastrado para o Código de Integração [AFI-501] !" }], "a pendência lida, com a negativa");
+  igual([s.leuItens, s.escritas, s.corpo.recomprado_em_outro_pedido, s.corpo.recompra_com_disparo_pendente, s.corpo.nao_disparados], [false, [], 1, 0, 0], "resposta");
+  igual(resultado(s).aviso?.includes("cancele este pedido"), true, "o log diz a saída");
+});
+
+teste("negou, mas o banco não encerra (prazo) ou a RPC falha ⇒ pendência aberta", async () => {
+  for (const [resp, prazo, erro] of [[() => json(false), 1, 0], [() => json({ message: "boom" }, 500), 0, 1], [() => json(null), 0, 1]] as const) {
+    encerrarResponde = resp;
+    const s = await clicar(travado, CLAIM, { so_consulta: true }, negou);
+    igual([s.corpo.nao_disparados, s.corpo.recompra_com_disparo_pendente, s.corpo.recompra_aguarda_prazo, s.corpo.recompra_liberacao_falhou, s.leuItens], [1, 1, prazo, erro, false], "segue pendente, e o erro não se passa por prazo");
+    igual(resultado(s).so_consulta, true, "marcado como consulta: é o que tira o desfecho do e-mail de problema");
+  }
+  encerrarResponde = () => json(true);
+});
+
+teste("resposta do Omie que não nega ESTE pedido ⇒ não encerra", async () => {
+  for (const omie of [() => json({ faultstring: "ERROR: Pedido não cadastrado" }, 500), () => json({}), () => new Response("fora do ar", { status: 502 })]) {
+    const s = await clicar(travado, CLAIM, { so_consulta: true }, omie);
+    igual([encerrou, s.corpo.nao_disparados], [[], 1], "sem prova, nada muda");
+  }
+});
+
+teste("só consulta: a recompra sumiu entre a tela e o clique ⇒ não vira disparo", async () => {
+  for (const pedido of [CLAIM, {}, { status: "aprovado_aguardando_disparo" }]) {
+    const s = await clicar(livre, pedido, { so_consulta: true });
+    igual([s.leuItens, s.omie, s.escritas, s.corpo.consulta_sem_recompra, s.corpo.nao_disparados], [false, [], [], 1, 0], "nada enviado");
+  }
+});
+
+teste("só consulta alcança a recusa definitiva do portal, que o disparo barra antes", async () => {
+  const recusado = { ...CLAIM, fornecedor_nome: "RENNER SAYERLACK S/A", status_envio_portal: "erro_nao_retentavel" };
+  igual((await clicar(travado, recusado, { so_consulta: true }, negou)).corpo.recomprado_em_outro_pedido, 1, "encerrou");
+  const s = await clicar(travado, recusado, {}, negou);
+  igual([s.omie, encerrou], [[], []], "sem o modo, para na recusa");
+});
+
+teste("só consulta sem pedido ⇒ 400, nunca o lote do dia", async () => {
+  for (const pedido_id of [null, 0, "x"]) {
+    const s = await clicar(livre, {}, { pedido_id, so_consulta: true });
+    igual([s.status, s.leuItens, s.omie], [400, false, []], "recusou");
+  }
+});
+
+// v1.24: a recompra pode nascer DEPOIS da conferência do início do run. A trava é refeita colada em cada efeito irreversível.
+const ATE_O_FIM: Record<string, unknown> = {
+  pedido_compra_item: [{ id: 1, pedido_id: 501, sku_codigo_omie: "7614", sku_descricao: "TINTA", qtde_final: 2, qtde_sugerida: 2, preco_unitario: 50, valor_linha: 100 }],
+  fornecedor_omie_cache: [{ omie_codigo_cliente_fornecedor: 9, razao_social_omie: "FORN F", cnpj: null }],
+  "rpc/reposicao_claim_disparo": { claimed: true, desde: new Date().toISOString() },
+  "rpc/iniciar_envio_portal_pre_claim": true,
+  "/functions/v1/enviar-pedido-portal-sayerlack": { accepted: true },
+};
+const SAYERLACK = { fornecedor_nome: "RENNER SAYERLACK S/A", valor_total: 5000 };
+/** A n-ésima pergunta da trava em diante responde `depois`; antes, livre. */
+const mudaNa = (n: number, depois: () => Response) => {
+  let i = 0;
+  return () => (++i >= n ? depois() : livre());
+};
+async function ateOFim(rpc: () => Response, pedido: Record<string, unknown> = {}) {
+  fluxo = ATE_O_FIM;
+  try {
+    return await clicar(rpc, { condicao_pagamento_codigo: "000", condicao_pagamento_descricao: "A vista", num_parcelas: 1, dias_parcelas: [0], ...pedido }, {}, () => json({ nCodPed: 9001, cNumero: "123" }));
+  } finally {
+    fluxo = {};
+  }
+}
+
+teste("v1.24 CONTROLE: sem recompra, o run chega ao IncluirPedCompra e ao portal", async () => {
+  const s = await ateOFim(livre);
+  igual([s.omie.filter((c) => c.startsWith("IncluirPedCompra")).length, s.corpo.disparados, s.perguntas], [1, 1, 2], "criou o PO, com a trava refeita");
+  const p = await ateOFim(livre, SAYERLACK);
+  igual([portal, p.corpo.aguardando_portal_sayerlack, p.omie], [1, 1, []], "enviou ao portal");
+});
+
+teste("v1.24: recomprado entre o início e o Omie ⇒ nada criado, sem claim", async () => {
+  const s = await ateOFim(mudaNa(2, travado));
+  igual([s.omie, s.escritas.includes("POST rpc/reposicao_claim_disparo"), s.perguntas], [[], false, 2], "parou antes do claim");
+  igual([s.corpo.recomprado_em_outro_pedido, s.corpo.pedidos_novos, s.corpo.disparados, s.corpo.falhas], [1, [777], 0, 0], "resposta");
+  igual(s.escritas.some((e) => e.startsWith("PATCH")), false, "a linha não é regravada");
+});
+
+teste("v1.24: recomprado entre o início e o portal ⇒ o portal não é chamado", async () => {
+  const s = await ateOFim(mudaNa(2, travado), SAYERLACK);
+  igual([portal, s.escritas.includes("POST rpc/iniciar_envio_portal_pre_claim"), s.omie], [0, false, []], "parou antes do pré-claim");
+  igual(s.corpo.recomprado_em_outro_pedido, 1, "resposta");
+});
+
+teste("v1.24: retomada de pendência antiga, recomprada no meio ⇒ só consulta, nunca cria", async () => {
+  const s = await ateOFim(mudaNa(2, travado), CLAIM);
+  igual([s.omie, s.corpo.recompra_com_disparo_pendente], [["ConsultarPedCompra AFI-501"], 1], "consultou e registrou o que existia");
+});
+
+teste("v1.24: a segunda conferência falha ⇒ não cria (fail-closed)", async () => {
+  for (const depois of [() => json({ message: "boom" }, 500), () => json([])]) {
+    const s = await ateOFim(mudaNa(2, depois));
+    igual([s.omie, s.corpo.nao_disparados, s.corpo.disparados], [[], 1, 0], "sem prova, não dispara");
+  }
+});
+
+teste("v1.24: pedido aprovado (não falhou) segue sem pergunta nenhuma até o Omie", async () => {
+  const s = await ateOFim(travado, { status: "aprovado_aguardando_disparo" });
+  igual([s.perguntas, s.corpo.disparados], [0, 1], "fluxo normal intocado");
+});

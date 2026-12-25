@@ -1,9 +1,10 @@
 // Qual membro de um grupo de embalagem trava a compra por número velho — espelho do voto
-// `grupo_retrato_fora_do_sync` do motor (gerar_pedidos_sugeridos_ciclo, migration 20261222120000).
+// `grupo_retrato_fora_do_sync` do motor (gerar_pedidos_sugeridos_ciclo, migration 20261223210000).
 // Só explica e aponta: quem decide a compra é o motor. O pedido do app a caminho NÃO é lido aqui, por isso
 // o inativo zerado com retrato antigo vira um motivo próprio ("só trava com pedido a caminho").
 
 const LIMIAR_MS = 24 * 3_600_000;
+const FOLGA_FUTURO_MS = 3_600_000;
 
 type MotivoRetrato = 'retrato_antigo' | 'retrato_antigo_zerado' | 'posicao_congelada';
 
@@ -17,32 +18,52 @@ export interface LeituraMembro {
 
 export interface DiagnosticoMembro {
   motivo: MotivoRetrato | null;
-  /** Data do número velho; null = o número não tem data. */
+  /** Data do número velho; null = o número não tem data, ou tem data no futuro. */
   desde: string | null;
   /** O que o motor soma ao grupo por este membro (sem pedido do app a caminho); null = nada lido. */
   somaNoGrupo: number | null;
 }
 
-/** null quando falta uma das datas: sem data não se afirma que é velho. */
-function atrasado(em: string | null, ref: string | null): boolean | null {
-  if (em == null || ref == null) return null;
+/**
+ * Igual ao motor: data no futuro em minoria das linhas recentes é linha isolada, e a referência para em agora. Em maioria
+ * é o relógio (do sync, ou o deste navegador, atrasado): vale a própria data, porque o desvio é o mesmo para todas.
+ */
+export function referenciaDoSync(
+  ultimaSync: string | null, agoraMs: number, linhas: { futuras: number; recentes: number },
+): string | null {
+  if (ultimaSync == null || Date.parse(ultimaSync) <= agoraMs) return ultimaSync;
+  return 2 * linhas.futuras <= linhas.recentes ? new Date(agoraMs).toISOString() : ultimaSync;
+}
+
+/** Sem referência nada é velho; número sem data é de época desconhecida e vale como o mais velho (igual ao motor). */
+function atrasado(em: string | null, ref: string | null): boolean {
+  if (ref == null) return false;
+  if (em == null) return true;
   return Date.parse(em) < Date.parse(ref) - LIMIAR_MS;
 }
 
-export function diagnosticarMembro(m: LeituraMembro, refSync: string | null): DiagnosticoMembro {
+/** Data além da referência e de agora (com 1 h de folga) não diz quando o número foi lido: vale como sem data, igual ao motor. */
+function dataPossivel(em: string | null, ref: string | null, agoraMs: number): string | null {
+  if (em == null) return null;
+  const teto = Math.max(ref == null ? agoraMs : Date.parse(ref), agoraMs) + FOLGA_FUTURO_MS;
+  return Date.parse(em) <= teto ? em : null;
+}
+
+export function diagnosticarMembro(m: LeituraMembro, refSync: string | null, agoraMs: number): DiagnosticoMembro {
   const fisico = m.estoque?.fisico ?? 0;
   const saldo = m.posicao?.saldo ?? 0;
   const soma = Math.max(saldo, fisico) + (m.estoque?.pendente ?? 0);
   const somaNoGrupo = m.estoque == null && m.posicao == null ? null : soma;
   const inativo = m.ativoNoOmie === false;
 
-  if (atrasado(m.estoque?.sincronizadoEm ?? null, refSync) === true) {
+  const estoqueEm = dataPossivel(m.estoque?.sincronizadoEm ?? null, refSync, agoraMs);
+  if (m.estoque != null && atrasado(estoqueEm, refSync)) {
     const motivo = inativo && soma === 0 ? 'retrato_antigo_zerado' : 'retrato_antigo';
-    return { motivo, desde: m.estoque?.sincronizadoEm ?? null, somaNoGrupo };
+    return { motivo, desde: estoqueEm, somaNoGrupo };
   }
   if (inativo && m.posicao != null && saldo > Math.max(fisico, 0)) {
-    const em = m.posicao.sincronizadoEm;
-    if (em == null || atrasado(em, refSync) === true) {
+    const em = dataPossivel(m.posicao.sincronizadoEm, refSync, agoraMs);
+    if (atrasado(em, refSync)) {
       return { motivo: 'posicao_congelada', desde: em, somaNoGrupo };
     }
   }
@@ -73,7 +94,7 @@ export function impedimentoDesativar(c: SituacaoCadastro): string | null {
 }
 
 function dia(iso: string | null): string {
-  if (iso == null) return 'sem data';
+  if (iso == null) return '(data ausente ou no futuro)';
   return `desde ${new Date(iso).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })}`;
 }
 

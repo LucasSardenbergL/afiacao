@@ -48,8 +48,8 @@ trap cleanup EXIT
 # (db/test-gate-estoque-nao-confirmado.sh R1-R6 + 6 falsificações). A troca tem de casar EXATAMENTE 7 vezes (linha,
 # grupo, membro inativo ×2, gatilho e as 2 da POS-RF1 da cauda): outro número = o texto mudou e o isolamento viraria no-op calado.
 FIXTURE="$(dirname "$DATA")/fixture-sem-gate-retrato.sql"
-perl -0pe '$n = s/v_retrato_ref - INTERVAL \x2724 hours\x27/v_retrato_ref - INTERVAL \x273650 days\x27/g; END { exit($n == 7 ? 0 : 3) }' \
-  "$FIXTURE_VIVA" > "$FIXTURE" || { echo "ISOLAMENTO: limiar do retrato fora do sync nao casou 7x na fixture"; exit 1; }
+perl -0pe '$n = s/v_retrato_ref - INTERVAL \x2724 hours\x27/v_retrato_ref - INTERVAL \x273650 days\x27/g; END { exit($n == 9 ? 0 : 3) }' \
+  "$FIXTURE_VIVA" > "$FIXTURE" || { echo "ISOLAMENTO: limiar do retrato fora do sync nao casou 9x na fixture"; exit 1; }
 "$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale=C >/dev/null
 "$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp" -l "/tmp/pg-${SLUG}.log" -w start >/dev/null
 "$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres prove
@@ -137,7 +137,7 @@ CREATE TABLE public.reposicao_teto_cobertura_log (id uuid DEFAULT gen_random_uui
   empresa text, sku_codigo_omie text, sku_descricao text, grupo_codigo text, classe_abc text, teto_dias numeric, demanda_diaria numeric,
   estoque_efetivo numeric, ponto_pedido numeric, estoque_maximo numeric, cap_teto_ancora numeric, qtde_sem_teto numeric, qtde_final numeric, motivo text);
 -- fontes da FOTO (consumo efetivo e substituicao) — tabela no lugar da view: mesma assinatura lida
-CREATE TABLE public.venda_items_history (empresa text, data_emissao date);
+CREATE TABLE public.venda_items_history (empresa text, data_emissao date, sku_codigo_omie bigint, quantidade numeric);
 CREATE TABLE public.v_sku_demanda_efetiva (empresa text, sku_codigo_omie bigint, quantidade numeric, data_emissao date);
 CREATE TABLE public.sku_substituicao (id bigserial, empresa text, sku_codigo_antigo text, sku_codigo_novo text, acao_parametros text, status text);
 -- o motor e INVOKER: o staff (authenticated) le/escreve estas tabelas no "Recalcular" — GRANT como na prod
@@ -215,7 +215,7 @@ qac() { Pq -c "SELECT COALESCE((SELECT pci.estoque_a_caminho::text FROM pedido_c
 mapa() { Pq -c "SELECT string_agg(g||'='||COALESCE((SELECT pci.qtde_final::text FROM pedido_compra_item pci JOIN pedido_compra_sugerido pcs ON pcs.id=pci.pedido_id WHERE pcs.data_ciclo='$1' AND pci.sku_codigo_omie=g::text AND pcs.status='pendente_aprovacao'),'A'), ',' ORDER BY g) FROM generate_series(9701,9709) g"; }
 D=2026-12-20
 ESPERADO_VIVA="9701=4,9702=4,9703=A,9704=3,9705=3,9706=4,9707=4,9708=A,9709=A"
-ESPERADO_NOVA="9701=A,9702=A,9703=A,9704=3,9705=3,9706=4,9707=A,9708=A,9709=A"
+ESPERADO_NOVA="9701=A,9702=A,9703=A,9704=3,9705=3,9706=A,9707=A,9708=A,9709=A"
 
 echo "=== CONTROLE: o motor VIVO conta 0x o pedido do vao (o defeito existe e e este) ==="
 run_ciclo "$D"
@@ -244,10 +244,13 @@ eq "N1 pedido recente segue contando"                                      "$(qf
 eq "N2 pedido anterior ao corte do sync NAO conta 2x (ja esta no pendente)" "$(qf "$D" 9704)" "3"
 eq "N2 e o a caminho dele e o pendente, 1x"                                "$(qac "$D" 9704)" "2"
 eq "N3 sync do dia: o D-8 NAO conta 2x"                                    "$(qf "$D" 9705)" "3"
-eq "L1 retrato sem data: corte de antes (D-8 fora)"                        "$(qf "$D" 9706)" "4"
+# [20261223210000] linha sem data virou época desconhecida: não compra, vai ao log. A janela do a caminho se mede ali.
+eflog() { Pq -c "SELECT COALESCE((SELECT estoque_efetivo::float8::text FROM reposicao_estoque_nao_confirmado_log WHERE sku_codigo_omie='$1' ORDER BY criado_em DESC LIMIT 1), 'SEM LOG')"; }
+eq "L1 retrato sem data: nao compra"                                       "$(qf "$D" 9706)" "AUSENTE"
+eq "L1 retrato sem data: corte de antes (D-8 fora do efetivo logado)"      "$(eflog 9706)" "1"
 eq "M1 run que cruzou a meia-noite: corte do fetch (D-1)-7, o D-8 CONTA"   "$(qf "$D" 9707)" "AUSENTE"
 eq "F1 retrato posterior ao ciclo: nunca conta MENOS que o corte de antes" "$(qf "$D" 9708)" "AUSENTE"
-eq "L2 retrato sem data: pedido recente segue contando"                    "$(qf "$D" 9709)" "AUSENTE"
+eq "L2 retrato sem data: pedido recente segue contando (efetivo logado)"   "$(eflog 9709)" "5"
 eq "R mapa completo"                                                       "$(mapa "$D")" "$ESPERADO_NOVA"
 
 echo "=== R2: retrato fresco num ciclo longe de tudo: os 9 voltam a ser elegiveis (os AUSENTE vieram do a caminho) ==="

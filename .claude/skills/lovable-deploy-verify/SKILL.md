@@ -566,7 +566,7 @@ Passo 4b** — o maior sinal sem o founder continua sendo este, pelos bytes.
     (2026-08-29, #2035).** Antes de instrumentar sonda, **leia o corpo do erro que o cron já gravou**:
     se a mensagem for única no repo (`git grep` prova), ela identifica o BUNDLE. Na
     `analytics-outbox-drain`, `{"erro":"POSTHOG_INGEST_KEY nao configurado"}` (id 62407) existia em UM
-    arquivo — `supabase/functions/analytics-outbox-drain/index.ts:129`<!--cita: POSTHOG_INGEST_KEY nao configurado-->, criado pelo PR — logo só aquele bundle podia emiti-la: prova de VERSÃO sem
+    arquivo — `supabase/functions/analytics-outbox-drain/index.ts:133`<!--cita: POSTHOG_INGEST_KEY nao configurado-->, criado pelo PR — logo só aquele bundle podia emiti-la: prova de VERSÃO sem
     PAT, sem canária, sem invocar nada. Bônus de graça: o 500 vem DEPOIS do `authorizeCronOrStaff`,
     então a mesma linha prova que o `x-cron-secret` do Vault está correto (errado pararia em 401).
     ⛔ Não vale para mensagem genérica (`{"error":"internal"}`) nem para string que também existe em
@@ -648,16 +648,16 @@ Passo 4b** — o maior sinal sem o founder continua sendo este, pelos bytes.
     2. **Se escreve: o efeito é REVERSÍVEL, e qual o ALCANCE?** "Cara" não é binário, e o que a trava
        compra varia em ordens de grandeza. `carteira-positivacao-snapshot` faz **UM upsert
        idempotente** por
-       `supabase/functions/carteira-positivacao-snapshot/index.ts:112`<!--cita: onConflict: 'mes,customer_user_id'-->,
+       `supabase/functions/carteira-positivacao-snapshot/index.ts:117`<!--cita: onConflict: 'mes,customer_user_id'-->,
        sem chamada externa, e o cron dela é **MENSAL** (`jobid` 80, `0 8 1 * *`).
        🔴 **Disparar fora de hora NÃO custa "uma linha parcial do mês corrente" — a formulação
        original errava nas DUAS pontas (medido em prod 2026-09-05).** A primeira ZERA o custo: o
        probe **retorna antes de escrever**
-       (`supabase/functions/carteira-positivacao-snapshot/index.ts:50`<!--cita: respostaSonda(VERSAO)-->
+       (`supabase/functions/carteira-positivacao-snapshot/index.ts:51`<!--cita: respostaSonda(VERSAO)-->
        contra o upsert da 112), então bundle **v1.0+** grava **nada** — o upsert só sai no ramo
        PRÉ-sensor, que é precisamente o que a trava guarda. E mesmo nesse ramo o alvo default é o
        **mês ANTERIOR**, fechado
-       (`supabase/functions/carteira-positivacao-snapshot/index.ts:70`<!--cita: nowBrt.getMonth() - 1-->),
+       (`supabase/functions/carteira-positivacao-snapshot/index.ts:75`<!--cita: nowBrt.getMonth() - 1-->),
        não o corrente. A distinção não é cosmética: o consumidor é o UTI de contas
        (`src/hooks/useUtiContas.ts:361`<!--cita: .from('carteira_positivacao_snapshot')-->), que lê
        os 2 meses mais recentes com snapshot para decidir entrada — um parcial do mês CORRENTE teria

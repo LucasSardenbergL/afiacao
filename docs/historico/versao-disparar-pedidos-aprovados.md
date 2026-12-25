@@ -84,4 +84,30 @@ PO novo (o "Re-disparar" da fila de atenção criaria a mesma compra duas vezes 
 mão e recebido). Roda em QUALQUER modo e antes das validações de criação. Sem prova (linha não relida, espelho
 parado > 2 h, leitura falhou) ⇒ `nao_disparado` sem write (fail-closed, transitório). Resposta/log ganham `po_manual_no_omie`; o e-mail o trata
 como problema. Régua: `./po-manual-existente.ts` (puro, com teste). Sem pré-condição de banco.
+
+`v1.21-falha-recomprada` (2026-12-24): reenviar pedido em `falha_envio` cujos SKUs já estão em pedido mais novo ativo
+(inclusive pendente de aprovação, decisão do Lucas) é recusado com o desfecho `recomprado_em_outro_pedido`, SEM write, antes
+do mínimo de faturamento, do split e do portal. O motor não conta `falha_envio` como a caminho e recompra o SKU na rodada
+seguinte; os dois pedidos disparados eram compra em dobro. Vale para o override do mínimo e para o retry automático. A regra é
+a RPC `reposicao_falha_recomprada`; sem resposta dela ⇒ `nao_disparado` (fail-closed). ⚠️ PRÉ-CONDIÇÃO DE BANCO: migration
+20261224190000 ANTES desta edge, senão todo reenvio de `falha_envio` é recusado. Resposta/log ganham `recomprado_em_outro_pedido`.
+
+`v1.22-recomprada-so-consulta` (2026-12-24): a trava da v1.21 passa a valer também para o pedido com disparo sem desfecho
+(`disparo_claim_em` preenchido), que a RPC isentava. Reenviar recupera o PO que o Omie criou sem responder; mas, se a tentativa
+não criou nada, comprava em dobro. Agora, recomprado + pendência ⇒ SÓ `ConsultarPedCompra` por `AFI-<id>`: achou, registra o PO
+e avisa que os itens também estão no pedido novo; não achou ou erro, `nao_disparado`, nada criado e pendência aberta. Sem
+recompra, a recuperação por `IncluirPedCompra` segue igual. Resposta ganha `recompra_com_disparo_pendente`. Banco: migration
+20261224233000 (sem ela a RPC responde "livre" e o comportamento é o da v1.21; com ela e a edge v1.21, recusa sem consultar).
+
+`v1.23-recomprada-encerra-sem-po` (2026-12-24): na consulta do recomprado, a negativa do Omie que cita este `AFI-<id>` encerra a
+pendência por `reposicao_encerrar_disparo_sem_po` e o desfecho vira `recomprado_em_outro_pedido` (dá para cancelar). O banco recusa
+o encerramento se houve atividade nos últimos 15 min (`recompra_aguarda_prazo`). Corpo ganha `so_consulta`, do botão "Conferir no
+Omie": exige `pedido_id`, nunca chega ao `IncluirPedCompra` e alcança a recusa definitiva do portal; sem recompra responde
+`consulta_sem_recompra`. Banco: migration 20261224235500 (sem ela a RPC não existe e a pendência só continua aberta).
+
+`v1.24-recompra-rechecada` (2026-12-25): a trava da recompra rodava só no início do run, e a recompra podia nascer nos minutos até
+o envio (pedidos anteriores, espera do portal). `barrarRecomprado` roda de novo colada no envio ao portal e no claim que antecede o
+`IncluirPedCompra`; barrado ali, nada é criado e nenhuma pendência fica aberta. Sobra a janela entre essa pergunta e a chamada
+(instantes), que só uma trava no banco fecharia. Resposta ganha `recompra_liberacao_falhou` (o Omie negou, a RPC deu erro), antes
+confundido com consulta sem resposta. "Conferir no Omie" sem desfecho não gera mais e-mail de problema. Sem migration.
 ```

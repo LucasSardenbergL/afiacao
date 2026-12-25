@@ -699,6 +699,12 @@ export const AUTHZ_FUNCOES_FECHADAS: Record<string, FuncaoFechada> = {
     permitido: PORTA_FECHADA,
     motivo: 'cobertura da 5.4 (pedidos com PO não faturado, protocolo e leitura) — edge sayerlack-varrer-pedidos-portal e o compute do data_health, service_role; lê pedido e espelho do Omie como definer',
   },
+  'public.reposicao_encerrar_disparo_sem_po': {
+    fechadaPor: '20261224235500_reposicao_falha_recomprada_saidas.sql',
+    permitido: PORTA_FECHADA,
+    motivo:
+      'encerra a pendência de disparo com a negativa do Omie — edge disparar-pedidos-aprovados, service_role. Aberta a authenticated, qualquer sessão liberaria o cancelamento de um pedido que pode ter PO',
+  },
   'public.reposicao_claim_disparo': {
     fechadaPor: '20260906190615_reposicao_claim_disparo_cenario_b.sql',
     permitido: PORTA_FECHADA,

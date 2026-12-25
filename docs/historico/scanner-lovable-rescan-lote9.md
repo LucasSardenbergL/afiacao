@@ -45,9 +45,19 @@ Continuação do [lote 8](scanner-lovable-rescan-lote8.md). O painel caiu de 21 
 
 **REVISÃO INDEPENDENTE (Codex) PENDENTE:** a cota reabre em 2026-12-26 18:50. No lugar dela rodou o Caminho B, um revisor adversarial em contexto separado: nenhum P0/P1. Entraram o P2 (`route_queue_snapshot`), o assert de tabela esquecida e o corpo `null` no `monthly-report`. Ficaram fora, por não serem deste lote:
 
+**Revisão por Fable no lugar do Codex (2026-12-25, decisão do founder):** revisor adversarial em contexto separado, conferindo em produção. Nenhum P0/P1. P2 e P3 em [scanner-lovable-revisao-fable-lotes-8-a-11.md](scanner-lovable-revisao-fable-lotes-8-a-11.md).
+
 - **Trava de período só olha a data nova:** quem pode editar `fin_orcamento` ou `fin_eventos_*` tira uma linha de mês fechado mudando a data para um mês aberto. Preexistente.
 - **Arquivo da base de conhecimento** pode ser subido na pasta de um colega; o `created_by` fica correto.
 
+## Produção (24/12/2026)
+
+- **Merge:** #4799, `5790d03d7`.
+- **Banco:** `20261223230000` ensaiada e aplicada pelo envelope (tentativa #2092). Conferida por `psql-ro`: 30 policies restritivas em 10 tabelas, `set_config` negado a `anon` e `authenticated` e mantido no `service_role`, `_tint_preflight` negado, autoria nas 6 policies da base de conhecimento, zero cron com falha nos 30 min em volta.
+- **Frontend:** no ar pelos bytes (`AdminMonthlyReports-CXNLjtNG.js`), com controle negativo.
+- **Edges:** as 4 publicadas pelo chat do Lovable às 13:32Z, com os 47 hashes conferidos pelo agente. O commit `322d97bb8` que saiu junto só regenera `types.ts`.
+- **Prova das edges:** `db/sonda-seg-lote9-20261224.sql` (tentativa #2093, request_ids 47299-47301) deu `DEPLOY CONFIRMADO`, versão e `fonte` iguais aos da main, para `carteira-rebuild` v1.1, `fin-cashflow-engine` v2.14 e `nvoip-calls` v2.0-desligada. A `monthly-report` v1.2 foi atestada pelo relé do cron, sem POST. As 4 em `confere` no `pendencias:deploy` às 17:36Z.
+
 ## Depois do deploy
 
-Provado o `v2.0-desligada` no ar, a `nvoip-calls` pode receber o marcador `// EDGE-APOSENTADA:`. Antes, ele calaria o deploy que instala o desligamento.
+Com o `v2.0-desligada` provado no ar, a `nvoip-calls` já pode receber o marcador `// EDGE-APOSENTADA:`. Antes, ele calaria o deploy que instala o desligamento.

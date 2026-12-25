@@ -34,10 +34,15 @@ import {
   type InsertPreco,
   classificarLinhasRascunho,
   ehPlaceholderDataTables,
+  embalagensInativasQueCompensam,
+  textoAvisoEmbalagem,
+  type PrecoEmbalagemDoRun,
 } from "../_shared/embalagem-captura-helpers.ts";
 import { classificarPosLogin } from "../_shared/sayerlack-pos-login.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { obterSenhaPortal, redispararSeParada, solicitarRotacaoSenha } from "../_shared/sayerlack-credencial.ts";
+import { ESPERAR_LOADER_SUMIR } from "../_shared/sayerlack-portal-loader.ts";
+import { segurarWorker } from "../_shared/manter-vivo.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? Deno.env.get("VITE_SUPABASE_URL")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -161,11 +166,18 @@ export default async ({ page, context }) => {
     function cell(idx) {
       if (idx < 0 || idx >= tds.length) return '';
       var td = tds[idx];
-      var input = td.querySelector('input, select');
+      var input = td.querySelector('input:not([type=hidden]):not([type=password]), select');
       if (input && typeof input.value === 'string' && input.value.trim() !== '') return input.value.trim();
       return (td.innerText || '').trim();
     }
-    var textoLinha = (tr.innerText || '');
+    // O innerText de um <select> traz TODAS as opções: o catálogo inteiro entrava no texto e o corte de 600 letras jogava
+    // fora o item escolhido, que vem no fim (captura de 2026-12-24, 2 de 2 recusadas). Pior sem o corte: qualquer SKU
+    // "conferiria". Aqui a lista sai, e só a opção ESCOLHIDA volta abaixo.
+    var textoLinha = tds.map(function(td) {
+      var copia = td.cloneNode(true);
+      Array.from(copia.querySelectorAll('select, script, style')).forEach(function(el) { el.remove(); });
+      return (copia.textContent || '').trim();
+    }).join(' ');
     Array.from(tr.querySelectorAll('input, select')).forEach(function(el) {
       if (typeof el.value === 'string') textoLinha += ' ' + el.value;
       if (el.tagName === 'SELECT' && el.selectedOptions && el.selectedOptions.length) {
@@ -290,7 +302,10 @@ export default async ({ page, context }) => {
     trace.push({ step: 'login_start', t: Date.now() - t0 });
     await page.goto(portalUrl + '/login', { waitUntil: 'domcontentloaded', timeout: budgetFor('login-goto', 30_000) });
     await page.waitForSelector('#user', { timeout: budgetFor('login-form', 10_000) });
+    ${ESPERAR_LOADER_SUMIR.trim()}
+    await esperarLoaderSumir('user');
     await fillInput('#user', user);
+    await esperarLoaderSumir('password');
     await fillInput('#password', pass);
 
     const navPromise = page.waitForNavigation({ timeout: budgetFor('login-nav', 15_000) }).catch(() => null);
@@ -462,6 +477,7 @@ export default async ({ page, context }) => {
     trace.push({ step: 'order_creation_ok', url: page.url(), t: Date.now() - t0 });
 
     await page.waitForSelector('#btnNovoPedido', { timeout: budgetFor('btn-novo-pedido', 25_000) });
+    await esperarLoaderSumir('novo_pedido');
     await page.click('#btnNovoPedido');
     await page.waitForSelector('#select2-cliente-container', { timeout: budgetFor('select2-cliente-container', 10_000) });
     trace.push({ step: 'novo_pedido_open', t: Date.now() - t0 });
@@ -643,20 +659,28 @@ export default async ({ page, context }) => {
           var txt = (ops[k].innerText || '').trim();
           var tokens = txt.toUpperCase().split(/[^A-Z0-9.]+/).filter(Boolean);
           if (tokens.indexOf(alvo) !== -1) {
-            ops[k].click();
-            return { clicked: true, opcao: txt.substring(0, 90), n_opcoes: ops.length };
+            ops[k].setAttribute('data-captura-alvo', '1');
+            return { achou: true, opcao: txt.substring(0, 90), n_opcoes: ops.length };
           }
         }
         var msgEl = document.querySelector('.select2-results__message');
         return {
-          clicked: false,
+          achou: false,
           n_opcoes: ops.length,
           msg: msgEl ? (msgEl.innerText || '').trim().substring(0, 80) : null,
           amostra: ops.slice(0, 3).map(function(o){ return (o.innerText || '').trim().substring(0, 60); }),
         };
       }, item.sku_portal);
+      // Clique REAL de mouse, igual ao envio: o select2 escolhe no mouseup, e o click() do DOM não gera um. Com ele a
+      // escolha nunca chegava ao portal e a linha ficava em "Selecione" (captura de 2026-12-24, 2 de 2 recusadas).
+      if (escolha.achou) {
+        const opcaoAlvo = await page.$('.select2-results__option[data-captura-alvo="1"]');
+        escolha.clicou = opcaoAlvo ? await opcaoAlvo.click().then(() => true).catch(() => false) : false;
+        // Sem clique, segue para a leitura: a conferência recusa como FALHA, nunca como item inexistente.
+        if (!escolha.clicou) await page.keyboard.press('Escape').catch(() => null);
+      }
       trace.push({ step: 'item_' + i + '_select2_escolha', escolha, t: Date.now() - t0 });
-      if (!escolha.clicked) {
+      if (!escolha.achou) {
         // Nenhuma opção EXATA: inativada ("Nenhum resultado") ou só matches
         // parciais — ambos marcam e SEGUEM (≠ fluxo de pedido, que aborta).
         await page.keyboard.press('Escape').catch(() => null);
@@ -678,15 +702,16 @@ export default async ({ page, context }) => {
         var tds = rows[rows.length - 1].querySelectorAll('td');
         if (idx >= tds.length) return true;
         var td = tds[idx];
-        var input = td.querySelector('input, select');
+        var input = td.querySelector('input:not([type=hidden]):not([type=password]), select');
         var v = input && typeof input.value === 'string' && input.value.trim() !== '' ? input.value.trim() : (td.innerText || '').trim();
-        return v !== '' && v !== '0,00' && v !== '0';
+        // Só vale preço MAIOR que zero: o portal usa 4 casas, e um "0,0000" provisório passava como preço pronto.
+        return Number(v.replace(/[^0-9,-]/g, '').replace(',', '.')) > 0;
       }, { timeout: budgetFor('item-' + i + '-preco-populado', 8_000, { minMs: 800 }), polling: 250 }).catch(() => null);
       await sleep(400);
 
       const linha = await lerLinhaEdicao(item.sku_portal);
       if (linha && Array.isArray(linha.headers)) headersVistos = linha.headers;
-      trace.push({ step: 'item_' + i + '_lido', linha_ok: !!(linha && linha.ok), t: Date.now() - t0 });
+      trace.push({ step: 'item_' + i + '_lido', linha_ok: !!(linha && linha.ok), preco_venda: String((linha && linha.preco_venda_raw) || '').substring(0, 30), preco_un: String((linha && linha.preco_un_raw) || '').substring(0, 30), desconto: String((linha && linha.desconto_raw) || '').substring(0, 30), colunas: headersVistos.length, t: Date.now() - t0 });
 
       // Cancelamento é PROVA (Codex P0): sem comprovação, aborta o run.
       await exigirCancelamento(i, 'pos_leitura');
@@ -781,6 +806,58 @@ function jsonResponse(status: number, body: Record<string, unknown>): Response {
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
+}
+
+const TIPO_ALERTA_EMBALAGEM = "embalagem_inativa_compensa";
+const DIAS_SEM_REPETIR_AVISO = 25; // o ciclo é mensal com retry (dias 10 a 12): um aviso por embalagem por ciclo
+
+/** Avisa por e-mail (fornecedor_alerta → dispatch-notifications). Devolve a mensagem de erro, ou null. */
+async function avisarEmbalagemQueCompensa(
+  supabase: SupabaseClient,
+  args: { empresa: string; runId: string; precos: Omit<PrecoEmbalagemDoRun, "ativo_no_omie">[] },
+): Promise<string | null> {
+  try {
+    // sku_status_omie guarda a empresa em MAIÚSCULAS.
+    const { data: statusRaw, error: statusErr } = await supabase
+      .from("sku_status_omie")
+      .select("sku_codigo_omie, ativo_no_omie")
+      .eq("empresa", args.empresa.toUpperCase())
+      .in("sku_codigo_omie", args.precos.map((p) => p.sku_codigo_omie));
+    if (statusErr) return `status no Omie ilegível: ${statusErr.message}`;
+    const ativo = new Map(
+      ((statusRaw ?? []) as { sku_codigo_omie: string; ativo_no_omie: boolean | null }[]).map((r) => [String(r.sku_codigo_omie), r.ativo_no_omie]),
+    );
+    const compensam = embalagensInativasQueCompensam(
+      args.precos.map((p) => ({ ...p, ativo_no_omie: ativo.get(p.sku_codigo_omie) ?? null })),
+    );
+    if (compensam.length === 0) return null;
+
+    const { data: anterioresRaw, error: anterioresErr } = await supabase
+      .from("fornecedor_alerta")
+      .select("metadata")
+      .eq("tipo_alerta", TIPO_ALERTA_EMBALAGEM)
+      .gte("criado_em", new Date(Date.now() - DIAS_SEM_REPETIR_AVISO * 24 * 3600 * 1000).toISOString());
+    // Sem saber se já avisou, avisa: e-mail repetido é melhor que aviso perdido.
+    if (anterioresErr) console.error(`[captura-precos] run ${args.runId}: avisos anteriores ilegíveis:`, anterioresErr.message);
+    const jaAvisados = new Set(
+      ((anterioresRaw ?? []) as { metadata: { itens?: string } | null }[]).flatMap((r) => (r.metadata?.itens ?? "").split(", ")),
+    );
+    const novos = compensam.filter((c) => !jaAvisados.has(c.sku_portal));
+    if (novos.length === 0) return null;
+
+    const { error: insErr } = await supabase.from("fornecedor_alerta").insert({
+      empresa: args.empresa,
+      fornecedor_nome: "Sayerlack",
+      tipo: "outro",
+      tipo_alerta: TIPO_ALERTA_EMBALAGEM,
+      severidade: "atencao",
+      ...textoAvisoEmbalagem(novos),
+      metadata: { itens: novos.map((n) => n.sku_portal).join(", ") },
+    });
+    return insErr ? insErr.message : null;
+  } catch (e) {
+    return mensagemDeErro(e) ?? "erro sem mensagem";
+  }
 }
 
 // Screenshots do fluxo são SEMPRE jpeg (Codex P2: bytes jpeg com extensão png
@@ -924,11 +1001,11 @@ Deno.serve(async (req) => {
   // (case-trap: sku_fornecedor_externo usa 'OBEN' MAIÚSCULO → ilike).
   const { data: equivRaw, error: equivErr } = await supabase
     .from("sku_embalagem_equivalencia")
-    .select("grupo_id, sku_codigo_omie")
+    .select("grupo_id, sku_codigo_omie, fator_para_base")
     .eq("empresa", empresa)
     .eq("ativo", true);
   if (equivErr) return jsonResponse(500, { ok: false, erro: `equivalência indisponível: ${equivErr.message}` });
-  const equiv = (equivRaw ?? []) as { grupo_id: string; sku_codigo_omie: string }[];
+  const equiv = (equivRaw ?? []) as { grupo_id: string; sku_codigo_omie: string; fator_para_base: number | null }[];
   if (equiv.length === 0) return jsonResponse(200, { ok: false, motivo: "sem_grupos_ativos" });
 
   const skusGrupo = [...new Set(equiv.map((e) => String(e.sku_codigo_omie)))];
@@ -1027,6 +1104,7 @@ Deno.serve(async (req) => {
   const runId = String((runRow as { id: string }).id);
   console.log(`[captura-precos] run ${runId} iniciado: modo=${modo} disparo=${disparo} alvo=${alvo.length} (${comDepara.length} com de-para)`);
 
+  const processar = async (): Promise<Response> => {
   try {
     // Browserless
     const tBrowserless = Date.now();
@@ -1181,6 +1259,22 @@ Deno.serve(async (req) => {
       }
     }
 
+    if (precosGravados > 0) {
+      const erroAviso = await avisarEmbalagemQueCompensa(supabase, {
+        empresa,
+        runId,
+        precos: insertsPreco.flatMap((p) => {
+          const e = equiv.find((x) => String(x.sku_codigo_omie) === String(p.sku_codigo_omie));
+          const a = comDepara.find((x) => x.sku_codigo_omie === String(p.sku_codigo_omie));
+          return e && a && p.status === "ok"
+            ? [{ grupo_id: e.grupo_id, sku_codigo_omie: a.sku_codigo_omie, sku_portal: a.sku_portal!, fator_para_base: Number(e.fator_para_base), preco: p.preco }]
+            : [];
+        }),
+      });
+      // O preço já está gravado: aviso que falha aparece no run-log, mas não reprova a captura.
+      if (erroAviso) erroFinal = `${erroFinal ? erroFinal + " | " : ""}aviso de embalagem falhou: ${erroAviso}`;
+    }
+
     // Observabilidade de falha (spike-B 91de2708: ficamos cegos sem o trace —
     // o screenshot mostra o estado final, não a SEQUÊNCIA): run falho carrega
     // os últimos passos do trace do browser no próprio erro (truncado).
@@ -1244,4 +1338,11 @@ Deno.serve(async (req) => {
       .eq("id", runId);
     return jsonResponse(500, { ok: false, run_id: runId, erro });
   }
+  };
+
+  // O full leva ~250s e o gateway derruba a request aos 150s: sem o waitUntil o worker morria no meio, com o run
+  // preso em 'running' e nenhum preço gravado (5 de 5 fulls que passaram de 150s). A resposta segue só no fim.
+  const trabalho = processar();
+  if (!segurarWorker(trabalho)) console.warn(`[captura-precos] run ${runId}: waitUntil AUSENTE — worker não segurado (pode morrer aos 150s)`);
+  return await trabalho;
 });

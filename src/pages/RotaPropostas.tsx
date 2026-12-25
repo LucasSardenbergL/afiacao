@@ -24,7 +24,10 @@ import {
   type MotivoTravaGeral,
 } from '@/lib/whatsapp/proposta-cotacao';
 import { waChaveTelefone } from '@/lib/whatsapp/inbound';
-import { enviarProposta, TEMPLATE_PROPOSTA } from '@/services/whatsappProposta';
+import { propostaRecente } from '@/lib/whatsapp/proposta-recente';
+import { ResumoMotorRota } from '@/components/whatsapp/ResumoMotorRota';
+import { dedupeKeyProposta, enviarProposta, TEMPLATE_PROPOSTA } from '@/services/whatsappProposta';
+import { likePrefixPattern } from '@/lib/postgrest';
 import { comNulo } from '@/lib/rpc-args';
 import { track } from '@/lib/analytics';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
@@ -65,6 +68,10 @@ interface Revisao {
   cotacao: CotacaoProposta;
   cotadaEm: number;
   dia: string; // dia de SP em que o prazo ("amanhã (dd/mm)") foi calculado — virou, a revisão não vale
+  /** Proposta de OUTRA rota que este cliente recebeu dentro da cadência: avisa, não trava. */
+  recente: ReturnType<typeof propostaRecente>;
+  /** O envio DESTA rota já foi tentado e ficou sem confirmação (sobrevive a recarregar e vale para outra vendedora). */
+  incertaNestaRota: boolean;
   envio: {
     customerUserId: string;
     account: string;
@@ -89,7 +96,9 @@ async function cotarProposta(
   ])];
   // a MESMA chave da edge e da tabela única (waChaveTelefone): '0055 …' não pode divergir do banco (Codex r6 P0-1)
   const phoneKey = waChaveTelefone(cliente.phone);
-  const [cotRes, tplRes, convRes] = await Promise.all([
+  const padraoEnvios = likePrefixPattern(dedupeKeyProposta(cliente.customerUserId, ''));
+  if (!padraoEnvios) throw new Error('cliente sem identificador');
+  const [cotRes, tplRes, convRes, enviosRes] = await Promise.all([
     // `p_account` NULL não casa linha nenhuma → cotação vazia → o avaliador TRAVA (fail-closed, como antes).
     supabase.rpc(
       'get_whatsapp_proposta_cotacao',
@@ -104,12 +113,16 @@ async function cotarProposta(
     phoneKey
       ? supabase.from('whatsapp_conversations').select('customer_user_id').eq('phone_key', phoneKey).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
+    supabase.from('whatsapp_template_sends').select('dedupe_key, status, retry_seguro, created_at, reservado_em')
+      .like('dedupe_key', padraoEnvios),
   ]);
   if (cotRes.error) throw new Error(cotRes.error.message);
   // Falha na leitura do elo NÃO pode degradar para "sem conversa": `donoConversa=null`
   // apaga a trava `conversa_de_outro_cliente` e a proposta (com preços) sairia no fio de
   // OUTRO cliente. Erro ≠ ausência — mesmo tratamento da cotação acima (fail-closed).
   if (convRes.error) throw new Error(convRes.error.message);
+  // sem ler os envios anteriores, a tela não pode dar a entender que não houve nenhum
+  if (enviosRes.error) throw new Error(enviosRes.error.message);
 
   // template ilegível (erro OU ausente) → template:null → o avaliador TRAVA (Codex P1)
   const tpl = !tplRes.error && tplRes.data
@@ -145,19 +158,35 @@ async function cotarProposta(
       }
     : null;
 
-  return { cotacao, cotadaEm: Date.now(), dia, envio };
+  const chaveDaRota = prazo ? dedupeKeyProposta(cliente.customerUserId, prazo.iso) : '';
+  const recente = propostaRecente(enviosRes.data ?? [], chaveDaRota, Date.now());
+  const incertaNestaRota = (enviosRes.data ?? []).some(e => e.dedupe_key === chaveDaRota && e.status === 'failed' && !e.retry_seguro);
+
+  return { cotacao, cotadaEm: Date.now(), dia, recente, incertaNestaRota, envio };
 }
 
-function PainelRevisao({ rev, onEnviar, enviando, jaEnviada }: {
+const fmtDiaMes = (iso: string) =>
+  new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: 'America/Sao_Paulo' });
+
+function PainelRevisao({ rev, onEnviar, enviando, jaEnviada, semConfirmacao }: {
   rev: Revisao;
   onEnviar: () => void;
   enviando: boolean;
   jaEnviada: boolean;
+  semConfirmacao: boolean;
 }) {
-  const { cotacao } = rev;
+  const { cotacao, recente } = rev;
   return (
     <div className="mt-3 space-y-2 border rounded-md p-3 bg-muted/20">
       <div className="text-xs font-medium">Recotação Omie (agora)</div>
+
+      {recente && (
+        <div className="text-xs text-status-warning">
+          {recente.incerta
+            ? `Há uma proposta em ${fmtDiaMes(recente.em)} sem confirmação de envio — confira no WhatsApp do cliente antes de mandar outra.`
+            : `Este cliente já recebeu uma proposta em ${fmtDiaMes(recente.em)}, de outra rota — confira se vale mandar outra agora.`}
+        </div>
+      )}
 
       {cotacao.travasGerais.length > 0 && (
         <div className="text-xs text-status-error">
@@ -202,9 +231,9 @@ function PainelRevisao({ rev, onEnviar, enviando, jaEnviada }: {
       )}
 
       <div className="flex items-center gap-2 pt-1">
-        <Button size="sm" onClick={onEnviar} disabled={cotacao.travada || enviando || jaEnviada}>
+        <Button size="sm" onClick={onEnviar} disabled={cotacao.travada || enviando || jaEnviada || semConfirmacao}>
           {enviando ? <Loader2 className="w-4 h-4 animate-spin" /> : cotacao.travada ? <Lock className="w-4 h-4" /> : <Send className="w-4 h-4" />}
-          {jaEnviada ? 'Enviada' : cotacao.travada ? 'Travada' : 'Enviar via WhatsApp'}
+          {jaEnviada ? 'Enviada' : semConfirmacao ? 'Sem confirmação' : cotacao.travada ? 'Travada' : 'Enviar via WhatsApp'}
         </Button>
         {cotacao.travada && (
           <span className="text-[11px] text-muted-foreground">proposta não sai parcial — resolva as travas acima</span>
@@ -215,6 +244,7 @@ function PainelRevisao({ rev, onEnviar, enviando, jaEnviada }: {
 }
 
 const AVISO_DIA_VELHO = 'O dia virou e esta tela ainda está no dia anterior — ela se atualiza em até 1 minuto. Se não mudar, recarregue a página.';
+const INCERTA_NESTA_ROTA = 'a proposta desta rota já foi tentada e pode ter saído — confira no WhatsApp do cliente e avise a gestão';
 
 function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo: PrazoEntrega; dia: string }) {
   const [aberto, setAberto] = useState(false);
@@ -227,6 +257,8 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
   const [cotando, setCotando] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const [enviada, setEnviada] = useState(false);
+  // a mensagem PODE ter saído: o aviso fica na tela e o botão não volta (o toast some em segundos)
+  const [semConfirmacao, setSemConfirmacao] = useState<string | null>(null);
 
   const cotar = async () => {
     // só sobre uma leitura PRONTA: com o refetch em falha, `data` é a cesta ANTIGA
@@ -240,6 +272,7 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
     try {
       const r = await cotarProposta(data, cliente, prazo, dia);
       setRev(r);
+      if (r.incertaNestaRota) setSemConfirmacao(atual => atual ?? INCERTA_NESTA_ROTA);
       track('whatsapp.proposta_cotada', {
         travada: r.cotacao.travada,
         linhas: r.cotacao.linhas.length,
@@ -268,6 +301,15 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
     }
     setEnviando(true);
     try {
+      // o dia pode ter sido cancelado (feriado, caminhão parado) com esta tela já aberta
+      const { data: excecao, error: excecaoErr } = await supabase.from('route_calendar_override')
+        .select('cancela_rota').eq('data', rev.envio.prazo.iso).maybeSingle();
+      if (excecaoErr) throw new Error('não consegui conferir o calendário de entregas — tente de novo');
+      if (excecao?.cancela_rota) {
+        setRev(null);
+        toast.warning(`Não há mais entrega ${rev.envio.prazo.label} — nada foi enviado. Recarregue a página.`);
+        return;
+      }
       const r = await enviarProposta({
         supabase,
         customerUserId: rev.envio.customerUserId,
@@ -284,9 +326,10 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
         toast.success(r.jaEnviada ? 'Proposta já havia sido enviada para esta rota — registro conferido' : 'Proposta enviada ✓');
         if (r.orcamentoErro) toast.error('Orçamento não registrado: ' + r.orcamentoErro);
         track('whatsapp.proposta_enviada', { jaEnviada: r.jaEnviada, comOrcamento: !!r.orcamentoId });
-      } else if (r.motivo === 'envio_em_andamento') {
+      } else if (r.motivo === 'envio_em_andamento' || r.motivo === 'ja_enviada_sem_registro') {
         toast.warning(r.detalhe);
       } else if (r.motivo === 'incerto') {
+        setSemConfirmacao(r.detalhe);
         toast.warning('Envio sem confirmação: ' + r.detalhe); // pode ter saído: nunca "recusado"
       } else {
         toast.error(r.motivo === 'travada' ? 'Proposta travada: ' + r.detalhe : 'Envio recusado: ' + r.detalhe);
@@ -349,7 +392,10 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
                   {!cliente.phone && <span className="text-[11px] text-status-warning">cliente sem telefone — envio indisponível</span>}
                   {isImpersonating && <span className="text-[11px] text-muted-foreground">indisponível na lente "Ver como"</span>}
                 </div>
-                {rev && <PainelRevisao rev={rev} onEnviar={enviar} enviando={enviando} jaEnviada={enviada} />}
+                {semConfirmacao && !enviada && (
+                  <div role="status" className="mt-2 text-xs text-status-warning">Envio sem confirmação: {semConfirmacao}</div>
+                )}
+                {rev && <PainelRevisao rev={rev} onEnviar={enviar} enviando={enviando} jaEnviada={enviada} semConfirmacao={semConfirmacao !== null} />}
               </>
             )
           )}
@@ -379,27 +425,32 @@ export default function RotaPropostas() {
     );
   }
 
-  const fila = data?.whatsappQueue ?? [];
+  // Dia cancelado ou fim de semana: a proposta promete entrega "amanhã", e nem a diária entrega.
+  const semEntrega = data?.semEntregaAmanha === true;
+  const fila = semEntrega ? [] : data?.whatsappQueue ?? [];
   const cidadesLabel = data?.cidades?.length ? data.cidades.join(', ') : null;
-  const prazo = data ? formatarPrazoEntrega(workday, data.routeDate, data.dailyOnly) : null;
+  const prazo = data && !semEntrega ? formatarPrazoEntrega(workday, data.routeDate, data.dailyOnly) : null;
 
   return (
     <div className="p-4 space-y-4">
       <header>
         <h1 className="font-display text-2xl">Propostas por WhatsApp</h1>
         <p className="text-sm text-muted-foreground">
-          {data?.dailyOnly ? 'Motor diário (Divinópolis + Carmo do Cajuru)' : cidadesLabel ? `Rota de amanhã — ${cidadesLabel}` : 'Sem rota para amanhã'}
+          {semEntrega ? 'Sem entrega amanhã' : data?.dailyOnly ? 'Motor diário (Divinópolis + Carmo do Cajuru)' : cidadesLabel ? `Rota de amanhã — ${cidadesLabel}` : 'Sem rota para amanhã'}
           {prazo ? ` · entrega ${prazo.label}` : ''}
           {' · '}recotação Omie no envio — a vendedora decide enviar
         </p>
+        <ResumoMotorRota />
       </header>
 
       {fila.length === 0 ? (
         <EmptyState
           icon={MessageSquareText}
           tone="operational"
-          title="Nenhum cliente na fila de WhatsApp"
-          description="A fila de proposta (accept-a-proposal) vem dos clientes com recompra previsível nas cidades de amanhã."
+          title={semEntrega ? 'Propostas pausadas: amanhã não há entrega' : 'Nenhum cliente na fila de WhatsApp'}
+          description={semEntrega
+            ? 'Toda proposta promete entrega para o dia seguinte. A fila volta quando houver entrega no dia seguinte.'
+            : 'A fila de proposta (accept-a-proposal) vem dos clientes com recompra previsível nas cidades de amanhã.'}
         />
       ) : (
         <div className="space-y-2">

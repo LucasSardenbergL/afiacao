@@ -1392,3 +1392,22 @@ Achado na revisão dos PRs LucasSardenbergL/afiacao#4721 a #4787 pelo Fable (a c
 - **2ª revisão (Fable, sobre a própria correção):** rodar em vários dias até o prazo reoferecia no sábado o que o comprador cortou na sexta; e a vigência própria de um item do aumento não disparava o ciclo. Os dois saíram antes de aplicar.
 - **Lição:** a prova da migration mais nova não herda a cobertura das irmãs, que instalam corpos já substituídos. 14 erros inseridos na função vigente passaram verdes na prova dela.
 - **Prova:** `db/test-oportunidade-travas-e-prazo.sh`.
+
+### Gatilho do ciclo de oportunidade ignorava o recesso da empresa e rodava por evento sem SKU (2026-12-24, latente)
+
+- **Causa:** `ciclo_oportunidade_eventos` antecipava o ciclo só pelo calendário do fornecedor. Com a Oben fechada de 18/12 a 01/01, uma campanha com prazo em 31/12 geraria pedido só em 30 e 31/12, sem ninguém para aprovar. Também contava aumento sem SKU mapeado (e o ciclo comprava as promoções dias antes) e casava o calendário pelo nome digitado no aumento.
+- **Corrigir só o gatilho criaria outro defeito:** a trava que impede o SKU cortado de voltar usa a mesma conta. Pelo dia do fornecedor, o corte de 17/12 voltaria em 18/12. Gatilho e gerador leem `oportunidade_proximo_dia_util`.
+- **O evento sai da view que o gerador lê**, não das tabelas de cadastro. SKU preso por trava de compra ainda conta: é o alerta do ciclo que avisa quem ficou fora.
+- **Prova:** `db/test-oportunidade-gatilho-recesso.sh`; a base comum das duas provas está em `db/lib/oportunidade-base.sh`.
+
+### Compra em dobro ao reenviar pedido em `falha_envio` já recomprado (2026-12-24, latente)
+
+- **Causa:** o motor normal nunca conta `falha_envio` como a caminho e recompra o SKU já na rodada seguinte; o ciclo de oportunidade faz o mesmo depois de 7 dias. O pedido antigo seguia com "Re-disparar". Em produção, 6 dos 9 pedidos com erro de disparo tiveram SKU recomprado em até 15 dias; só não dobrou porque alguém os cancelou.
+- **Trava:** a RPC `reposicao_falha_recomprada` decide para a edge e para a tela. Pedido mais novo ainda pendente também trava (decisão do Lucas). Com sinal de envio (protocolo, nº no Omie, portal em voo ou a conciliar) nada muda: ali o disparo é conciliação.
+- **A saída precisou existir:** a tela não cancelava `falha_envio`. Agora cancela só o que o banco confirma como recomprado e sem sinal de envio.
+- **Resíduo conhecido:** falha com `disparo_claim_em` preenchido (o Omie recusou ou não respondeu) continua reenviável, mesmo que o motor já tenha recomprado: recusar ali impediria a conciliação.
+- **Prova:** `db/test-falha-recomprada.sh`, `falha-recomprada_test.ts` (handler real da edge) e o K1 de `db/test-em-transito-erro-terminal.sh`.
+- **Complemento (código substituído):** a trava comparava só o mesmo código e o grupo de embalagem. Com substituição aplicada, o motor compra a demanda do antigo pelo código novo, e o pedido antigo seguia reenviável. A `20261224230000` traduz o antigo para o novo com o filtro do motor. Prevenção: eram 12 substituições ativas, nenhuma em pedido com falha.
+- **Complemento (disparo sem desfecho):** a trava isentava o pedido com `disparo_claim_em`, porque reenviar recupera o PO criado sem resposta. Mas nenhuma falha limpa esse carimbo, então toda falha que chegou ao Omie escapava, e sem PO criado o reenvio comprava em dobro. A `20261224233000` tira a isenção e a edge v1.22 troca o reenvio por uma consulta: achou, registra; não achou, não cria. Prevenção: nenhum pedido nesse estado em prod.
+- **Complemento (saídas):** a trava deixou dois becos. Recomprado, com disparo sem desfecho e sem PO no Omie, não reenviava nem cancelava; a `20261224235500` e a edge v1.23 encerram a pendência quando o Omie nega o código. E o retry da Sayerlack (um pedido por vez, o mais antigo) escolhia o recomprado, que a edge recusa sem gravar, e segurava a fila por até 3 dias; agora o pula. Prova: `db/test-falha-recomprada-saidas.sh`. Prevenção: nenhum pedido em `falha_envio` em prod.
+- **Complemento (corrida):** a trava só perguntava no início do run; o motor podia recomprar nos minutos até o envio. A edge v1.24 pergunta de novo antes do portal e antes do Omie. Achado em revisão, sem caso em prod.

@@ -42,7 +42,8 @@ export function CancelarModal({
       const r = await rejeitarPedidos([pedido], {
         usuario: user?.email ?? 'sistema',
         justificativa: justificativa.trim(),
-        via: 'individual',
+        // Em falha_envio só cancela o que já foi recomprado (o helper confere no banco antes).
+        via: pedido.status === 'falha_envio' ? 'falha_recomprada' : 'individual',
       });
       const motivo = r.falhas[0]?.motivo ?? r.pulados[0]?.motivo;
       if (motivo) throw new Error(motivo);

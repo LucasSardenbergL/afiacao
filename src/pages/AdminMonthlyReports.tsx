@@ -301,6 +301,8 @@ const AdminMonthlyReports = () => {
                   <div className="mt-3 border border-border rounded-lg overflow-hidden">
                     <iframe
                       srcDoc={report.email_html}
+                      // O nome vem do cadastro do cliente: a prévia nunca roda script nem alcança a sessão da equipe.
+                      sandbox=""
                       className="w-full h-[400px] bg-white"
                       title="Email preview"
                     />

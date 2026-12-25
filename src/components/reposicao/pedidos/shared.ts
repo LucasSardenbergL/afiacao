@@ -1,6 +1,7 @@
 import { format, subDays } from 'date-fns';
 import type { StatusEnvioPortal } from './types';
 import { podeCancelarPeloHumano } from './rejeitar-pedido';
+import { textoRecomprado } from './falha-recomprada';
 
 export function getEstoqueZoneClass(estoque: number, minimo: number, pp: number): string {
   if (estoque < minimo) return 'text-status-error font-semibold';
@@ -58,6 +59,16 @@ export interface RespostaDisparo {
   disparados_sem_registro?: number | null;
   // Edge v1.19+: PO lançado à mão no Omie com o contrato do portal — o disparo NÃO criou outro.
   po_manual_no_omie?: number | null;
+  // Edge v1.21+: reenvio recusado porque os itens já estão em pedido mais novo.
+  recomprado_em_outro_pedido?: number | null;
+  pedidos_novos?: number[] | null;
+  // Edge v1.22+: recomprado com disparo anterior sem desfecho — só consultou o Omie.
+  recompra_com_disparo_pendente?: number | null;
+  // Edge v1.23+: dos acima, os que o Omie negou e esperam o prazo; e o "Conferir" que não achou mais recompra.
+  recompra_aguarda_prazo?: number | null;
+  consulta_sem_recompra?: number | null;
+  // Edge v1.24+: o Omie negou, mas a liberação do cancelamento deu erro.
+  recompra_liberacao_falhou?: number | null;
 }
 
 // Traduz a resposta da edge disparar-pedidos-aprovados num toast.
@@ -79,6 +90,34 @@ export function interpretarRespostaDisparo(
       message: `Pedido #${pedidoId}: o pedido de compra existe no Omie, mas não ficou registrado aqui. Confira o PC no Omie (código AFI-${pedidoId}) — um novo disparo reaproveita o mesmo código e reconcilia, não duplica`,
     };
   }
+  if ((data?.consulta_sem_recompra ?? 0) > 0) {
+    return {
+      tone: 'info',
+      message: `Pedido #${pedidoId}: os itens não estão mais em outro pedido. Nada foi enviado. Atualize a tela para ver a ação certa`,
+    };
+  }
+  if ((data?.recompra_liberacao_falhou ?? 0) > 0) {
+    return {
+      tone: 'error',
+      message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas deu erro ao liberar o cancelamento. Nada foi enviado. Confira de novo em alguns minutos`,
+    };
+  }
+  if ((data?.recompra_aguarda_prazo ?? 0) > 0) {
+    return {
+      tone: 'info',
+      message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas o cancelamento ainda não foi liberado: houve movimento há menos de 15 minutos ou o pedido mudou. Confira de novo em 15 minutos`,
+    };
+  }
+  if ((data?.recompra_com_disparo_pendente ?? 0) > 0) {
+    const listaNovos = (data?.pedidos_novos ?? []).map((n) => `#${n}`).join(', ') || 'mais novo';
+    const novo = textoRecomprado({ pedidosNovos: data?.pedidos_novos ?? [] }).toLowerCase();
+    return {
+      tone: 'warning',
+      message: ok > 0
+        ? `Pedido #${pedidoId}: o pedido de compra já existia no Omie e foi registrado agora. Mas os itens também estão no pedido ${listaNovos}: cancele ou ajuste um dos dois, senão a compra sai em dobro`
+        : `Pedido #${pedidoId}: ${novo}. Nada foi enviado. A consulta ao Omie não confirmou o pedido de compra de um disparo anterior: procure AFI-${pedidoId} no Omie`,
+    };
+  }
   if (ok > 0) {
     return { tone: 'success', message: `Pedido #${pedidoId} disparado e registrado no Omie` };
   }
@@ -88,6 +127,12 @@ export function interpretarRespostaDisparo(
     return {
       tone: 'warning',
       message: `Pedido #${pedidoId}: já existe pedido de compra no Omie com o contrato deste protocolo. Nada foi enviado — não dispare de novo; confira esse PO no Omie`,
+    };
+  }
+  if ((data?.recomprado_em_outro_pedido ?? 0) > 0) {
+    return {
+      tone: 'warning',
+      message: `Pedido #${pedidoId}: ${textoRecomprado({ pedidosNovos: data?.pedidos_novos ?? [] }).toLowerCase()}. Nada foi enviado, reenviar compraria em dobro. Cancele este pedido`,
     };
   }
   if (aguardandoPortal > 0) {
@@ -310,16 +355,22 @@ export function podeCancelarPorRecusaDefinitiva(p: {
 // Por isso: com `erro_nao_retentavel` a linha NUNCA oferece disparo. O "Forçar reenvio" (para motivo
 // de CADASTRO já corrigido) continua no drawer, admin-only e com confirmação — de propósito longe da
 // linha. Aprovado → Cancelar direto na linha; `falha_envio` + erro_nao_retentavel → só o drawer.
-export type AcaoLinhaAtencao = 'override' | 'cancelar' | 'disparar' | 'nenhuma';
+export type AcaoLinhaAtencao = 'override' | 'cancelar' | 'conferir' | 'disparar' | 'nenhuma';
 
 export function acaoLinhaAtencao(
   p: {
     status: string;
     status_envio_portal: StatusEnvioPortal | null | undefined;
     resposta_canal: { gate?: unknown; [key: string]: unknown } | null | undefined;
+    disparo_claim_em?: string | null;
   },
   podeOverride: boolean,
+  /** Os itens já estão em pedido mais novo (ver ./falha-recomprada): nenhum disparo, nem o do mínimo — só cancelar. */
+  recomprado = false,
 ): AcaoLinhaAtencao {
+  // Com disparo sem desfecho o banco recusa cancelar: antes, consultar o Omie. Se ele negar o PO, a pendência se encerra.
+  if (recomprado && p.disparo_claim_em) return 'conferir';
+  if (recomprado) return 'cancelar';
   if (p.status_envio_portal === 'erro_nao_retentavel') {
     return podeCancelarPorRecusaDefinitiva(p) ? 'cancelar' : 'nenhuma';
   }

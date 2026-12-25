@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import { Button } from '@/components/ui/button';
 import { TableCell, TableRow } from '@/components/ui/table';
-import { ChevronDown, ChevronRight, Eye, Loader2, XCircle, Zap } from 'lucide-react';
+import { ChevronDown, ChevronRight, Eye, Loader2, Search, XCircle, Zap } from 'lucide-react';
 import { format } from 'date-fns';
 import { PedidoSugerido } from './types';
 import { formatBRL, ehGateMinimoFaturamento } from './shared';
@@ -10,6 +10,8 @@ import { OverrideMinimoButton } from './OverrideMinimoButton';
 import { podeCancelarPeloHumano } from './rejeitar-pedido';
 import { ItensPreviewLinha } from './ItensPreviewLinha';
 import { RecebeEmCalendario } from './RecebeEmCalendario';
+import { AvisoRecomprado } from './AvisoRecomprado';
+import type { Recompra } from './falha-recomprada';
 
 // memo (plano v4, lote 10 — C8): abrir a prévia de itens de UMA linha, ou o histórico, re-renderizava
 // todas as linhas. Os callbacks recebem o pedido para a página passar a MESMA função a todas as linhas.
@@ -20,12 +22,14 @@ export const PedidoRow = memo(function PedidoRow({
   onVerPortal,
   onDisparar,
   onDispararIgnorandoMinimo,
+  onConferir,
   disparando,
   somenteLeitura = false,
   expandido = false,
   onAlternarItens,
   colunas = 7,
   cicloDeHoje,
+  recompra,
 }: {
   p: PedidoSugerido;
   onVerDetalhes: (p: PedidoSugerido) => void;
@@ -36,6 +40,8 @@ export const PedidoRow = memo(function PedidoRow({
   // gestor/master (isMaster||isGestorComercial) — quando ausente, o botão "Disparar
   // mesmo assim" nem aparece (não-gestor cai no "Re-disparar" normal, que re-bate no gate).
   onDispararIgnorandoMinimo?: (p: PedidoSugerido) => void;
+  /** Recomprado com disparo sem desfecho: consulta o Omie, nunca envia. */
+  onConferir?: (p: PedidoSugerido) => void;
   disparando: boolean;
   /** Quem não escreve em compras (não-master) vê a linha sem Aprovar/Disparar/Cancelar — o servidor recusaria. */
   somenteLeitura?: boolean;
@@ -46,22 +52,26 @@ export const PedidoRow = memo(function PedidoRow({
   colunas?: number;
   /** `yyyy-MM-dd` do ciclo exibido: pedido de ciclo anterior ganha a marca "do ciclo de dd/MM". */
   cicloDeHoje?: string;
+  /** Falha cujos itens já estão em pedido mais novo: a linha avisa e oferece Cancelar no lugar de disparar. */
+  recompra?: Recompra;
 }) {
   const verDetalhes = () => onVerDetalhes(p);
   const podeAprovar = !somenteLeitura && (p.status === 'pendente_aprovacao' || p.status === 'bloqueado_guardrail');
-  const podeCancelar = !somenteLeitura && podeCancelarPeloHumano(p.status);
+  const podeCancelar = !somenteLeitura && (podeCancelarPeloHumano(p.status) || (!!recompra && !p.disparo_claim_em));
   // Pedido preso ESPECIFICAMENTE pelo gate de mínimo de faturamento + caller pode overridar
   // → oferece "Disparar mesmo assim" NO LUGAR do "Re-disparar" (que só re-bateria no gate).
-  const mostrarOverride = !somenteLeitura && ehGateMinimoFaturamento(p) && !!onDispararIgnorandoMinimo;
+  const mostrarOverride = !somenteLeitura && !recompra && ehGateMinimoFaturamento(p) && !!onDispararIgnorandoMinimo;
   // Re-disparo: a edge disparar-pedidos-aprovados aceita pedido em falha_envio via
   // pedido_id (index.ts:1005). Sem isso, falha_envio só tinha "Detalhes" — não havia
   // como re-disparar pela UI (precisava flip de status no banco). Suprimido quando o
   // override está disponível (senão 2 botões de disparo confusos na mesma linha).
-  const podeReDisparar = p.status === 'falha_envio' && !mostrarOverride;
+  const podeReDisparar = p.status === 'falha_envio' && !mostrarOverride && !recompra;
   // Recusa DEFINITIVA do portal (#3169): disparar de novo repete a recusa ou reenvia itens que o
   // ciclo seguinte já recomprou. Saída = Cancelar (aqui) ou "Forçar reenvio" no drawer (admin).
   const recusaDefinitiva = p.status_envio_portal === 'erro_nao_retentavel';
   const podeDisparar = !somenteLeitura && !recusaDefinitiva && (p.status === 'aprovado_aguardando_disparo' || podeReDisparar);
+  // Recomprado com disparo sem desfecho: não cancela (o banco recusa) nem reenvia; a edge só consulta o Omie.
+  const podeConferir = !somenteLeitura && !!onConferir && !!recompra && !!p.disparo_claim_em;
   // Guard de concorrência: enquanto o envio ao portal está em voo (após "aprovar e
   // disparar" ou um disparo manual), trava o botão pra não abrir uma 2ª sessão no
   // Browserless e gerar PO duplicado no fornecedor.
@@ -120,6 +130,12 @@ export const PedidoRow = memo(function PedidoRow({
           </Button>
           {podeAprovar && (
             <Button size="sm" variant="default" onClick={verDetalhes}>Aprovar</Button>
+          )}
+          {recompra && <AvisoRecomprado recompra={recompra} disparoPendente={!!p.disparo_claim_em} />}
+          {podeConferir && (
+            <Button size="sm" variant="outline" onClick={() => onConferir?.(p)} disabled={disparando || enviandoPortal}>
+              {disparando ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Search className="w-4 h-4 mr-1" />}Conferir no Omie
+            </Button>
           )}
           {podeDisparar && (
             <Button size="sm" variant={podeReDisparar ? 'outline' : 'default'} onClick={() => onDisparar(p)} disabled={disparando || enviandoPortal}>

@@ -13,6 +13,7 @@
 // 'simulado' com o motivo. Toda decisão vai ao ledger whatsapp_disparo_rota_log. Lógica pura: plano.ts.
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff, corsHeaders } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { FalhaLeituraCritica, exigirLeitura } from "../_shared/leitura-critica.ts";
 import { fetchAll } from "../_shared/paginate.ts";
 import { somarDias } from "../_shared/hoje-sp.ts";
@@ -40,8 +41,9 @@ import {
 } from "../_shared/wa-proposta-cotacao.ts";
 import {
   agruparPorCarteira, bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, detalheDaCotacao, FALHAS_SEGUIDAS_PARAM,
-  falhosPorUltimo, hhmmDeTime,
-  hhmmSP, indexarElegibilidade, itensDoOrcamento, lerComando, motivoInelegivel, motivosTrava, ORCAMENTO_LACO_MS,
+  falhaTiraAVez, hhmmDeTime,
+  hhmmSP, indexarElegibilidade, itensDoOrcamento, lerComando, MOTIVO_PRE_SEM_ACEITE, motivoInelegivel, motivosTrava, ORCAMENTO_LACO_MS,
+  ordemDoLaco,
   reservaParaTudo, rotaDoCliente, telefoneDestino, TEMPLATE_PROPOSTA, violacaoInvariantes, type LinhaElegibilidade, type Parar,
 } from "./plano.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
@@ -50,6 +52,7 @@ const ACAO_REGISTRO = "whatsapp.disparo_rota";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const IN_CHUNK = 200;
+const LEDGER_CHUNK = 500;
 const JANELA_HISTORICO_DIAS = 365;
 const MAX_CROSS_SELL = 2;
 const MAX_SECUNDARIOS = 3;
@@ -89,6 +92,9 @@ interface Resumo {
 }
 
 // ── ledger (writer único) ──────────────────────────────────────────────────────────────────
+/** Bem acima da vida de uma execução (laço de 110 s): vaga mais velha que isto não tem dono. */
+const VAGA_VELHA_MS = 15 * 60_000;
+
 async function registrar(
   ctx: Contexto, customerUserId: string, decisao: string, motivo: string, detalhe: Record<string, unknown> = {},
 ): Promise<void> {
@@ -98,6 +104,16 @@ async function registrar(
   });
   // sem o porquê gravado, a execução não segue (o ledger é o sensor do motor)
   if (error) throw new Error(`ledger: falha ao gravar decisão (${error.code ?? "?"})`);
+}
+/** Muitas decisões sem detalhe de uma vez: uma ida ao banco por cliente estouraria a vida da edge numa rota de 2 mil. */
+async function registrarLote(ctx: Contexto, linhas: { customerUserId: string; decisao: string; motivo: string }[]): Promise<void> {
+  for (const lote of lotes(linhas, LEDGER_CHUNK)) {
+    const { error } = await ctx.db.from("whatsapp_disparo_rota_log").insert(lote.map((l) => ({
+      execucao_id: ctx.execucaoId, data_rota: ctx.dataRota, customer_user_id: l.customerUserId,
+      decisao: l.decisao, motivo: l.motivo.slice(0, 500), detalhe: {},
+    })));
+    if (error) throw new Error(`ledger: falha ao gravar decisões em lote (${error.code ?? "?"})`);
+  }
 }
 /** Fecha a vaga reservada (só a linha 'reservado' DESTA vaga). 0 linhas = falha visível. */
 async function fecharVaga(ctx: Contexto, logId: string, campos: Record<string, unknown>): Promise<boolean> {
@@ -405,6 +421,16 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
   const por: Record<string, number> = {};
   const conta = (dec: string) => { por[dec] = (por[dec] ?? 0) + 1; };
 
+  // Vaga velha sem envio: a reserva gravou DEPOIS da conferência do laço, ou a execução morreu antes do envio. A
+  // send-template grava `send_id` na vaga antes de qualquer POST, então sem ele nada saiu, e a execução dona já acabou.
+  const { data: soltas, error: soltasErr } = await db.from("whatsapp_disparo_rota_log")
+    .update({ decisao: "falhou", motivo: "vaga sem envio liberada", atualizado_em: new Date().toISOString() })
+    .eq("decisao", "reservado").is("send_id", null).lt("criado_em", new Date(agora.getTime() - VAGA_VELHA_MS).toISOString())
+    .select("id");
+  // sem conseguir liberar, elas só continuam segurando o cliente: não derruba o lote
+  if (soltasErr) console.error("[whatsapp-disparo-rota] vagas sem envio não liberadas", soltasErr.code ?? "?");
+  else if (soltas?.length) console.warn("[whatsapp-disparo-rota] vagas sem envio liberadas", soltas.length);
+
   // elegibilidade (1 linha por cliente — ausente LANÇA)
   const ids = doPiloto.map((c) => c.customerUserId);
   const linhasEleg: LinhaElegibilidade[] = [];
@@ -418,23 +444,13 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
   }
   const eleg = indexarElegibilidade(ids, linhasEleg);
   const elegiveis = [];
+  const inelegiveis: Parameters<typeof registrarLote>[1] = [];
   for (const c of doPiloto) {
     const motivo = motivoInelegivel(eleg.get(c.customerUserId)!);
-    if (motivo) { await registrar(ctx, c.customerUserId, "pulado", motivo); conta("pulado"); }
+    if (motivo) { inelegiveis.push({ customerUserId: c.customerUserId, decisao: "pulado", motivo }); conta("pulado"); }
     else elegiveis.push(c);
   }
-
-  // quem já falhou NESTA rota (09:00) vai para o fim às 12:00; erro de leitura lança, como as demais
-  const falharam = new Set<string>();
-  for (const lote of lotes(elegiveis.map((c) => c.customerUserId), IN_CHUNK)) {
-    const linhas = await fetchAll<{ customer_user_id: string }>(
-      (de, ate) => db.from("whatsapp_disparo_rota_log").select("customer_user_id")
-        .eq("data_rota", dataRota).eq("decisao", "falhou").in("customer_user_id", lote)
-        .order("id", { ascending: true }).range(de, ate),
-      "whatsapp_disparo_rota_log/falhas-da-rota",
-    );
-    for (const l of linhas) falharam.add(l.customer_user_id);
-  }
+  await registrarLote(ctx, inelegiveis);
 
   // janela de disparo (selectDisparoBatch: a mesma regra HH:MM do blueprint) + portão de envio
   const inicioJ = hhmmDeTime(rota?.disparo_inicio);
@@ -450,26 +466,63 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
     dentroDaJanela: janela.motivoPausa !== "fora_da_janela",
   });
 
-  const t0 = Date.now();
+  // quem já falhou NESTA rota (09:00), por causa que pode ser dele, vai para o fim às 12:00; erro de leitura lança, como as demais
+  const falharam = new Set<string>();
+  for (const lote of lotes(elegiveis.map((c) => c.customerUserId), IN_CHUNK)) {
+    const linhas = await fetchAll<{ customer_user_id: string; motivo: string | null; simulacao: string | null }>(
+      (de, ate) => db.from("whatsapp_disparo_rota_log").select("customer_user_id, motivo, simulacao:detalhe->>simulacao")
+        .eq("data_rota", dataRota).eq("decisao", "falhou").in("customer_user_id", lote)
+        .order("id", { ascending: true }).range(de, ate),
+      "whatsapp_disparo_rota_log/falhas-da-rota",
+    );
+    for (const l of linhas) if (falhaTiraAVez(l, bloqueios.length === 0)) falharam.add(l.customer_user_id);
+  }
+
+  // Aceite de ofertas ANTES de cotar (revisão do Fable, 24/12). Sem linha não revogada DESTE cliente a reserva sempre
+  // recusa, então cotar é tempo perdido. É condição necessária, nunca autorização: quem decide segue sendo o banco, na
+  // reserva. Só por cliente: comparar telefone aqui barraria quem aceitou pelo formato sem o 9.
+  const comAceite = new Set<string>();
+  for (const lote of lotes(elegiveis.map((c) => c.customerUserId), IN_CHUNK)) {
+    const linhas = await fetchAll<{ customer_user_id: string }>(
+      (de, ate) => db.from("whatsapp_consentimentos").select("customer_user_id")
+        .eq("finalidade", "ofertas").is("revogado_em", null).in("customer_user_id", lote)
+        .order("id", { ascending: true }).range(de, ate),
+      "whatsapp_consentimentos/disparo-rota",
+    );
+    for (const l of linhas) comAceite.add(l.customer_user_id);
+  }
+  const ordem = ordemDoLaco(elegiveis, dataRota, falharam, comAceite);
+  const envioReal = bloqueios.length === 0;
+  // a simulação cota todos: é ela que mede preço e estoque enquanto quase ninguém aceitou
+  if (envioReal) {
+    await registrarLote(ctx, ordem.semAceite.map((c) => ({ customerUserId: c.customerUserId, decisao: "pulado", motivo: MOTIVO_PRE_SEM_ACEITE })));
+    ordem.semAceite.forEach(() => conta("pulado"));
+  }
+
+  const adiados: Parameters<typeof registrarLote>[1] = [];
   let parouPor: string | null = null;
   let simuladosQueCabem = 0;
-  let falhasSeguidas = 0; // provadas (nada saiu); zera quando um cliente vai até o fim (enviado ou simulado)
-  for (const c of falhosPorUltimo(elegiveis, falharam)) {
-    if (!parouPor && Date.now() - t0 > ORCAMENTO_LACO_MS) parouPor = "orcamento_de_tempo";
+  // Falhas provadas (nada saiu), contadas POR ETAPA: cada conta zera quando a etapa dela funciona para alguém. Cliente
+  // pulado ou travado prova que a leitura funciona, mas não diz nada do envio.
+  const seguidas = { leitura: 0, reserva: 0, envio: 0 };
+  for (const c of envioReal ? ordem.comAceite : [...ordem.comAceite, ...ordem.semAceite]) {
+    // desde o início da execução: a fila e as leituras em lote também gastam a vida da edge
+    if (!parouPor && Date.now() - agora.getTime() > ORCAMENTO_LACO_MS) parouPor = "orcamento_de_tempo";
     // a janela vale para CADA envio, não só para a entrada do lote (lote longo não atravessa o corte)
     if (!parouPor && bloqueios.length === 0 && corteJ && hhmmSP(new Date()) >= corteJ) parouPor = "fora_da_janela";
     // o lote é do dia SP `hoje` (rota de amanhã DESTE dia): virou a meia-noite, o resto do lote está vencido
     if (!parouPor && hojeSP(new Date()) !== hoje) parouPor = "data_divergente";
-    if (parouPor) { await registrar(ctx, c.customerUserId, "adiado", parouPor); conta("adiado"); continue; }
+    if (parouPor) { adiados.push({ customerUserId: c.customerUserId, decisao: "adiado", motivo: parouPor }); conta("adiado"); continue; }
 
     let p: Proposta;
     try {
       p = await montarProposta(ctx, c.customerUserId);
+      seguidas.leitura = 0;
     } catch (e) {
       // leitura que falha não vira "sem histórico": registra e segue; se repetir, parece geral e PARA
       const fonte = e instanceof FalhaLeituraCritica ? e.message : (e instanceof Error ? e.name : "erro");
-      await registrar(ctx, c.customerUserId, "falhou", `leitura: ${fonte}`); conta("falhou");
-      if (++falhasSeguidas >= FALHAS_SEGUIDAS_PARAM) parouPor = "falha_de_leitura";
+      await registrar(ctx, c.customerUserId, "falhou", `leitura: ${fonte}`, bloqueios.length > 0 ? { simulacao: true } : {}); conta("falhou");
+      if (++seguidas.leitura >= FALHAS_SEGUIDAS_PARAM) parouPor = "falha_de_leitura";
       continue;
     }
     if (p.tipo === "vazia") { await registrar(ctx, c.customerUserId, "pulado", p.motivo); conta("pulado"); continue; }
@@ -488,9 +541,9 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
       // a simulação mede também o TETO do dia: quantas destas caberiam de verdade
       const cabe = simuladosQueCabem < cfg.max_envios_dia;
       if (cabe) simuladosQueCabem++;
-      await registrar(ctx, c.customerUserId, "simulado", bloqueios.join(","), { ...detalheDaCotacao(p.cotacao), cabe_no_teto_do_dia: cabe });
+      await registrar(ctx, c.customerUserId, "simulado", bloqueios.join(","), { ...detalheDaCotacao(p.cotacao), cabe_no_teto_do_dia: cabe,
+        tem_aceite_ofertas: comAceite.has(c.customerUserId) });
       conta("simulado");
-      falhasSeguidas = 0;
       continue;
     }
 
@@ -506,12 +559,29 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
       continue;
     }
     const dedupeKey = dedupeKeyProposta(c.customerUserId, dataRota);
-    const resv = exigirLeitura(await db.rpc("whatsapp_disparo_rota_reservar", {
+    const { data: resv, error: resvErr } = await db.rpc("whatsapp_disparo_rota_reservar", {
       p_execucao_id: ctx.execucaoId, p_data_rota: dataRota, p_customer_user_id: c.customerUserId, p_dedupe_key: dedupeKey,
       p_phone_keys: p.destino.keys,
-    }), "whatsapp_disparo_rota_reservar") as Array<{ resultado: string; log_id: string | null }> | null;
-    const r = Array.isArray(resv) && resv.length === 1 ? resv[0] : null;
-    if (!r) throw new Error("portão de reserva devolveu resposta ambígua — fail-closed");
+    });
+    const r = !resvErr && Array.isArray(resv) && resv.length === 1
+      ? resv[0] as { resultado: string; log_id: string | null } : null;
+    if (!r) {
+      // Sem reserva confirmada nada sai. Se só a resposta se perdeu, a vaga ficou gravada e sem dono: seguraria o cliente
+      // por 14 dias e uma unidade do teto. Fechar é seguro: esta execução não chama o envio para ele depois daqui, e outra
+      // só recebe `ja_reservado`. Os filtros de execução e decisão impedem de encostar na vaga de quem está enviando.
+      const motivo = resvErr ? `reserva: erro ${resvErr.code || "?"}` : "reserva: resposta ambígua";
+      const { data: orfa, error: orfaErr } = await db.from("whatsapp_disparo_rota_log")
+        .update({ decisao: "falhou", motivo, detalhe: detalheDaCotacao(p.cotacao), atualizado_em: new Date().toISOString() })
+        .eq("execucao_id", ctx.execucaoId).eq("customer_user_id", c.customerUserId).eq("dedupe_key", dedupeKey)
+        .eq("decisao", "reservado").select("id");
+      if (orfaErr || !orfa?.length) {
+        await registrar(ctx, c.customerUserId, "falhou", orfaErr ? `${motivo} (vaga não conferida)` : motivo, detalheDaCotacao(p.cotacao));
+      }
+      conta("falhou");
+      if (++seguidas.reserva >= FALHAS_SEGUIDAS_PARAM) parouPor = "falha_na_reserva";
+      continue;
+    }
+    seguidas.reserva = 0;
     if (r.resultado !== "reservado" || !r.log_id) {
       await registrar(ctx, c.customerUserId, "pulado", r.resultado, detalheDaCotacao(p.cotacao)); conta("pulado");
       if (reservaParaTudo(r.resultado)) parouPor = r.resultado;
@@ -524,16 +594,19 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
           .eq("id", r.log_id).eq("decisao", "reservado").select("id")
       : { data: null, error: null };
     if (!rotaC || rotaErr || !Array.isArray(rotaOk) || rotaOk.length !== 1) {
-      await fecharVaga(ctx, r.log_id, { decisao: "falhou", motivo: rotaC ? "cidade_nao_gravada" : "cidade_fora_da_agenda" });
+      const fechou = await fecharVaga(ctx, r.log_id, { decisao: "falhou", motivo: rotaC ? "cidade_nao_gravada" : "cidade_fora_da_agenda" });
       conta("falhou");
+      // o ledger não gravou: é do banco, não do cliente (como a cotação que não grava). Vaga que não fecha também para.
+      if (rotaC || !fechou) parouPor = "cidade_nao_gravada";
       continue;
     }
     const out = await enviarEGravar(ctx, c, p, p.destino.e164, r.log_id, dedupeKey);
     conta(out.decisao);
-    if (out.decisao === "enviado") falhasSeguidas = 0;
-    if (out.parar === "se_repetir") falhasSeguidas++;
-    if (out.parar === true || falhasSeguidas >= FALHAS_SEGUIDAS_PARAM) parouPor = `envio_${out.decisao}`;
+    if (out.decisao === "enviado") seguidas.envio = 0;
+    if (out.parar === "se_repetir") seguidas.envio++;
+    if (out.parar === true || seguidas.envio >= FALHAS_SEGUIDAS_PARAM) parouPor = `envio_${out.decisao}`;
   }
+  await registrarLote(ctx, adiados);
 
   return { ...base, avaliados: doPiloto.length, por_decisao: por, bloqueios, parou_por: parouPor,
            simulados_no_teto_do_dia: simuladosQueCabem };
@@ -543,6 +616,9 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
   const auth = await authorizeCronOrStaff(req);
   if (!auth.ok) return auth.response;
+  // Humano só master (P2 da revisão dos lotes 8 a 11, 25/12/2026): nenhuma tela chama; o cron segue passando.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, "disparar o WhatsApp da rota");
+  if (recusaMaster) return recusaMaster;
 
   // ⚠️ SONDA ANTES de qualquer efeito: corpo lido UMA vez (ver versao.ts / _shared/sonda-versao.ts).
   // JSON ilegível vira `undefined` (não `{}`): um comando ilegível é RECUSADO, nunca vira lote real.

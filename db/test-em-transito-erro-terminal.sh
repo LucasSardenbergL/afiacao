@@ -73,6 +73,9 @@ CREATE TABLE public.company_config (key text UNIQUE, value text);
 -- [COMPROMETIDO] o motor lê sales_orders desde a 20261010210000 (o vendido em pedido aberto) e a fixture concede
 -- SELECT de uma coluna dela ao authenticated: stub com as colunas que o motor lê, vazio (o desconto é zero aqui).
 DO $r$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF; END $r$;
+-- [CÓDIGO ANTIGO] o motor soma o saldo do código substituído (20261224210000): stub vazio (nada a somar aqui).
+CREATE TABLE public.sku_substituicao (empresa text, sku_codigo_antigo text, sku_codigo_novo text, acao_parametros text, status text);
+CREATE TABLE public.venda_items_history (empresa text, sku_codigo_omie bigint, quantidade numeric, data_emissao date);
 CREATE TABLE public.sales_orders (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), items jsonb NOT NULL DEFAULT '[]'::jsonb,
   status text NOT NULL DEFAULT 'rascunho', account text NOT NULL DEFAULT 'oben', hash_payload text, omie_numero_pedido text,
   omie_reconciliado_em timestamptz, deleted_at timestamptz);
@@ -413,6 +416,14 @@ eq "RST funcao restaurada segura o S7 de novo" "$(qf OBEN 2026-07-05 9207)" "AUS
 eq "RST funcao restaurada segura o S8 de novo" "$(qf OBEN 2026-07-05 9208)" "AUSENTE"
 eq "RST funcao restaurada nao cruza o S9"      "$(s9 2026-07-05)" "2|8|2|2"
 eq "RST S9 cada SKU no cabecalho do SEU grupo"  "$(s9map 2026-07-05)" "9209>NULL,9210>VAZIO"
+
+echo "=== K1: falha_envio NAO conta como a caminho, nem no mesmo dia (de proposito: nada foi comprado) ==="
+# Por isso o pedido que falhou nao pode ser reenviado depois da recompra: a trava e reposicao_falha_recomprada
+# (db/test-falha-recomprada.sh). Se este assert mudar, reveja a trava.
+P -q -c "DELETE FROM pedido_compra_item WHERE pedido_id > 100; DELETE FROM pedido_compra_sugerido WHERE id > 100; UPDATE pedido_compra_sugerido SET status='falha_envio', data_ciclo='2026-07-05' WHERE id=2" >/dev/null
+run_ciclo OBEN 2026-07-05
+eq "K1 o SKU do pedido em falha_envio de HOJE e recomprado" "$(qf OBEN 2026-07-05 9202)" "4"
+eq "K1 controle: o aprovado (S7) segue contando" "$(qf OBEN 2026-07-05 9207)" "AUSENTE"
 
 rm -rf "$SAB_DIR" "$RPC_ERR"
 

@@ -70,7 +70,8 @@ export interface LeituraEmbalagem {
 
 // Decide a qualidade da leitura de UMA embalagem. Prova money-path do spike-A:
 // Preço Venda = Preço UN × (1 − desconto) fecha nas 2 embalagens → o cross-check
-// distingue leitura inequívoca ('portal_capturado_ok') de degradada ('parcial').
+// prova que o número é de UMA embalagem. "Preço Venda" é o TOTAL DA LINHA (#2459): sem a prova, ou com ela
+// divergente, pode ser o total de N embalagens → não grava (precisão > recall).
 export function decidirLeituraEmbalagem(item: CapturaItemBruto): LeituraEmbalagem {
   const sku = item.sku_portal;
   if (!item.achado) {
@@ -100,6 +101,11 @@ export function decidirLeituraEmbalagem(item: CapturaItemBruto): LeituraEmbalage
   const pu = parseBRL(item.preco_un_raw ?? '');
   const desc = parsePercentBR(item.desconto_raw ?? '');
   const descValido = desc != null && desc >= 0 && desc < 100;
+  // As células cruas vão no detalhe da recusa: sem elas o diagnóstico fica cego (captura de 2026-12-24).
+  const lido = ` | lido: Preço Venda "${(item.preco_venda_raw ?? '').substring(0, 30)}", Preço UN "${(item.preco_un_raw ?? '').substring(0, 30)}", % Desconto "${(item.desconto_raw ?? '').substring(0, 30)}"`;
+  const semPreco = (motivo: string): LeituraEmbalagem => ({
+    sku_portal: sku, resultado: 'falha', preco: null, fonte: null, detalhe: motivo + lido,
+  });
   const derivado = pu != null && pu > 0 && descValido ? pu * (1 - desc / 100) : null;
 
   if (pv != null && pv > 0) {
@@ -108,23 +114,12 @@ export function decidirLeituraEmbalagem(item: CapturaItemBruto): LeituraEmbalage
       if (diff <= TOLERANCIA_CROSSCHECK) {
         return { sku_portal: sku, resultado: 'ok', preco: pv, fonte: 'portal_capturado_ok', detalhe: null };
       }
-      return {
-        sku_portal: sku,
-        resultado: 'ok',
-        preco: pv,
-        fonte: 'portal_capturado_parcial',
-        detalhe: `cross-check divergente: Preço Venda ${pv} vs Preço UN×(1−desc) ${derivado.toFixed(4)} (${(diff * 100).toFixed(2)}%)`,
-      };
+      return semPreco(`cross-check divergente: Preço Venda ${pv} vs Preço UN×(1−desc) ${derivado.toFixed(4)} (${(diff * 100).toFixed(2)}%)`);
     }
-    return {
-      sku_portal: sku,
-      resultado: 'ok',
-      preco: pv,
-      fonte: 'portal_capturado_parcial',
-      detalhe: 'cross-check indisponível (Preço UN/% Desconto ilegíveis) — preço-venda sem contraprova',
-    };
+    return semPreco('cross-check indisponível (Preço UN/% Desconto ilegíveis) — preço-venda sem contraprova');
   }
-  if (derivado != null && derivado > 0) {
+  // Desconto 0 com Preço Venda ainda vazio = linha pela metade: gravaria o preço de tabela cheio.
+  if (derivado != null && derivado > 0 && desc !== 0) {
     return {
       sku_portal: sku,
       resultado: 'ok',
@@ -133,13 +128,7 @@ export function decidirLeituraEmbalagem(item: CapturaItemBruto): LeituraEmbalage
       detalhe: `preço-venda ilegível; derivado de Preço UN×(1−desc) = ${derivado.toFixed(4)}`,
     };
   }
-  return {
-    sku_portal: sku,
-    resultado: 'falha',
-    preco: null,
-    fonte: null,
-    detalhe: 'células de preço ilegíveis — nenhum preço gravado (ausente ≠ zero)',
-  };
+  return semPreco('células de preço ilegíveis — nenhum preço gravado (ausente ≠ zero)');
 }
 
 // Data civil de São Paulo (o "mês do run" é o mês do NEGÓCIO, não o de UTC).
@@ -349,5 +338,72 @@ export function classificarLinhasRascunho(
   return {
     cancelaveis: reais.length > 0 && desconhecidas.length === 0,
     desconhecidas,
+  };
+}
+
+export interface PrecoEmbalagemDoRun {
+  grupo_id: string;
+  sku_codigo_omie: string;
+  sku_portal: string;
+  fator_para_base: number | null;
+  preco: number | null;
+  ativo_no_omie: boolean | null; // null = status desconhecido
+}
+
+export interface EmbalagemQueCompensa {
+  sku_codigo_omie: string;
+  sku_portal: string;
+  preco: number;
+  comprada_hoje: string; // sku_portal da embalagem ativa mais barata do grupo
+  custo_equivalente: number; // a MESMA quantidade comprada na embalagem ativa
+  economia: number;
+}
+
+// Embalagem INATIVA no Omie não é comprada pelo motor, mesmo mais barata: quem decide reativar é o founder
+// (pedido dele, 2026-12-25: a fábrica tira embalagem sem venda; "se voltar a aparecer e estiver mais barato,
+// me avisar"). Só entra com inatividade comprovada e contra embalagem comprovadamente ativa lida no mesmo run —
+// status ou preço ausente não vira aviso.
+export function embalagensInativasQueCompensam(precos: PrecoEmbalagemDoRun[]): EmbalagemQueCompensa[] {
+  const validos = precos.flatMap((p) => {
+    const preco = p.preco ?? NaN;
+    const fator = p.fator_para_base ?? NaN;
+    return Number.isFinite(preco) && preco > 0 && Number.isFinite(fator) && fator > 0 ? [{ ...p, preco, fator }] : [];
+  });
+  const saida: EmbalagemQueCompensa[] = [];
+  for (const inativa of validos.filter((p) => p.ativo_no_omie === false)) {
+    const ativas = validos.filter((p) => p.ativo_no_omie === true && p.grupo_id === inativa.grupo_id);
+    if (ativas.length === 0) continue;
+    const melhor = ativas.reduce((a, b) => (b.preco / b.fator < a.preco / a.fator ? b : a));
+    const custoEquivalente = (melhor.preco / melhor.fator) * inativa.fator;
+    const economia = Math.round((custoEquivalente - inativa.preco) * 100) / 100;
+    if (economia <= 0) continue; // empate até o centavo não é "mais barato"
+    saida.push({
+      sku_codigo_omie: inativa.sku_codigo_omie,
+      sku_portal: inativa.sku_portal,
+      preco: inativa.preco,
+      comprada_hoje: melhor.sku_portal,
+      custo_equivalente: Math.round(custoEquivalente * 100) / 100,
+      economia,
+    });
+  }
+  return saida.sort((a, b) => b.economia - a.economia);
+}
+
+export function textoAvisoEmbalagem(itens: EmbalagemQueCompensa[]): { titulo: string; mensagem: string } {
+  const rs = (n: number) => 'R$ ' + n.toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return {
+    titulo:
+      itens.length === 1
+        ? itens[0].sku_portal + ' voltou a compensar no portal Sayerlack'
+        : itens.length + ' embalagens voltaram a compensar no portal Sayerlack',
+    mensagem:
+      itens
+        .map(
+          (i) =>
+            i.sku_portal + ': ' + rs(i.preco) + '. A mesma quantidade em ' + i.comprada_hoje + ' sai por ' +
+            rs(i.custo_equivalente) + ' (economia de ' + rs(i.economia) + ').',
+        )
+        .join('\n') +
+      '\n\nEstas embalagens estão inativas no Omie, por isso o sistema segue comprando a outra. Para voltar a comprar, reative o item no Omie.',
   };
 }

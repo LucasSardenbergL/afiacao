@@ -1,0 +1,15 @@
+import { AlertTriangle } from 'lucide-react';
+import { AVISO_DISPARO_PENDENTE, textoRecomprado, type Recompra } from './falha-recomprada';
+
+/** No lugar do botão de disparo: por que não dá para reenviar. Ao lado vem Cancelar ou, com disparo pendente, Conferir no Omie. */
+export function AvisoRecomprado({ recompra, disparoPendente = false }: { recompra: Recompra; disparoPendente?: boolean }) {
+  return (
+    <span
+      className="self-center inline-flex items-center gap-1 text-xs text-status-warning"
+      title={`Reenviar compraria em dobro (SKU ${recompra.skus.join(', ')}). ${disparoPendente ? AVISO_DISPARO_PENDENTE : 'Cancele este pedido; o que faltar volta no próximo ciclo'}.`}
+    >
+      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+      {textoRecomprado(recompra)}
+    </span>
+  );
+}

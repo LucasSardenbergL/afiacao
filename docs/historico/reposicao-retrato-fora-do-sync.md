@@ -197,7 +197,7 @@ nada no app escrevia em `sku_embalagem_equivalencia`: grupo travado só saía po
 
 Prova de que a saída destrava: bloco `S1` do harness do gate (desativou → compra 10; voltou → trava de novo).
 
-**P3 abertos, 0 caso em prod, para uma migration única junto com o Codex:** estoque sem data e alto não loga
+**P3 abertos na época (tratados na seção de 2026-12-23, abaixo), 0 caso em prod:** estoque sem data e alto não loga
 (`sku_estoque_atual.ultima_sincronizacao` NULL); com `v_retrato_ref` NULL a posição sem data de inativo ainda vota; seed
 fresco e alto calado; data no futuro vira referência e suprime quase tudo; inativo zerado e velho com pedido recente do app
 trava mesmo sem a janela recuar; o assert `suprimidos_n = log` é tautológico e a 2ª camada não tem prova isolada.
@@ -218,3 +218,32 @@ embalagem, inclusive no grupo que ficou só com a base.
 
 **Aberto, sem efeito hoje:** `tint_estoque_wp_catalogo` lista o galão pela linha ativa do grupo. Com a política WP ligada
 (hoje desligada), um galão desativado sai da estimativa de estoque WP: rever antes de ligar.
+
+### Casos menores do motor (2026-12-23, migration 20261223210000, sem Codex, por decisão do Lucas)
+
+0 ocorrência em prod (nenhuma linha sem data, com data no futuro ou de seed na OBEN). Sem Codex por
+decisão do Lucas em 24/12; a revisão foi do Fable, em quatro rodadas (0 P1/P2 nas duas últimas).
+- **Sem data = época desconhecida.** Estoque sem `ultima_sincronizacao` vale como o mais velho: suprime e loga. Muda o R7,
+  que comprava quando o número era baixo. Linha ausente não muda.
+- **Sem referência** (empresa sem nenhum retrato) a posição sem data de um inativo deixa de votar.
+- **Seed alto** sem posição passa a ir ao log. Já não comprava.
+- **Relógio adiantado:** data no futuro em minoria das linhas recentes é linha isolada, e a referência para em agora; em
+  maioria é o relógio do sync, e vale o `max` cru. Duas versões caíram na revisão do Fable, as duas comprando com retrato
+  velho: **descartar** as linhas do futuro, e **parar sempre em agora** (com tudo adiantado, 2 dias de atraso parecem frescos).
+- **A própria linha com data no futuro** (3ª rodada do Fable) vale como sem data: suprime e loga, e o mesmo para a posição de um
+  inativo. Há 1 h de folga: `now()` é o início da transação, e o sync pode gravar enquanto o motor espera a trava.
+- **Resíduos da 4ª rodada do Fable** (0 caso em prod; 1, 2 e 4 são deste PR, 3 já existia):
+  1. Maioria adiantada **e** uma linha mais adiantada ainda: ela vira a referência, compra como fresca e suprime as outras
+     (com log). A regra da linha futura só vale na minoria. Saída possível: ancorar na mediana das recentes, não no `max`.
+  2. Na minoria a referência é `now()`, não o último sync: com o sync atrasado, até 24 h de rigor a mais (suprime e loga).
+     Saída possível: `max` das linhas até `now()`, só nesse ramo.
+  3. `inv_saldo` e o `cmc` da âncora ordenam por `synced_at DESC` sem o teto: posição futura de membro ATIVO ganha da sã e
+     cala a compra **sem log**.
+  4. Sync do estoque adiantado mais de ~22 h: a posição de um inativo, gravada com o relógio certo, vota (suprime e loga).
+- **Prova:** `suprimidos_n` é comparado a uma contagem feita à mão, e a 2ª camada tem prova isolada.
+- **Mantido:** inativo velho zerado com pedido recente do app ainda trava o grupo, suprimido e logado; membro ativo com
+  posição congelada mais alta ainda soma calado (limite aceito acima).
+- `diagnosticarMembro` e a referência da tela acompanham as duas regras.
+- **Resíduo:** sync parado há mais de 24 h somado a uma linha no futuro suprime em massa, com log (já era assim).
+- **Resíduos (0 caso em prod):** seed alto com posição divergente segue calado (já era assim); seed sem data e com posição
+  passa a ser suprimido, com o motivo de retrato.

@@ -32,8 +32,22 @@ export const respostaSonda = criarRespostaSonda("sayerlack-captura-precos");
  * `v1.0-sensor-inicial`, então a sonda não discriminava aquele deploy. Ele NÃO recupera a
  * discriminação perdida — reata só o sentido positivo, do próximo deploy em diante
  * (`docs/historico/sonda-marcador-congelado.md`).
+ *
+ * `v1.4-espera-loader`: login e Novo Pedido esperam o div#loader do portal sair de cima antes do clique (2026-12-24:
+ * 2 de 2 capturas morriam no login com "Node is covered by <div#loader>").
+ *
+ * `v1.5-le-item-escolhido`: a conferência do item lê só a opção escolhida da linha, não a lista inteira de produtos.
+ *
+ * `v1.6-clique-real-no-item`: o item é escolhido com clique real de mouse; o click() do DOM não escolhia nada no select2.
+ *
+ * `v1.7-espera-preco`: espera o preço MAIOR que zero ("0,0000" passava como pronto), registra as células lidas e só grava
+ * preço cuja conta fecha para UMA embalagem.
+ *
+ * `v1.8-segura-worker`: a captura completa passa dos 150s do gateway; o waitUntil mantém o worker vivo até gravar.
+ *
+ * `v1.9-avisa-embalagem`: avisa por e-mail quando embalagem inativa no Omie volta ao portal mais barata que a comprada.
  */
-export const VERSAO = "v1.3-so-master-e-path";
+export const VERSAO = "v1.9-avisa-embalagem";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
