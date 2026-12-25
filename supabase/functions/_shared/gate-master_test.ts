@@ -41,6 +41,15 @@ const EDGES: { nome: string; acao: string; corpo: unknown; ia?: boolean; cronBar
   // Os dois abaixo só têm gate no ramo que escreve; o corpo é o do ramo (no monthly-report, por omissão).
   { nome: "monthly-report", acao: "enviar", corpo: {} },
   { nome: "fin-cashflow-engine", acao: "salvar", corpo: { company: "oben", save_snapshot: true } },
+  // P2 da revisão dos lotes 8 a 11 (25/12/2026): sem tela, só o cron chama.
+  { nome: "omie-malha-sync", acao: "sincronizar a malha de produção", corpo: {action: "x"} },
+  { nome: "omie-nfe-reconcile", acao: "reconciliar as notas de entrada", corpo: {} },
+  { nome: "omie-pv-exclusao-reconciliar", acao: "reconciliar os pedidos excluídos", corpo: {} },
+  { nome: "picking-fila-omie", acao: "sincronizar a fila de separação", corpo: {modo: "sincronizar", conta: "x"} },
+  { nome: "analytics-outbox-drain", acao: "escoar a fila de eventos", corpo: {} },
+  { nome: "email-crs-ajuste-lote", acao: "enviar o e-mail ao fornecedor", corpo: {} },
+  { nome: "whatsapp-disparo-rota", acao: "disparar o WhatsApp da rota", corpo: {x: 1} },
+  { nome: "whatsapp-status-pedido", acao: "avisar o cliente do status do pedido", corpo: {} },
 ];
 
 const handlers = new Map<string, (r: Request) => Response | Promise<Response>>();
