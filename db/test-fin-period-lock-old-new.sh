@@ -36,7 +36,7 @@ CREATE TABLE public.fin_period_overrides (id serial PRIMARY KEY, company text, a
 CREATE TABLE public.fin_orcamento (id int PRIMARY KEY, company text, ano int, mes int, valor_orcado numeric);
 CREATE TABLE public.fin_eventos_eventuais (id int PRIMARY KEY, company text, data_prevista date, valor numeric);
 CREATE TABLE public.fin_contas_pagar (id int PRIMARY KEY, company text, data_emissao date, valor numeric);
-GRANT ALL ON public.fin_orcamento, public.fin_eventos_eventuais, public.fin_contas_pagar TO authenticated;
+GRANT ALL ON public.fin_orcamento, public.fin_eventos_eventuais, public.fin_contas_pagar TO authenticated, service_role;
 SQL
 P -q -f "$ANTES" >/dev/null
 P -q <<'SQL'
@@ -74,9 +74,11 @@ SQL
 # caso <nome> <uid|-> <override: "emp:mes[,emp:mes]"|-|outro|vencido> <sql>  → acrescenta "nome|resultado" em $SAIDA.
 # Cada caso roda numa transação desfeita: um não suja o outro.
 caso() {
-  local nome="$1" uid="$2" ovr="$3" sql="$4" prep="" out
+  local nome="$1" uid="$2" ovr="$3" sql="$4" prep="" out papel=authenticated
+  [ "$uid" = "svc" ] && { uid=""; papel=service_role; }
   case "$ovr" in
     -) ;;
+    bypass)  prep="SET LOCAL fin.bypass_lock = 'true';" ;;
     outro)   prep="INSERT INTO public.fin_period_overrides (company,ano,mes,opened_by,expires_at) VALUES ('A',2026,2,'$V', now() + interval '1 hour');" ;;
     vencido) prep="INSERT INTO public.fin_period_overrides (company,ano,mes,opened_by,expires_at) VALUES ('A',2026,2,'$U', now() - interval '1 hour');" ;;
     fechado) prep="INSERT INTO public.fin_period_overrides (company,ano,mes,opened_by,expires_at,closed_at) VALUES ('A',2026,2,'$U', now() + interval '1 hour', now());" ;;
@@ -89,8 +91,8 @@ caso() {
 BEGIN;
 $prep
 SET LOCAL test.uid = '$uid';
-SET LOCAL test.role = 'authenticated';
-SET LOCAL ROLE authenticated;
+SET LOCAL test.role = '$papel';
+SET LOCAL ROLE $papel;
 SELECT public.t_tenta(\$caso\$$sql\$caso\$);
 ROLLBACK;
 SQL
@@ -124,6 +126,10 @@ bateria() {
   caso orc_delete_em_aberto           "$U" -       "DELETE FROM public.fin_orcamento WHERE id = 2"
   caso evt_insert_nunca_trava         "$U" -       "INSERT INTO public.fin_eventos_eventuais VALUES (92,'A','2026-02-01',1)"
   caso evt_aberto_para_aberto         "$U" -       "UPDATE public.fin_eventos_eventuais SET data_prevista = '2026-06-01' WHERE id = 2"
+  # ── bypass por desenho: os syncs (service_role) e a GUC de manutenção passam mesmo em mês fechado ──
+  caso svc_tira_de_fechado            svc  -       "UPDATE public.fin_orcamento SET mes = 5 WHERE id = 1"
+  caso svc_edita_dentro_do_fechado    svc  -       "UPDATE public.fin_contas_pagar SET valor = 99 WHERE id = 1"
+  caso guc_bypass_tira_de_fechado     "$U" bypass  "UPDATE public.fin_orcamento SET mes = 5 WHERE id = 1"
   # ── override: vale para o mês e a empresa dele, e só para quem abriu ──
   caso ovr_edita_dentro_do_fechado    "$U" A:2     "UPDATE public.fin_orcamento SET valor_orcado = 99 WHERE id = 1"
   caso ovr_origem_libera_ir_p_aberto  "$U" A:2     "UPDATE public.fin_orcamento SET mes = 5 WHERE id = 1"
@@ -160,6 +166,9 @@ orc_insert_em_aberto|gravou:1
 orc_delete_em_aberto|gravou:1
 evt_insert_nunca_trava|gravou:1
 evt_aberto_para_aberto|gravou:1
+svc_tira_de_fechado|gravou:1
+svc_edita_dentro_do_fechado|gravou:1
+guc_bypass_tira_de_fechado|gravou:1
 ovr_edita_dentro_do_fechado|gravou:1
 ovr_origem_libera_ir_p_aberto|gravou:1
 ovr_origem_nao_libera_destino|recusou 01/2026 C
@@ -236,6 +245,10 @@ sabota "S4 versao sem data encerra a conferencia" 's/CONTINUE WHEN v_target_date
   "evt_sem_data_entra_em_fechado"
 sabota "S5 override de qualquer usuario vale" 's/AND opened_by = auth.uid()//' \
   "ovr_de_outro_usuario_nao_vale sem_usuario_trava"
+sabota "S6 sem o bypass do service_role (os syncs travariam)" "s/IF auth.role() = 'service_role' THEN RETURN COALESCE(NEW, OLD); END IF;//" \
+  "svc_tira_de_fechado svc_edita_dentro_do_fechado"
+sabota "S7 sem o bypass da GUC fin.bypass_lock" "s/IF v_bypass = 'true' THEN RETURN COALESCE(NEW, OLD); END IF;//" \
+  "guc_bypass_tira_de_fechado"
 
 echo "── restaura a migration verdadeira e reconfere ──"
 P -q -f "$ANTES" >/dev/null

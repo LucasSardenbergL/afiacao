@@ -1,4 +1,4 @@
 # Trava de mês fechado do financeiro (issue #4806): no UPDATE a função só conferia NEW, e mudar a data ou a empresa tirava a
-# linha do mês fechado. 32 casos por rodada (furo, o que já travava, controles de mês aberto, override por versão da linha);
-# corpo de produção antes, migration 2x, PRE anti-deriva e 5 sabotagens que derrubam só os casos de cada uma.
-db/test-fin-period-lock-old-new.sh 9
+# linha do mês fechado. 35 casos por rodada (furo, o que já travava, controles de mês aberto, bypass do service_role e da GUC, override por versão da linha);
+# corpo de produção antes, migration 2x, PRE anti-deriva e 7 sabotagens que derrubam só os casos de cada uma.
+db/test-fin-period-lock-old-new.sh 11
