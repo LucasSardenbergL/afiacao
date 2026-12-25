@@ -84,12 +84,24 @@ describe('decidirLeituraEmbalagem', () => {
     expect(r.fonte).toBe('portal_capturado_ok');
   });
 
-  it('cross-check diverge além da tolerância → parcial mantendo o preço-venda lido', () => {
+  it('cross-check diverge além da tolerância → falha: pode ser o total de várias embalagens', () => {
     const r = decidirLeituraEmbalagem({ ...base, preco_un_raw: '90,00', desconto_raw: '10' });
-    expect(r.resultado).toBe('ok'); // preço capturado, leitura degradada
-    expect(r.preco).toBe(74.4348);
-    expect(r.fonte).toBe('portal_capturado_parcial');
+    expect(r.resultado).toBe('falha');
+    expect(r.preco).toBeNull();
     expect(r.detalhe).toMatch(/diverg/i);
+    expect(r.detalhe).toContain('Preço UN "90,00"'); // a recusa mostra o que leu
+  });
+
+  it('Preço Venda de 3 embalagens nunca vira preço de uma', () => {
+    const r = decidirLeituraEmbalagem({ ...base, preco_venda_raw: '223,3044' });
+    expect(r.resultado).toBe('falha');
+    expect(r.preco).toBeNull();
+  });
+
+  it('linha pela metade (Preço Venda vazio, desconto 0) não grava o preço de tabela', () => {
+    const r = decidirLeituraEmbalagem({ ...base, preco_venda_raw: '0,0000', desconto_raw: '0,0000' });
+    expect(r.resultado).toBe('falha');
+    expect(r.preco).toBeNull();
   });
 
   it('preço-venda ilegível mas Preço UN×(1−desc) deriváveis → parcial com preço derivado', () => {
@@ -100,11 +112,10 @@ describe('decidirLeituraEmbalagem', () => {
     expect(r.detalhe).toMatch(/derivado/i);
   });
 
-  it('preço-venda legível sem cross-check disponível → parcial (leitura sem contraprova)', () => {
+  it('preço-venda legível sem cross-check disponível → falha (sem contraprova)', () => {
     const r = decidirLeituraEmbalagem({ ...base, desconto_raw: '' });
-    expect(r.resultado).toBe('ok');
-    expect(r.preco).toBe(74.4348);
-    expect(r.fonte).toBe('portal_capturado_parcial');
+    expect(r.resultado).toBe('falha');
+    expect(r.preco).toBeNull();
   });
 
   it('nenhuma célula de preço legível → falha sem preço (ausente ≠ zero)', () => {
@@ -120,11 +131,10 @@ describe('decidirLeituraEmbalagem', () => {
     expect(r.preco).toBeNull();
   });
 
-  it('desconto fora do range [0,100) invalida o cross-check mas não o preço-venda', () => {
+  it('desconto fora do range [0,100) invalida o cross-check → falha', () => {
     const r = decidirLeituraEmbalagem({ ...base, desconto_raw: '150' });
-    expect(r.resultado).toBe('ok');
-    expect(r.preco).toBe(74.4348);
-    expect(r.fonte).toBe('portal_capturado_parcial');
+    expect(r.resultado).toBe('falha');
+    expect(r.preco).toBeNull();
   });
 
   it('linha em edição de OUTRO item (codigo_confere=false) → falha fail-closed, preço NUNCA gravado', () => {

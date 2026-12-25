@@ -39,8 +39,11 @@ export const respostaSonda = criarRespostaSonda("sayerlack-captura-precos");
  * `v1.5-le-item-escolhido`: a conferência do item lê só a opção escolhida da linha, não a lista inteira de produtos.
  *
  * `v1.6-clique-real-no-item`: o item é escolhido com clique real de mouse; o click() do DOM não escolhia nada no select2.
+ *
+ * `v1.7-espera-preco`: espera o preço MAIOR que zero ("0,0000" passava como pronto), registra as células lidas e só grava
+ * preço cuja conta fecha para UMA embalagem.
  */
-export const VERSAO = "v1.6-clique-real-no-item";
+export const VERSAO = "v1.7-espera-preco";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
