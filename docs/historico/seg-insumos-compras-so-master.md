@@ -33,6 +33,8 @@ Lição do harness: o stub de `auth.role()` devolve `NULL`, e `NOT (NULL OR fals
 
 ## O que a revisão adversarial pegou
 
+**Revisão por Fable no lugar do Codex (2026-12-25, decisão do founder):** revisor adversarial em contexto separado, conferindo em produção. Nenhum P0/P1. P2 e P3 em [scanner-lovable-revisao-fable-lotes-8-a-11.md](scanner-lovable-revisao-fable-lotes-8-a-11.md).
+
 Codex sem cota até 2026-12-26 18:50; rodou um revisor em contexto separado. Nenhum furo na trava. Entraram:
 
 - **Negociação Paralela** já era só do master no banco (`sugestao_negociacao_paralela`), mas a tela não sabia: o funcionário encerrava uma negociação, a RLS alterava 0 linhas e o toast dizia "encerrada". Defeito anterior a este lote. Os três handlers agora travam e a página avisa.
