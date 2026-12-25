@@ -24,7 +24,7 @@ reproduz: contra o corpo anterior sobram `a,c,d` (a linha de 100 dias sem marca 
 | `public.whatsapp_inbound_reconciliar` | não mais: conta o bruto na janela fixa da troca de edge, e a reconciliação já foi marcada (`inbound_reconciliado_em` = 2026-12-21). Reexecutá-la mais de 90 dias depois da troca subcontaria `trafego_na_troca`, mas não há motivo para reexecutar |
 | `whatsapp_inbound_itens(payload)` | função pura sobre o payload que recebe; não varre a tabela |
 | gatilho `trg_whatsapp_webhook_events_paradas` | só no INSERT |
-| `whatsapp_inbound_paradas.evento_id` | uuid solto, sem chave estrangeira (0 FKs de ou para o bruto em `pg_constraint`): a parada materializada sobrevive ao bruto apagado (assert `E2`) |
+| `whatsapp_inbound_paradas.evento_id` | uuid solto, sem chave estrangeira (0 FKs de ou para o bruto em `pg_constraint` de produção, que é a evidência; o assert `E2` roda sobre um stub sem FK e só documenta a expectativa, não pegaria uma FK criada depois) |
 
 Nenhuma tela, edge de leitura ou view consulta a tabela.
 
@@ -34,6 +34,18 @@ conteúdo de uma conversa em retenção legal continua preservado em `whatsapp_m
 cópia crua do payload sai em 90 dias. Fazer o bruto respeitar a retenção exigiria derivar o telefone do payload
 e casar com `whatsapp_conversations.phone_key` pelas variantes, dentro da rotina diária. Em 2026-12-25 havia 0
 conversas em retenção legal. Quem recriar a função na F1.1 decide se isso entra.
+
+Na prática o efeito muda, não só o código: como ninguém marcava o processamento, o bruto nunca saía, e a cópia
+crua de uma conversa em retenção legal ficava preservada por acidente. Agora sai em 90 dias. Para mensagem que a
+edge recusa como ilegível (o caminho 422), o bruto é a única cópia.
+
+**Achado vizinho, fora desta fatia.** `whatsapp_inbound_paradas` guarda o telefone (`chave`) e a `ocorrencia` de
+quem mandou parar e não entra em nenhum expurgo. Não foi medido em produção nem decidido se é retenção devida
+(prova de revogação de consentimento) ou sobra; fica para a F0.5 (LGPD: operadores e base legal).
+
+**Revisão independente.** Fable no lugar do Codex, por decisão do founder em 2026-12-25: sem P0 nem P1. Os P2
+(o `E2` sem dente, apply sem exigir o marcador da PÓS) foram tratados neste PR; dois predicados da PÓS são
+redundantes com o md5 e ficaram, por não abortarem migration sã.
 
 **Lições de método (o que a prova ensinou a montar).**
 

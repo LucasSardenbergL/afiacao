@@ -143,7 +143,8 @@ N="$(grep -c "'$MD5_ESTE'" "$MIG" || true)/$(grep -c "'$MD5_PRED'" "$MIG" || tru
 if [ "$N" = "2/1" ]; then ok "A0 md5 gravados = corpos reais (este na PRE e na POS; predecessor na PRE)"; else nok "A0 ocorrencias este/predecessor=$N (md5 deste=$MD5_ESTE)"; fi
 
 montar ctl
-if aplicar ctl "$MIG" >/dev/null; then ok "A1 apply sobre o predecessor"; else nok "A1 apply falhou: $(aplicar ctl "$MIG" || true)"; fi
+S="$(aplicar ctl "$MIG" || true)"
+case "$S" in *ERROR*) nok "A1 apply falhou: $S";; *POS_EXPURGO_BRUTO_OK*) ok "A1 apply sobre o predecessor (marcador da POS presente)";; *) nok "A1 apply sem o marcador da POS: $S";; esac
 semear ctl
 
 R="$(C_RODAR ctl)";  B="$(C_BRUTO ctl)"
@@ -158,7 +159,8 @@ ACL="$(sql ctl -c "SELECT has_function_privilege('public','$FN(integer)','EXECUT
   OR has_function_privilege('anon','$FN(integer)','EXECUTE')
   OR has_function_privilege('authenticated','$FN(integer)','EXECUTE')")"
 if [ "$ACL" = "f" ]; then ok "A2 PUBLIC, anon e JWT sem EXECUTE"; else nok "A2 acl=$ACL"; fi
-if aplicar ctl "$MIG" >/dev/null; then ok "A3 re-apply idempotente (PRE aceita este)"; else nok "A3 re-apply falhou: $(aplicar ctl "$MIG" || true)"; fi
+S="$(aplicar ctl "$MIG" || true)"
+case "$S" in *ERROR*) nok "A3 re-apply falhou: $S";; *POS_EXPURGO_BRUTO_OK*) ok "A3 re-apply idempotente (PRE aceita este; marcador da POS presente)";; *) nok "A3 re-apply sem o marcador da POS: $S";; esac
 
 CONTROLE_ESPERADO=11
 echo "CONTROLE PASS=$PASS FAIL=$FAIL"
