@@ -47,5 +47,5 @@ Revisor adversarial em contexto separado (Fable), com leitura de produção: nen
 | Camada | Estado |
 |---|---|
 | Migrations `20261225140000` e `20261225140100` | Aplicadas em produção em 25/12/2026 por `bun run db:aplicar`, com ensaio antes (recibos #2146 e #2148). Conferidas por `psql-ro` em outra conexão: trava de leitura nas 7 tabelas, `fin_alertas` com UPDATE só nas 5 colunas e service_role intacto, 6 policies de escrita dos buckets só com master e as 2 de leitura ainda com a equipe |
-| 8 funções de servidor | Pendentes de deploy |
+| 8 funções de servidor | PR #4836 mergeado em 25/12/2026 às 20:42Z. Publicadas pela sessão (60 arquivos conferidos por sha256 contra a main, sem edição do agente do Lovable) e em `CONFERE` no ledger: 7 pela sonda (`db/sonda-seg-p2-lotes-20261225.sql`, tentativa #2149) e `picking-fila-omie` pelo relé OPTIONS (`db/sonda-seg-p2-lotes-rele-20261225.sql`, #2150). `pendencias:deploy` saiu 0 |
 | Publish | Não precisa: nenhuma tela mudou |
