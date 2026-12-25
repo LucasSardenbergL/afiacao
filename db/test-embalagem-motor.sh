@@ -70,7 +70,10 @@ CREATE TABLE public.sales_orders (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   omie_reconciliado_em timestamptz, deleted_at timestamptz);
 CREATE TABLE public.omie_products (omie_codigo_produto bigint, account text, descricao text, familia text, ativo boolean, tipo_produto text, metadata jsonb DEFAULT '{}');
 CREATE TABLE public.sku_grupo_producao (empresa text, sku_codigo_omie text, grupo_codigo text);
-CREATE TABLE public.sku_leadtime_history (empresa text, sku_codigo_omie text, quantidade_recebida numeric, valor_total numeric);
+CREATE TABLE public.sku_leadtime_history (empresa text, tracking_id uuid, sku_codigo_omie text, quantidade_recebida numeric, valor_total numeric);
+-- [NOTA A CAMINHO] o motor lê a nota emitida sem PC (20261225220000): stub vazio (nada a caminho aqui).
+CREATE TABLE public.purchase_orders_tracking (id uuid, empresa text, numero_pedido text, status text, nfe_chave_acesso text,
+  t2_data_faturamento timestamptz, t4_data_recebimento timestamptz);
 -- [#1366] A CTE preco_medio do motor passou a ler a fonte deduplicada por NFe. Stub 1:1 sobre a tabela acima:
 -- o assunto DESTE harness é o motor de embalagem, não o dedup (esse é provado com a view REAL em
 -- db/test-preco-medio-leadtime-efetivo.sh), e os seeds daqui não têm NFe duplicada — 1:1 é fiel para eles.

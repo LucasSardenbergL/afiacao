@@ -231,6 +231,9 @@ CV_PREDECESSORAS=(
 #   · 20261224210000 (reposição · saldo do código antigo no motor) recria a MESMA função e a PRE exige o corpo de prod da
 #     20261223210000 (md5 983733de…), que está FORA (acima). Prova que cobre: db/test-motor-residual-codigo-antigo.sh
 #     (25 asserts, 16 sabotagens, nos dois locales).
+#   · 20261225220000 (reposição · nota emitida sem PC conta como a caminho) recria a MESMA função e a PRE exige o corpo de
+#     prod da 20261224210000 (md5 53f94a13…), que está FORA (acima). Prova que cobre: db/test-motor-nota-a-caminho.sh
+#     (21 asserts, 15 sabotagens, nos dois locales).
 CV_FORA=(
   "20261111100000_radar_acompanhamento_pacote_g.sql"
   "20261111134000_radar_posse_pacote_l.sql"
@@ -247,6 +250,7 @@ CV_FORA=(
   "20261222120000_reposicao_motor_retrato_velho_alto_e_inativo.sql"
   "20261223210000_reposicao_motor_estoque_sem_data_seed_e_relogio.sql"
   "20261224210000_reposicao_motor_soma_saldo_codigo_antigo.sql"
+  "20261225220000_reposicao_motor_conta_nota_a_caminho.sql"
 )
 _cv_fora() {
   local x

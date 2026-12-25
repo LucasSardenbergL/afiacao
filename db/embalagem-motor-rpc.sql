@@ -3,7 +3,8 @@
 --
 -- O guard src/lib/reposicao/__tests__/embalagem-motor-paridade.test.ts exige que este arquivo, do CREATE OR
 -- REPLACE até o FIM, seja IGUAL ao trecho da ÚLTIMA migration que recria a função (a que vence em prod).
--- Desde 2026-12-24 essa migration é a 20261224210000_reposicao_motor_soma_saldo_codigo_antigo.sql (soma o saldo
+-- Desde 2026-12-25 essa migration é a 20261225220000_reposicao_motor_conta_nota_a_caminho.sql (nota emitida e não
+-- recebida, sem pedido no Omie, conta como a caminho); antes, a 20261224210000 (soma o saldo
 -- que resta no código substituído); antes, a 20261223210000 (sem data = velho,
 -- seed alto vai ao log, relógio adiantado não vira referência); antes, a 20261222120000 (retrato velho
 -- acima do ponto vai ao log; membro inativo que soma número velho suprime o grupo); antes, a 20261221190000 ([RETRATO FORA DO
@@ -327,6 +328,36 @@ BEGIN
                      AND vh.sku_codigo_omie = CASE WHEN ss.antigo ~ '^[0-9]{1,18}$' THEN ss.antigo::bigint END)
     GROUP BY ss.novo
   ),
+  -- [NOTA A CAMINHO] mercadoria já FATURADA pelo fornecedor e ainda não recebida, comprada SEM pedido no Omie. O pendente
+  -- do Omie e o em_transito só enxergam pedido: a nota sem PC valia 0 até a entrada = COMPRA DUPLA (medido em prod
+  -- 2026-12-25: havia nota viva sem PC e o motor sugeria comprar o mesmo item de novo).
+  --   · só nota SEM pedido (numero_pedido NULL, e nenhuma outra linha da MESMA chave com pedido): a com PC já está no pendente;
+  --   · vale só o que PASSA do já contado (pendente + em_transito): nota e pedido da mesma compra nunca somam;
+  --   · recebida sai da conta, salvo se o retrato do estoque é ANTERIOR à entrada (o físico dele ainda não a tem);
+  --   · emitida há até 45 dias: nota esquecida sem recebimento não segura a compra para sempre;
+  --   · quantidade_recebida = nQtdeRecebida do Omie, na unidade do estoque (quantidade_pedida é a da nota). Ausente não conta.
+  -- Só o caminho SEM grupo de equivalência (sku_base), como o comprometido: no grupo a unidade é outra.
+  nota_a_caminho AS (
+    SELECT n.sku, SUM(n.q) - COALESCE(MAX(n.pendente), 0) - COALESCE(MAX(etn.qtde), 0) AS qtde
+    FROM (
+      SELECT h.sku_codigo_omie::text AS sku, COALESCE(po.nfe_chave_acesso, po.id::text) AS nota,
+             MAX(h.quantidade_recebida) AS q, MAX(sen.estoque_pendente_entrada) AS pendente
+      FROM purchase_orders_tracking po
+      JOIN sku_leadtime_history h ON h.tracking_id = po.id
+      LEFT JOIN sku_estoque_atual sen ON sen.empresa = p_empresa AND sen.sku_codigo_omie = h.sku_codigo_omie::text
+      WHERE po.empresa::text = p_empresa
+        AND po.numero_pedido IS NULL
+        AND po.status::text IS DISTINCT FROM 'CANCELADO'
+        AND po.t2_data_faturamento >= p_data_ciclo - 45
+        AND (po.t4_data_recebimento IS NULL OR po.t4_data_recebimento > sen.ultima_sincronizacao)
+        AND h.quantidade_recebida > 0
+        AND NOT EXISTS (SELECT 1 FROM purchase_orders_tracking pc
+                         WHERE pc.empresa = po.empresa AND pc.nfe_chave_acesso = po.nfe_chave_acesso AND pc.numero_pedido IS NOT NULL)
+      GROUP BY 1, 2
+    ) n
+    LEFT JOIN em_transito etn ON etn.sku_codigo_omie = n.sku
+    GROUP BY n.sku
+  ),
   -- [P1-f] Membro ELEGÍVEL p/ a decisão: preço-app FRESCO + portal-map + CATÁLOGO OK (ativo, tipo≠04, família
   -- comprável, ativo_no_omie) — os MESMOS filtros que protegem a âncora, agora também no SKU que pode ser escolhido.
   membro_elegivel AS (
@@ -427,7 +458,7 @@ BEGIN
            CASE substring(COALESCE(NULLIF(btrim(sp.classe_forcada), ''), sp.classe_abc::text) FROM 1 FOR 1)
              WHEN 'B' THEN v_teto_b WHEN 'C' THEN v_teto_c ELSE NULL END AS teto_dias_linha,
            COALESCE(sea.estoque_fisico, 0) AS estoque_fisico_proprio,
-           (COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)) AS acaminho_proprio,
+           (COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) + COALESCE(na.qtde, 0)) AS acaminho_proprio,
            ea.grupo_id AS equiv_grupo,
            -- [POLÍTICA WP] no grupo WP com decisão, físico e a caminho são os da decisão (o livro de entradas WP, nunca o
            -- pendente do Omie + em_transito crus); no provisório o físico segue o do Omie (fisico_grupo).
@@ -438,7 +469,7 @@ BEGIN
            -- [COMPROMETIDO] só na linha SEM grupo (cp casa só ea.grupo_id IS NULL): − o vendido em aberto. Pode ficar
            -- NEGATIVO (vendido > físico): a compra cobre o pedido E repõe o máximo.
            COALESCE(wpx.fisico + wpx.acaminho, ge.estoque_grupo,
-                    COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)
+                    COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) + COALESCE(na.qtde, 0)
                     - COALESCE(cp.qtde, 0) + COALESCE(ra.qtde, 0)) AS estoque_efetivo,   -- [CÓDIGO ANTIGO] ra só sem grupo
            ra.qtde AS estoque_codigo_antigo,   -- rastro: NULL = nada do código antigo entrou na conta
            -- rastro: NULL = desconto não se aplica (SKU de grupo ou desligado); 0 = aplicado, nada em aberto.
@@ -499,6 +530,7 @@ BEGIN
     LEFT JOIN membro_elegivel me_anc ON me_anc.grupo_id = ea.grupo_id AND me_anc.sku = sp.sku_codigo_omie::text
     LEFT JOIN portal_fator pf ON pf.sku = sp.sku_codigo_omie::text AND pf.fornecedor_nome = sp.fornecedor_nome
     LEFT JOIN comprometido cp ON cp.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL   -- [COMPROMETIDO] só sem grupo
+    LEFT JOIN nota_a_caminho na ON na.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL AND na.qtde > 0   -- [NOTA A CAMINHO]
     LEFT JOIN residual_antigo ra ON ra.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL AND ra.qtde > 0   -- [CÓDIGO ANTIGO]
     -- [POLÍTICA WP] a decisão só vale com o grupo de equivalência (sem ele ligariam o teto de SKU isolado e a conversão
     -- relativa). wpx = o físico e o a caminho que o motor usa nesta linha.
@@ -542,7 +574,7 @@ BEGIN
       -- prova que não precisa comprar. A linha entra SÓ para ser logada — é a mesma expressão que a marca suprimida
       -- (grupo decide se há grupo; WP estimado isenta), então nunca vira pedido.
       AND (COALESCE(wpx.fisico + wpx.acaminho, ge.estoque_grupo,
-                    COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)
+                    COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) + COALESCE(na.qtde, 0)
                     - COALESCE(cp.qtde, 0) + COALESCE(ra.qtde, 0)) <= COALESCE(dw.pp_ef, sp.ponto_pedido)
            OR COALESCE(CASE WHEN dw.estoque_fonte = 'estimado' THEN false ELSE ge.grupo_retrato_fora_do_sync END,
                        sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
@@ -1113,3 +1145,26 @@ BEGIN
   RAISE NOTICE 'MOTOR-CODIGO-ANTIGO-OK';
 END
 $pos_ca$;
+
+-- PÓS (2026-12-25), autocontida: a nota sem PC entra na quantidade, no gatilho e no "a caminho" do item, com as travas.
+DO $pos_nc$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+  v_soma text := $c$COALESCE(et.qtde, 0) + COALESCE(na.qtde, 0)$c$;
+BEGIN
+  IF (length(v_cod) - length(replace(v_cod, v_soma, ''))) / length(v_soma) IS DISTINCT FROM 3 THEN
+    RAISE EXCEPTION 'POS-NC1 FALHOU: a nota a caminho não entra na quantidade, no gatilho E no a caminho do item = compra dupla';
+  END IF;
+  IF position('AND po.numero_pedido IS NULL' IN v_cod) = 0
+     OR position('pc.nfe_chave_acesso = po.nfe_chave_acesso AND pc.numero_pedido IS NOT NULL' IN v_cod) = 0
+     OR position($c$SUM(n.q) - COALESCE(MAX(n.pendente), 0) - COALESCE(MAX(etn.qtde), 0)$c$ IN v_cod) = 0
+     OR position('po.t2_data_faturamento >= p_data_ciclo - 45' IN v_cod) = 0
+     OR position('(po.t4_data_recebimento IS NULL OR po.t4_data_recebimento > sen.ultima_sincronizacao)' IN v_cod) = 0
+     OR position($c$po.status::text IS DISTINCT FROM 'CANCELADO'$c$ IN v_cod) = 0
+     OR position('ea.grupo_id IS NULL AND na.qtde > 0' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-NC2 FALHOU: a nota a caminho entra sem as travas (com pedido, recebida, velha, cancelada ou grupo) = subcompra';
+  END IF;
+  RAISE NOTICE 'MOTOR-NOTA-A-CAMINHO-OK';
+END
+$pos_nc$;
