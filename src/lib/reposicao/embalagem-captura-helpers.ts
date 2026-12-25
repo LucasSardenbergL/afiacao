@@ -70,7 +70,8 @@ export interface LeituraEmbalagem {
 
 // Decide a qualidade da leitura de UMA embalagem. Prova money-path do spike-A:
 // Preço Venda = Preço UN × (1 − desconto) fecha nas 2 embalagens → o cross-check
-// distingue leitura inequívoca ('portal_capturado_ok') de degradada ('parcial').
+// prova que o número é de UMA embalagem. "Preço Venda" é o TOTAL DA LINHA (#2459): sem a prova, ou com ela
+// divergente, pode ser o total de N embalagens → não grava (precisão > recall).
 export function decidirLeituraEmbalagem(item: CapturaItemBruto): LeituraEmbalagem {
   const sku = item.sku_portal;
   if (!item.achado) {
@@ -100,6 +101,11 @@ export function decidirLeituraEmbalagem(item: CapturaItemBruto): LeituraEmbalage
   const pu = parseBRL(item.preco_un_raw ?? '');
   const desc = parsePercentBR(item.desconto_raw ?? '');
   const descValido = desc != null && desc >= 0 && desc < 100;
+  // As células cruas vão no detalhe da recusa: sem elas o diagnóstico fica cego (captura de 2026-12-24).
+  const lido = ` | lido: Preço Venda "${(item.preco_venda_raw ?? '').substring(0, 30)}", Preço UN "${(item.preco_un_raw ?? '').substring(0, 30)}", % Desconto "${(item.desconto_raw ?? '').substring(0, 30)}"`;
+  const semPreco = (motivo: string): LeituraEmbalagem => ({
+    sku_portal: sku, resultado: 'falha', preco: null, fonte: null, detalhe: motivo + lido,
+  });
   const derivado = pu != null && pu > 0 && descValido ? pu * (1 - desc / 100) : null;
 
   if (pv != null && pv > 0) {
@@ -108,23 +114,12 @@ export function decidirLeituraEmbalagem(item: CapturaItemBruto): LeituraEmbalage
       if (diff <= TOLERANCIA_CROSSCHECK) {
         return { sku_portal: sku, resultado: 'ok', preco: pv, fonte: 'portal_capturado_ok', detalhe: null };
       }
-      return {
-        sku_portal: sku,
-        resultado: 'ok',
-        preco: pv,
-        fonte: 'portal_capturado_parcial',
-        detalhe: `cross-check divergente: Preço Venda ${pv} vs Preço UN×(1−desc) ${derivado.toFixed(4)} (${(diff * 100).toFixed(2)}%)`,
-      };
+      return semPreco(`cross-check divergente: Preço Venda ${pv} vs Preço UN×(1−desc) ${derivado.toFixed(4)} (${(diff * 100).toFixed(2)}%)`);
     }
-    return {
-      sku_portal: sku,
-      resultado: 'ok',
-      preco: pv,
-      fonte: 'portal_capturado_parcial',
-      detalhe: 'cross-check indisponível (Preço UN/% Desconto ilegíveis) — preço-venda sem contraprova',
-    };
+    return semPreco('cross-check indisponível (Preço UN/% Desconto ilegíveis) — preço-venda sem contraprova');
   }
-  if (derivado != null && derivado > 0) {
+  // Desconto 0 com Preço Venda ainda vazio = linha pela metade: gravaria o preço de tabela cheio.
+  if (derivado != null && derivado > 0 && desc !== 0) {
     return {
       sku_portal: sku,
       resultado: 'ok',
@@ -133,13 +128,7 @@ export function decidirLeituraEmbalagem(item: CapturaItemBruto): LeituraEmbalage
       detalhe: `preço-venda ilegível; derivado de Preço UN×(1−desc) = ${derivado.toFixed(4)}`,
     };
   }
-  return {
-    sku_portal: sku,
-    resultado: 'falha',
-    preco: null,
-    fonte: null,
-    detalhe: 'células de preço ilegíveis — nenhum preço gravado (ausente ≠ zero)',
-  };
+  return semPreco('células de preço ilegíveis — nenhum preço gravado (ausente ≠ zero)');
 }
 
 // Data civil de São Paulo (o "mês do run" é o mês do NEGÓCIO, não o de UTC).
