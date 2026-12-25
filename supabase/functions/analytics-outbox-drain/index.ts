@@ -16,6 +16,7 @@
 // `analytics_outbox`. O PostHog é a superfície de LEITURA, não o registro.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { comRegistro, type DbRegistro } from "../_shared/registro-execucao.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import {
@@ -77,6 +78,9 @@ Deno.serve(async (req) => {
 
   const auth = await authorizeCronOrStaff(req);
   if (!auth.ok) return auth.response;
+  // Humano só master (P2 da revisão dos lotes 8 a 11, 25/12/2026): nenhuma tela chama; o cron segue passando.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, "escoar a fila de eventos");
+  if (recusaMaster) return recusaMaster;
 
   // ⚠️ SONDA DE VERSÃO — logo após o gate (que já aceita x-cron-secret) e ANTES do createClient, do
   // claim e de qualquer POST ao PostHog. Esta edge NÃO lia o corpo do request; o parse nasce aqui
