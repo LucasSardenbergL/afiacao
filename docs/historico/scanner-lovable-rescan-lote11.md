@@ -16,7 +16,9 @@ Prova: as 3 entraram em `_shared/gate-master_test.ts`, que exercita o handler de
 
 ## Real, com data
 
-Para 26/12, com Codex: cancelar de novo sobrescreve autor e motivo (`cancelar_pedido_sugerido`), e o financeiro pode mudar a data de criação de grupo e vínculo (`carimba_autoria` não prende `created_at`).
+Para 26/12, com Codex: cancelar de novo sobrescreve autor e motivo (`cancelar_pedido_sugerido`), e o financeiro pode mudar a data de criação de grupo e vínculo (`carimba_autoria` não prende `created_at`). **Feito em 2026-12-25, sem o Codex:** [seg-historico-forjavel-cancelamento-created-at.md](seg-historico-forjavel-cancelamento-created-at.md).
+
+**Revisão por Fable no lugar do Codex (2026-12-25, decisão do founder):** revisor adversarial em contexto separado, conferindo em produção. Nenhum P0/P1. P2 e P3 em [scanner-lovable-revisao-fable-lotes-8-a-11.md](scanner-lovable-revisao-fable-lotes-8-a-11.md).
 
 Quando a telefonia voltar (última ligação em 09/06/2026): 4 avisos de `call_log`, gravado pelo navegador.
 
