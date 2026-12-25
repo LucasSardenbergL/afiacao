@@ -22,6 +22,7 @@ export const PedidoRow = memo(function PedidoRow({
   onVerPortal,
   onDisparar,
   onDispararIgnorandoMinimo,
+  onConferir,
   disparando,
   somenteLeitura = false,
   expandido = false,
@@ -39,6 +40,8 @@ export const PedidoRow = memo(function PedidoRow({
   // gestor/master (isMaster||isGestorComercial) — quando ausente, o botão "Disparar
   // mesmo assim" nem aparece (não-gestor cai no "Re-disparar" normal, que re-bate no gate).
   onDispararIgnorandoMinimo?: (p: PedidoSugerido) => void;
+  /** Recomprado com disparo sem desfecho: consulta o Omie, nunca envia. */
+  onConferir?: (p: PedidoSugerido) => void;
   disparando: boolean;
   /** Quem não escreve em compras (não-master) vê a linha sem Aprovar/Disparar/Cancelar — o servidor recusaria. */
   somenteLeitura?: boolean;
@@ -68,7 +71,7 @@ export const PedidoRow = memo(function PedidoRow({
   const recusaDefinitiva = p.status_envio_portal === 'erro_nao_retentavel';
   const podeDisparar = !somenteLeitura && !recusaDefinitiva && (p.status === 'aprovado_aguardando_disparo' || podeReDisparar);
   // Recomprado com disparo sem desfecho: não cancela (o banco recusa) nem reenvia; a edge só consulta o Omie.
-  const podeConferir = !somenteLeitura && !recusaDefinitiva && !!recompra && !!p.disparo_claim_em;
+  const podeConferir = !somenteLeitura && !!onConferir && !!recompra && !!p.disparo_claim_em;
   // Guard de concorrência: enquanto o envio ao portal está em voo (após "aprovar e
   // disparar" ou um disparo manual), trava o botão pra não abrir uma 2ª sessão no
   // Browserless e gerar PO duplicado no fornecedor.
@@ -130,7 +133,7 @@ export const PedidoRow = memo(function PedidoRow({
           )}
           {recompra && <AvisoRecomprado recompra={recompra} disparoPendente={!!p.disparo_claim_em} />}
           {podeConferir && (
-            <Button size="sm" variant="outline" onClick={() => onDisparar(p)} disabled={disparando || enviandoPortal}>
+            <Button size="sm" variant="outline" onClick={() => onConferir?.(p)} disabled={disparando || enviandoPortal}>
               {disparando ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Search className="w-4 h-4 mr-1" />}Conferir no Omie
             </Button>
           )}

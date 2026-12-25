@@ -80,7 +80,7 @@ describe('ação e resposta do disparo', () => {
   it('com disparo sem desfecho, a linha confere no Omie em vez de cancelar', () => {
     const p = { status: 'falha_envio', status_envio_portal: 'nao_aplicavel' as const, resposta_canal: null, disparo_claim_em: CLAIM };
     expect(acaoLinhaAtencao(p, true, true)).toBe('conferir');
-    expect(acaoLinhaAtencao({ ...p, status_envio_portal: 'erro_nao_retentavel' }, true, true)).toBe('nenhuma');
+    expect(acaoLinhaAtencao({ ...p, status_envio_portal: 'erro_nao_retentavel' }, true, true)).toBe('conferir');
     expect(acaoLinhaAtencao(p, true, false)).toBe('disparar');
   });
   it('a conferência no Omie é aviso nos dois desfechos, e nenhum manda cancelar o que o banco recusa', () => {
@@ -92,6 +92,12 @@ describe('ação e resposta do disparo', () => {
     expect(nao.tone).toBe('warning');
     expect(nao.message).toContain('procure AFI-501 no Omie');
     expect(nao.message).not.toMatch(/cancele/i);
+  });
+  it('v1.23: o Omie negou mas falta o prazo, ou a recompra sumiu: nenhum dos dois manda cancelar', () => {
+    const prazo = interpretarRespostaDisparo({ recompra_com_disparo_pendente: 1, recompra_aguarda_prazo: 1, nao_disparados: 1 }, 501);
+    expect(prazo).toMatchObject({ tone: 'info', message: expect.stringContaining('Confira de novo') });
+    const sumiu = interpretarRespostaDisparo({ consulta_sem_recompra: 1 }, 501);
+    expect(sumiu).toMatchObject({ tone: 'info', message: expect.stringContaining('Nada foi enviado') });
   });
 });
 
@@ -142,11 +148,13 @@ describe('na tela', () => {
   });
   it('recomprado com disparo sem desfecho: Conferir no Omie, sem Cancelar nem Re-disparar', () => {
     const onDisparar = vi.fn();
-    linha({ recompra: R, p: ped({ disparo_claim_em: CLAIM }), onDisparar });
+    const onConferir = vi.fn();
+    linha({ recompra: R, p: ped({ disparo_claim_em: CLAIM, status_envio_portal: 'erro_nao_retentavel' }), onDisparar, onConferir });
     expect(screen.queryByRole('button', { name: 'Cancelar pedido' })).toBeNull();
     expect(screen.queryByRole('button', { name: /dispar/i })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Conferir no Omie' }));
-    expect(onDisparar).toHaveBeenCalledTimes(1);
+    expect(onConferir).toHaveBeenCalledTimes(1);
+    expect(onDisparar).not.toHaveBeenCalled();
   });
   it('card do mínimo, com disparo sem desfecho: Conferir no lugar de Cancelar', () => {
     const onConferir = vi.fn();
