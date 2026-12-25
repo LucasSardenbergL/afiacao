@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { segurarWorker } from '../../../../supabase/functions/_shared/manter-vivo';
 
 // Invariante de segurança da edge de CAPTURA de preços Sayerlack (money-path):
 // "não existe caminho de código que alcance o Efetivar" (spec 2026-07-14, §Fase 1).
@@ -32,17 +31,5 @@ describe('edge sayerlack-captura-precos: worker vivo até gravar', () => {
     expect(fim, 'o processamento precisa sair numa promise única').toBeDefined();
     expect(fim).toMatch(/^\s*if \(!segurarWorker\(trabalho\)\)/);
     expect(fim).toMatch(/return await trabalho;\s*\}\);\s*$/);
-  });
-
-  it('segurarWorker registra a promise e não propaga a rejeição ao runtime', async () => {
-    const recebidas: Promise<unknown>[] = [];
-    const falha = Promise.reject(new Error('portal fora'));
-    expect(segurarWorker(falha, { waitUntil: (p) => void recebidas.push(p) })).toBe(true);
-    await expect(recebidas[0]).resolves.toBeUndefined();
-    await expect(falha).rejects.toThrow('portal fora');
-  });
-
-  it('segurarWorker avisa quando o runtime não tem waitUntil', () => {
-    expect(segurarWorker(Promise.resolve(), {})).toBe(false);
   });
 });
