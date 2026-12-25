@@ -34,6 +34,9 @@ import {
   type InsertPreco,
   classificarLinhasRascunho,
   ehPlaceholderDataTables,
+  embalagensInativasQueCompensam,
+  textoAvisoEmbalagem,
+  type PrecoEmbalagemDoRun,
 } from "../_shared/embalagem-captura-helpers.ts";
 import { classificarPosLogin } from "../_shared/sayerlack-pos-login.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
@@ -805,6 +808,58 @@ function jsonResponse(status: number, body: Record<string, unknown>): Response {
   });
 }
 
+const TIPO_ALERTA_EMBALAGEM = "embalagem_inativa_compensa";
+const DIAS_SEM_REPETIR_AVISO = 25; // o ciclo é mensal com retry (dias 10 a 12): um aviso por embalagem por ciclo
+
+/** Avisa por e-mail (fornecedor_alerta → dispatch-notifications). Devolve a mensagem de erro, ou null. */
+async function avisarEmbalagemQueCompensa(
+  supabase: SupabaseClient,
+  args: { empresa: string; runId: string; precos: Omit<PrecoEmbalagemDoRun, "ativo_no_omie">[] },
+): Promise<string | null> {
+  try {
+    // sku_status_omie guarda a empresa em MAIÚSCULAS.
+    const { data: statusRaw, error: statusErr } = await supabase
+      .from("sku_status_omie")
+      .select("sku_codigo_omie, ativo_no_omie")
+      .eq("empresa", args.empresa.toUpperCase())
+      .in("sku_codigo_omie", args.precos.map((p) => p.sku_codigo_omie));
+    if (statusErr) return `status no Omie ilegível: ${statusErr.message}`;
+    const ativo = new Map(
+      ((statusRaw ?? []) as { sku_codigo_omie: string; ativo_no_omie: boolean | null }[]).map((r) => [String(r.sku_codigo_omie), r.ativo_no_omie]),
+    );
+    const compensam = embalagensInativasQueCompensam(
+      args.precos.map((p) => ({ ...p, ativo_no_omie: ativo.get(p.sku_codigo_omie) ?? null })),
+    );
+    if (compensam.length === 0) return null;
+
+    const { data: anterioresRaw, error: anterioresErr } = await supabase
+      .from("fornecedor_alerta")
+      .select("metadata")
+      .eq("tipo_alerta", TIPO_ALERTA_EMBALAGEM)
+      .gte("criado_em", new Date(Date.now() - DIAS_SEM_REPETIR_AVISO * 24 * 3600 * 1000).toISOString());
+    // Sem saber se já avisou, avisa: e-mail repetido é melhor que aviso perdido.
+    if (anterioresErr) console.error(`[captura-precos] run ${args.runId}: avisos anteriores ilegíveis:`, anterioresErr.message);
+    const jaAvisados = new Set(
+      ((anterioresRaw ?? []) as { metadata: { itens?: string } | null }[]).flatMap((r) => (r.metadata?.itens ?? "").split(", ")),
+    );
+    const novos = compensam.filter((c) => !jaAvisados.has(c.sku_portal));
+    if (novos.length === 0) return null;
+
+    const { error: insErr } = await supabase.from("fornecedor_alerta").insert({
+      empresa: args.empresa,
+      fornecedor_nome: "Sayerlack",
+      tipo: "outro",
+      tipo_alerta: TIPO_ALERTA_EMBALAGEM,
+      severidade: "atencao",
+      ...textoAvisoEmbalagem(novos),
+      metadata: { itens: novos.map((n) => n.sku_portal).join(", ") },
+    });
+    return insErr ? insErr.message : null;
+  } catch (e) {
+    return mensagemDeErro(e) ?? "erro sem mensagem";
+  }
+}
+
 // Screenshots do fluxo são SEMPRE jpeg (Codex P2: bytes jpeg com extensão png
 // confundem visualizador). Só o PATH sai daqui, no run e na resposta HTTP: quem
 // exibe assina sob demanda. Até o lote 8 a resposta levava uma URL de 30 dias, que ninguém lia.
@@ -946,11 +1001,11 @@ Deno.serve(async (req) => {
   // (case-trap: sku_fornecedor_externo usa 'OBEN' MAIÚSCULO → ilike).
   const { data: equivRaw, error: equivErr } = await supabase
     .from("sku_embalagem_equivalencia")
-    .select("grupo_id, sku_codigo_omie")
+    .select("grupo_id, sku_codigo_omie, fator_para_base")
     .eq("empresa", empresa)
     .eq("ativo", true);
   if (equivErr) return jsonResponse(500, { ok: false, erro: `equivalência indisponível: ${equivErr.message}` });
-  const equiv = (equivRaw ?? []) as { grupo_id: string; sku_codigo_omie: string }[];
+  const equiv = (equivRaw ?? []) as { grupo_id: string; sku_codigo_omie: string; fator_para_base: number | null }[];
   if (equiv.length === 0) return jsonResponse(200, { ok: false, motivo: "sem_grupos_ativos" });
 
   const skusGrupo = [...new Set(equiv.map((e) => String(e.sku_codigo_omie)))];
@@ -1202,6 +1257,22 @@ Deno.serve(async (req) => {
         erroFinal = `${erroFinal ? erroFinal + " | " : ""}insert de run-items falhou: ${itemErr.message}`;
         resumo = { ...resumo, status: "falha" };
       }
+    }
+
+    if (precosGravados > 0) {
+      const erroAviso = await avisarEmbalagemQueCompensa(supabase, {
+        empresa,
+        runId,
+        precos: insertsPreco.flatMap((p) => {
+          const e = equiv.find((x) => String(x.sku_codigo_omie) === String(p.sku_codigo_omie));
+          const a = comDepara.find((x) => x.sku_codigo_omie === String(p.sku_codigo_omie));
+          return e && a && p.status === "ok"
+            ? [{ grupo_id: e.grupo_id, sku_codigo_omie: a.sku_codigo_omie, sku_portal: a.sku_portal!, fator_para_base: Number(e.fator_para_base), preco: p.preco }]
+            : [];
+        }),
+      });
+      // O preço já está gravado: aviso que falha aparece no run-log, mas não reprova a captura.
+      if (erroAviso) erroFinal = `${erroFinal ? erroFinal + " | " : ""}aviso de embalagem falhou: ${erroAviso}`;
     }
 
     // Observabilidade de falha (spike-B 91de2708: ficamos cegos sem o trace —
