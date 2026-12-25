@@ -343,10 +343,12 @@ export const AUTHZ_RLS_ESPERADO: Record<string, TabelaRls> = {
         permissiva: true,
         roles: ['authenticated'],
         qualMd5: '19300d155780585259ede73ac370586c',
-        withCheckMd5: '560ad673fa4edb8fb4237ccf5534df87',
+        withCheckMd5: 'c80cfa854ff5464edc833a92d86a1008',
         motivo:
           'assimetria DELIBERADA e correta: o `USING` acha a própria linha, o `WITH CHECK` proíbe ' +
-          'gravá-la com `is_employee = true`. Não é `FOR ALL`, então o check estrutural não a toca.',
+          'gravá-la com `is_employee = true`. Desde 20261223230000 (lote 9 do scanner) exige também ' +
+          '`private.perfil_proprio_editavel()`: o check só via a linha NOVA, e quem era da equipe ou ' +
+          'foi desligado se rebaixava sozinho mandando `is_employee = false`.',
       },
       'Users can view their own profile': {
         cmd: 'r',
@@ -912,6 +914,40 @@ export const AUTHZ_RLS_ESPERADO: Record<string, TabelaRls> = {
           '(database.md §4). Split por comando em vez de FOR ALL é o que torna isso legível. INERTE ' +
           'desde a 20261018160000 (sem DELETE para anon/authenticated), pelo mesmo motivo da de INSERT.',
       },
+      // Travas RESTRICTIVE (somam por AND, só ESTREITAM): INSERT/UPDATE/DELETE em 20261223230000 (lote 9) e
+      // SELECT em 20261224150000 (lote 10). A permissiva aceita a própria linha; estas exigem equipe ATIVA.
+      so_equipe_insere: {
+        cmd: 'a',
+        permissiva: false,
+        roles: ['PUBLIC'],
+        qualMd5: null,
+        withCheckMd5: 'f85963d3cc093d56a882d09dd15bb2e1',
+        motivo: '`employee OR master`: sem ela, conta sem papel de equipe inseria linha em nome próprio.',
+      },
+      so_equipe_altera: {
+        cmd: 'w',
+        permissiva: false,
+        roles: ['PUBLIC'],
+        qualMd5: 'f85963d3cc093d56a882d09dd15bb2e1',
+        withCheckMd5: 'f85963d3cc093d56a882d09dd15bb2e1',
+        motivo: '`employee OR master`: mesmo predicado no USING e no WITH CHECK.',
+      },
+      so_equipe_apaga: {
+        cmd: 'd',
+        permissiva: false,
+        roles: ['PUBLIC'],
+        qualMd5: 'f85963d3cc093d56a882d09dd15bb2e1',
+        withCheckMd5: null,
+        motivo: '`employee OR master`: o DELETE só consulta o USING.',
+      },
+      so_equipe_le: {
+        cmd: 'r',
+        permissiva: false,
+        roles: ['PUBLIC'],
+        qualMd5: 'f85963d3cc093d56a882d09dd15bb2e1',
+        withCheckMd5: null,
+        motivo: '`employee OR master`: quem saiu da equipe deixa de ler as próprias linhas antigas.',
+      },
     },
   },
 
@@ -1048,6 +1084,40 @@ export const AUTHZ_RLS_ESPERADO: Record<string, TabelaRls> = {
         qualMd5: 'e674af85831f3ebeeec81c0e2f9cc0a7',
         withCheckMd5: null,
         motivo: 'DELETE com o mesmo USING do UPDATE (database.md §4: o DELETE só consulta o USING).',
+      },
+      // Travas RESTRICTIVE (somam por AND, só ESTREITAM): INSERT/UPDATE/DELETE em 20261223230000 (lote 9) e
+      // SELECT em 20261224150000 (lote 10). A permissiva aceita a própria linha; estas exigem equipe ATIVA.
+      so_equipe_insere: {
+        cmd: 'a',
+        permissiva: false,
+        roles: ['PUBLIC'],
+        qualMd5: null,
+        withCheckMd5: 'f85963d3cc093d56a882d09dd15bb2e1',
+        motivo: '`employee OR master`: sem ela, conta sem papel de equipe inseria linha em nome próprio.',
+      },
+      so_equipe_altera: {
+        cmd: 'w',
+        permissiva: false,
+        roles: ['PUBLIC'],
+        qualMd5: 'f85963d3cc093d56a882d09dd15bb2e1',
+        withCheckMd5: 'f85963d3cc093d56a882d09dd15bb2e1',
+        motivo: '`employee OR master`: mesmo predicado no USING e no WITH CHECK.',
+      },
+      so_equipe_apaga: {
+        cmd: 'd',
+        permissiva: false,
+        roles: ['PUBLIC'],
+        qualMd5: 'f85963d3cc093d56a882d09dd15bb2e1',
+        withCheckMd5: null,
+        motivo: '`employee OR master`: o DELETE só consulta o USING.',
+      },
+      so_equipe_le: {
+        cmd: 'r',
+        permissiva: false,
+        roles: ['PUBLIC'],
+        qualMd5: 'f85963d3cc093d56a882d09dd15bb2e1',
+        withCheckMd5: null,
+        motivo: '`employee OR master`: quem saiu da equipe deixa de ler as próprias linhas antigas.',
       },
     },
   },
@@ -1299,9 +1369,11 @@ export const LACUNAS_POR_GRUPO: LacunaGrupo[] = [
     // 2026-10-30: 22 → 20. Saíram radar_empresas/radar_contatos/radar_ingest_state/radar_municipios para
     // private.cap_radar_prospectar (20261029201200, grupo abaixo) e entrou radar_situacao_cadastral, cuja policy
     // chamava o wrapper público e negava a todos (mesma semântica, agora pela capability que funciona).
-    tabelasNoGrafo: 20,
-    tabelasMd5: '57c3e379e5736f8d9b3749c825a226cb',
-    medidoEm: '2026-10-30',
+    // 2026-12-25: 20 → 22. Entraram route_contact_log e route_queue_snapshot, pela leitura do lote 10 do scanner
+    // (20261224150000): registro da rota de visita, conteúdo comercial como o resto do grupo.
+    tabelasNoGrafo: 22,
+    tabelasMd5: '532ce3ba629f276b90f18b313ff954cc',
+    medidoEm: '2026-12-25',
     motivo:
       'Inteligência COMERCIAL (carteira, radar, farmer, visitas), não dinheiro/custo — o critério ' +
       'deste contrato não alcança o CONTEÚDO delas, e a RAIZ do grupo (`public.commercial_roles`) ' +
@@ -1332,9 +1404,10 @@ export const LACUNAS_POR_GRUPO: LacunaGrupo[] = [
     // 2026-12-19: re-chaveado de `carteira_visivel_para` (grupo 8 → 0) para `carteira_clientes_visiveis`.
     // A migration 20261104192942 (#3604) trocou o predicado por linha pelo par por conjunto nas MESMAS 8
     // policies: o md5 da lista é idêntico ao de 2026-08-28 (`carteira_ve_tudo` gateia as mesmas 8).
-    tabelasNoGrafo: 8,
-    tabelasMd5: 'a0dac67e9b90efb4f2b349efb07ed93c',
-    medidoEm: '2026-12-19',
+    // 2026-12-25: 8 → 10, pelas mesmas duas tabelas da rota do grupo `cap_carteira_ler`.
+    tabelasNoGrafo: 10,
+    tabelasMd5: '832f594906e0d5e3afc1dee221c8b4c0',
+    medidoEm: '2026-12-25',
     motivo:
       'O segundo gate de carteira (o que resolve cobertura temporária de carteira alheia), com ' +
       'interseção medida de 6 tabelas com o grupo de `cap_carteira_ler` — os dois grupos se ' +
@@ -1433,6 +1506,15 @@ export interface PredicadoEsperado {
  * dela foi copiado byte-a-byte do `cap_compras_ler` para NÃO criar um 5º md5 para a mesma regra.
  */
 export const AUTHZ_RLS_PREDICADOS: Record<string, PredicadoEsperado> = {
+  'private.perfil_proprio_editavel': {
+    secdef: true,
+    cfg: 'search_path=""',
+    srcMd5: '08bac8ea2bec06a38268f1600211c00a',
+    motivo:
+      'Autoedição de `profiles` (20261223230000): só cliente de verdade — perfil atual com ' +
+      '`is_employee = false`, sem desligamento registrado e sem papel employee/master. SECDEF porque ' +
+      'lê o estado ANTERIOR da linha e `funcionario_desligamentos`, que o usuário não lê.',
+  },
   'private.cap_carteira_ler': {
     secdef: true,
     cfg: 'search_path=public',

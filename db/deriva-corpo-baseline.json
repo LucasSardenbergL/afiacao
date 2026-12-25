@@ -296,10 +296,20 @@
       "identidade": "uuid,timestamp with time zone,timestamp with time zone",
       "classe": "EDICAO_MANUAL",
       "esperadaNoAceite": "20260704130000_claim_nfe_efetivacao_lock.sql",
-      "motivo": "Aplicada em prod pelo ENVELOPE db/2026-12-16-recebimento-1-5-intencao-atomica.sql (db_aplicacoes #1942, 2026-12-15, PR #4683): o claim passa a ter TTL único de 10 min no banco (`efetivacao_lock_at < LEAST(p_cutoff, clock_timestamp() - 10 min)` — o cron de 5 min não rouba lock vivo) e exige o token a ±60 s do relógio do banco; mantém a recusa de `descartado` (#3258). TRAVA → PRE (md5 vivo ∈ {1b66e565… do #3258, este}) → CREATE OR REPLACE (ACL preservado: só service_role) → PÓS (md5 = 61e8f0f8…); prova PG17 db/test-recebimento-1-5-intencao-atomica.sh (29 ok, 15 sabotagens). md5 conferido no prosrc de prod pelo psql-ro em 2026-12-19. Histórico: docs/historico/recebimento-1-5-lote-nao-bloqueante.md (predecessor: docs/historico/nfe-recebimento-ignora-cte.md)",
-      "md5": "61e8f0f84683720be85eee6d379a55d4",
-      "md5Tokens": "252d5a32bc16683b7d5c95f12f72ad7c",
-      "desde": "2026-12-15"
+      "motivo": "Aplicada em prod pelo ENVELOPE db/2026-12-21-recebimento-1-5-c2b-i-coordenacao.sql (db_aplicacoes #2012, 2026-12-22): o corpo vivo é o CREATE desse arquivo, conferido token a token via psql-ro em 2026-12-25. Substitui o de db/2026-12-16-recebimento-1-5-intencao-atomica.sql (#1942). O repo não tem migration com esse corpo porque o caminho foi o db/, não supabase/migrations/.",
+      "md5": "b4c795e5bd383eb8e3a0ca4ce15b7e1c",
+      "md5Tokens": "52cd1908a3d00e587af74a5e8a28454a",
+      "desde": "2026-12-22"
+    },
+    {
+      "funcao": "tint_entrada_wp_nfs",
+      "identidade": "text,uuid,timestamp with time zone,timestamp with time zone",
+      "classe": "EDICAO_MANUAL",
+      "esperadaNoAceite": "20261205180000_tint_estoque_wp_estimador_corretiva.sql",
+      "motivo": "Aplicada em prod pelo ENVELOPE db/2026-12-24-tint-corante-nf-cancelada-encerrada.sql (db_aplicacoes #2046, 2026-12-23): o corpo vivo é o CREATE desse arquivo, conferido token a token via psql-ro em 2026-12-25.",
+      "md5": "01efc79857eac97cf1b475c0f200034c",
+      "md5Tokens": "49071541c4f70105bcb2c83ba60514c1",
+      "desde": "2026-12-23"
     },
     {
       "funcao": "tint_promocao_tick",
