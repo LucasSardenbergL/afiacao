@@ -104,4 +104,10 @@ pendência por `reposicao_encerrar_disparo_sem_po` e o desfecho vira `recomprado
 o encerramento se houve atividade nos últimos 15 min (`recompra_aguarda_prazo`). Corpo ganha `so_consulta`, do botão "Conferir no
 Omie": exige `pedido_id`, nunca chega ao `IncluirPedCompra` e alcança a recusa definitiva do portal; sem recompra responde
 `consulta_sem_recompra`. Banco: migration 20261224235500 (sem ela a RPC não existe e a pendência só continua aberta).
+
+`v1.24-recompra-rechecada` (2026-12-25): a trava da recompra rodava só no início do run, e a recompra podia nascer nos minutos até
+o envio (pedidos anteriores, espera do portal). `barrarRecomprado` roda de novo colada no envio ao portal e no claim que antecede o
+`IncluirPedCompra`; barrado ali, nada é criado e nenhuma pendência fica aberta. Sobra a janela entre essa pergunta e a chamada
+(instantes), que só uma trava no banco fecharia. Resposta ganha `recompra_liberacao_falhou` (o Omie negou, a RPC deu erro), antes
+confundido com consulta sem resposta. "Conferir no Omie" sem desfecho não gera mais e-mail de problema. Sem migration.
 ```

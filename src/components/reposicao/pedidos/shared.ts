@@ -67,6 +67,8 @@ export interface RespostaDisparo {
   // Edge v1.23+: dos acima, os que o Omie negou e esperam o prazo; e o "Conferir" que não achou mais recompra.
   recompra_aguarda_prazo?: number | null;
   consulta_sem_recompra?: number | null;
+  // Edge v1.24+: o Omie negou, mas a liberação do cancelamento deu erro.
+  recompra_liberacao_falhou?: number | null;
 }
 
 // Traduz a resposta da edge disparar-pedidos-aprovados num toast.
@@ -94,10 +96,16 @@ export function interpretarRespostaDisparo(
       message: `Pedido #${pedidoId}: os itens não estão mais em outro pedido. Nada foi enviado. Atualize a tela para ver a ação certa`,
     };
   }
+  if ((data?.recompra_liberacao_falhou ?? 0) > 0) {
+    return {
+      tone: 'error',
+      message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas deu erro ao liberar o cancelamento. Nada foi enviado. Confira de novo em alguns minutos`,
+    };
+  }
   if ((data?.recompra_aguarda_prazo ?? 0) > 0) {
     return {
       tone: 'info',
-      message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas houve movimento há menos de 15 minutos. Confira de novo daqui a pouco para liberar o cancelamento`,
+      message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas o cancelamento ainda não foi liberado: houve movimento há menos de 15 minutos ou o pedido mudou. Confira de novo em 15 minutos`,
     };
   }
   if ((data?.recompra_com_disparo_pendente ?? 0) > 0) {
