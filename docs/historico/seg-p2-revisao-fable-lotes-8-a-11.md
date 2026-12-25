@@ -13,7 +13,7 @@ A revisão por Fable dos lotes 8 a 11 (feita no lugar do Codex, por decisão do 
 
 As 7 tabelas: `tarefas`, `tarefa_eventos`, `tarefa_satisfacao_candidatos`, `tarefa_templates`, `telefonia_prospects`, `farmer_geracao_execucoes`, `farmer_geracao_vigente`. Em produção, 5 delas estão vazias e não há hoje ninguém sem papel com linha própria: o furo era latente.
 
-As 8 funções: `email-crs-ajuste-lote` (e-mail ao fornecedor), `whatsapp-disparo-rota`, `whatsapp-status-pedido`, `omie-malha-sync`, `omie-nfe-reconcile`, `omie-pv-exclusao-reconciliar`, `picking-fila-omie`, `analytics-outbox-drain`. Nenhuma tela nem outra função as chama; todo cron usa o segredo de cron.
+As 8 funções: `email-crs-ajuste-lote` (e-mail ao fornecedor), `whatsapp-disparo-rota`, `whatsapp-status-pedido`, `omie-malha-sync`, `omie-nfe-reconcile`, `omie-pv-exclusao-reconciliar`, `picking-fila-omie`, `analytics-outbox-drain`. Nenhuma tela nem outra função as chama; os crons das 7 que têm cron usam o segredo de cron. `omie-malha-sync` não tem cron: é disparada à mão pelo SQL Editor, com o mesmo segredo.
 
 Em `fin_alertas` nenhum humano usou os botões até hoje: os 353 alertas encerrados foram encerrados pela máquina.
 
@@ -23,6 +23,13 @@ Em `fin_alertas` nenhum humano usou os botões até hoje: os 353 alertas encerra
 - **`dismissed_by` e `acknowledged_by` não são carimbados pelo servidor.** Um funcionário pode gravar o nome de outro ali. Fica fora deste lote.
 - **`whatsapp-disparo-rota` perde o "simular agora" para funcionário comum**, previsto no cabeçalho da função mas sem tela.
 - **Escrita das tabelas de tarefa:** as policies de escrita já exigem master ou dono; a trava de leitura também corta o UPDATE de quem não é equipe. Não foi criada trava de escrita própria.
+
+- **Visitante sem login nas 4 tabelas de tarefa** passa a receber erro de permissão em vez de lista vazia (a trava chama uma função que o visitante não executa). Continua fechado; é o mesmo comportamento das 10 tabelas do lote 10.
+- **O gate das 8 funções vem antes da sonda de versão**, como nas 3 do lote 11: funcionário comum não sonda a versão. A sonda oficial usa o segredo de cron e não muda.
+
+## Revisão independente
+
+Revisor adversarial em contexto separado (Fable), com leitura de produção: nenhum P0, P1 ou P2. Dos P3, entraram o aperto das duas postcondições (papel `public` na trava; escrita de bucket sem `employee`) e as duas notas acima. Codex segue pendente.
 
 ## Fora deste lote (não são a mesma classe)
 

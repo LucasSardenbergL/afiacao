@@ -50,7 +50,7 @@ BEGIN
                       'farmer_geracao_execucoes','farmer_geracao_vigente']) AS x(t)
    WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policies p
                       WHERE p.schemaname = 'public' AND p.tablename = x.t AND p.policyname = 'so_equipe_le'
-                        AND p.permissive = 'RESTRICTIVE' AND p.cmd = 'SELECT'
+                        AND p.permissive = 'RESTRICTIVE' AND p.cmd = 'SELECT' AND p.roles = '{public}'
                         AND p.qual ~ 'employee' AND p.qual ~ 'master')
       OR NOT (SELECT c.relrowsecurity FROM pg_catalog.pg_class c WHERE c.oid = ('public.' || x.t)::regclass);
   IF v_faltam IS NOT NULL THEN

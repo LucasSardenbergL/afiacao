@@ -38,7 +38,8 @@ BEGIN
     SELECT count(*) FILTER (WHERE p.cmd <> 'SELECT' AND p.roles <> '{service_role}'
                               AND coalesce(p.qual, '') || coalesce(p.with_check, '') ~ 'employee'),
            count(*) FILTER (WHERE p.cmd <> 'SELECT' AND p.roles <> '{service_role}'
-                              AND coalesce(p.qual, p.with_check) ~ 'master' AND coalesce(p.with_check, p.qual) ~ 'master'),
+                              AND coalesce(p.qual, p.with_check) ~ 'master' AND coalesce(p.with_check, p.qual) ~ 'master'
+                              AND coalesce(p.qual, '') || coalesce(p.with_check, '') !~ 'employee'),
            count(*) FILTER (WHERE p.cmd = 'SELECT' AND p.qual ~ 'employee')
       INTO v_ruins, v_boas, v_le
       FROM pg_catalog.pg_policies p
