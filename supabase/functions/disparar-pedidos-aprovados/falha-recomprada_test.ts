@@ -132,6 +132,7 @@ teste("disparo sem desfecho + recomprado: o Omie tem o PO ⇒ registra e avisa d
   igual([s.corpo.disparados, s.corpo.recompra_com_disparo_pendente, s.corpo.pedidos_novos], [1, 1, [777]], "resposta");
   const res = (s.log.metadata as { resultados: { erro: string }[] }).resultados[0];
   igual(res.erro.includes("#777") && res.erro.includes("compra em dobro"), true, "o log diz onde está a outra compra");
+  igual("so_consulta" in res, false, "disparo de verdade não se passa por consulta");
 });
 
 teste("disparo sem desfecho e SEM recompra ⇒ a recuperação de sempre segue", async () => {
@@ -158,7 +159,7 @@ teste("lerRecompra só libera com a linha do próprio pedido", () => {
 });
 
 const negou = () => json({ faultstring: "ERROR: Pedido não cadastrado para o Código de Integração [AFI-501] !" }, 500);
-const resultado = (s: Saida) => (s.log.metadata as { resultados: { status_final: string; aviso?: string; erro?: string }[] }).resultados[0];
+const resultado = (s: Saida) => (s.log.metadata as { resultados: { status_final: string; aviso?: string; erro?: string; so_consulta?: boolean }[] }).resultados[0];
 
 teste("o Omie NEGA o PO ⇒ encerra a pendência consultada e manda cancelar", async () => {
   encerrarResponde = () => json(true);
@@ -174,6 +175,7 @@ teste("negou, mas o banco não encerra (prazo) ou a RPC falha ⇒ pendência abe
     encerrarResponde = resp;
     const s = await clicar(travado, CLAIM, { so_consulta: true }, negou);
     igual([s.corpo.nao_disparados, s.corpo.recompra_com_disparo_pendente, s.corpo.recompra_aguarda_prazo, s.corpo.recompra_liberacao_falhou, s.leuItens], [1, 1, prazo, erro, false], "segue pendente, e o erro não se passa por prazo");
+    igual(resultado(s).so_consulta, true, "marcado como consulta: é o que tira o desfecho do e-mail de problema");
   }
   encerrarResponde = () => json(true);
 });
