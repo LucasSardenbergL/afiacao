@@ -32,3 +32,9 @@ Quando a telefonia voltar (última ligação em 09/06/2026): 4 avisos de `call_l
 ## Painel
 
 Por ordem do founder, 19 aceitos com motivo: os 17 de "Sem mudança" que não são correção e os 2 já corrigidos (`omie-sonda-recebimento`, `kb_documents`). Ficaram 10 ativos: os 3 deste lote (saem no próximo scan), 3 para 26/12 e 4 da telefonia.
+
+## Produção (2026-12-24)
+
+PR #4822 mergeado às 23:52Z. As 3 edges publicadas pela sessão (18 arquivos conferidos por sha256, sem edição do agente) e em `CONFERE` no ledger às 23:57Z: `reposicao-depara-sayerlack-auto` pelo relé OPTIONS (tentativa #2132), `cmc-snapshot-backfill` e `sinais-batch` pela sonda (#2133). Sem migration e sem Publish.
+
+`pendencias:pacote` lendo o ledger deixa de fora edge `NUNCA_ATESTADA`: recém-instrumentada precisa ser nomeada no comando.
