@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-25T00:21:27.550Z",
-  "sourceHead": "08ac792bb279a503ae2e27767bd7fdfc1c1b3a20",
+  "medidoEm": "2026-12-25T15:38:42.613Z",
+  "sourceHead": "0dbcca55bb89ed86fc951fabd873c71f8add8b01",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -11,19 +11,12 @@
   "audits": {
     "funcoes": {
       "script": "authz:funcoes:prod",
-      "exit": 1,
-      "resumo": "authz:funcoes:prod — 1 divergência(s) de EXECUTE. Ver scripts/authz-funcoes-fechadas.ts.",
-      "denominador": "🔎 authz:funcoes:prod — 107 definição(ões) lida(s) para 106 chave(s) da allowlist.",
+      "exit": 0,
+      "resumo": "✅ o EXECUTE de prod bate com o contrato nas 106 função(ões) da allowlist. ⚠️ 2 delas têm o fecho FORA do repo (fechadaPor=null) e portanto NÃO são vigiadas pelo CI: public.consolidar_demanda_sku, public.aplicar_sql.",
+      "denominador": "🔎 authz:funcoes:prod — 108 definição(ões) lida(s) para 106 chave(s) da allowlist.",
       "contratoFingerprint": "ea6947c6410b858e60b14544e7a2364bf360d5e531f013838353bae29903e400",
       "auditorFingerprint": "8971003ee5ae2343ff6129fe9569b7afb3b5cfd5bab5abed86c6e27520c8358f",
-      "achados": [
-        {
-          "id": "3b711161c9dade6b",
-          "linha": "❌ public.reposicao_encerrar_disparo_sem_po — [FUNCAO_AUSENTE_EM_PROD] public.reposicao_encerrar_disparo_sem_po está na allowlist e NÃO existe no banco — foi removida, renomeada, ou a allowlist ficou obsoleta.",
-          "primeiraVez": "2026-12-25",
-          "ultimaVez": "2026-12-25"
-        }
-      ]
+      "achados": []
     },
     "grants": {
       "script": "authz:grants:prod",
@@ -137,11 +130,17 @@
     "corpo": {
       "script": "deriva:corpo:prod",
       "exit": 1,
-      "resumo": "deriva-corpo — 2 divergência(s) em prod (2 SEM_PAR) — ver as linhas ❌",
-      "denominador": "🔎 deriva-corpo — 813 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@5c4435a7a (fetch ok) · prod 2026-12-25 00:22:02.827437Z",
+      "resumo": "deriva-corpo — 3 divergência(s) em prod (3 SEM_PAR) — ver as linhas ❌",
+      "denominador": "🔎 deriva-corpo — 813 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@bcdfce510 (fetch ok) · prod 2026-12-25 15:39:17.407456Z",
       "contratoFingerprint": "f6f2be9edb25393a61bb3895a5995c8aea9d23dd64b9104bb59dcc9df848169b",
       "auditorFingerprint": "7764343ba1885e8e089dbb3d983d58745313d0d5c10e5890cb624d1b8eb31af6",
       "achados": [
+        {
+          "id": "4a96e0585d34f4c5",
+          "linha": "❌ [SEM_PAR] sayerlack_retry_orfaos(): corpo que nenhuma das 1 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20260528040000_sayerlack_retry_motor.sql (xmin 20471451)",
+          "primeiraVez": "2026-12-25",
+          "ultimaVez": "2026-12-25"
+        },
         {
           "id": "0435630f15a49866",
           "linha": "❌ [SEM_PAR] claim_nfe_efetivacao_lock(uuid,timestamp with time zone,timestamp with time zone): corpo que nenhuma das 1 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20260704130000_claim_nfe_efetivacao_lock.sql (xmin 20093721)",
