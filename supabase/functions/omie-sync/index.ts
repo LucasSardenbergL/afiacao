@@ -1107,7 +1107,7 @@ async function alterarOrdemServicoOmie(
   }
 
 
-  const osParams: Record<string, unknown> = {
+  const osParams: Record<string, unknown> & { Cabecalho: Record<string, unknown> } = {
     Cabecalho: {
       nCodOS: nCodOS,
       cEtapa: etapaOmie,
@@ -1147,7 +1147,7 @@ async function alterarOrdemServicoOmie(
       .from("omie_ordens_servico")
       .update({
         status: "atualizado",
-        payload_enviado: chaveIncluida ? { ...osParams, Cabecalho: { ...(osParams.Cabecalho as Record<string, unknown>), cCodIntOS: chaveIncluida } } : osParams,
+        payload_enviado: chaveIncluida ? { ...osParams, Cabecalho: { ...osParams.Cabecalho, cCodIntOS: chaveIncluida } } : osParams,
         resposta_omie: result,
         updated_at: new Date().toISOString(),
       })

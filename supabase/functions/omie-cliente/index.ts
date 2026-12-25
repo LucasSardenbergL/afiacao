@@ -563,10 +563,10 @@ async function pesquisarClientes(query: string, pagina: number = 1): Promise<{ c
 function codigosComContatoVisivel(
   codigos: number[],
   chamadorId: string | null,
-  clienteDoChamador: SupabaseClient | null,
+  clienteDoChamador: LeitorCarteira | null,
 ): Promise<Set<number> | "todos"> {
-  const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-  return codigosVisiveisNaConta(admin as unknown as LeitorCarteira, clienteDoChamador as unknown as LeitorCarteira | null, chamadorId, "colacor_sc", codigos);
+  const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!) as unknown as LeitorCarteira;
+  return codigosVisiveisNaConta(admin, clienteDoChamador, chamadorId, "colacor_sc", codigos);
 }
 
 /** user_ids vinculados (mapa fresco, colacor_sc) a um código Omie; erro → `null` (não abre nada). */
@@ -774,7 +774,7 @@ Deno.serve(async (req) => {
         const visiveisBusca = await codigosComContatoVisivel(
           searchResult.clientes.map((c) => Number(c.codigo_cliente_omie || c.codigo_cliente)),
           chamadorId,
-          clienteDoChamador,
+          clienteDoChamador as unknown as LeitorCarteira | null,
         );
         result = {
           clientes: searchResult.clientes.map(c => aplicarVisibilidade({
@@ -881,7 +881,9 @@ Deno.serve(async (req) => {
 
         const clienteCompleto = await consultarClienteCompleto(codigo_cliente);
         if (clienteCompleto) {
-          const visiveisConsulta = await codigosComContatoVisivel([codigo_cliente], chamadorId, clienteDoChamador);
+          const visiveisConsulta = await codigosComContatoVisivel(
+            [codigo_cliente], chamadorId, clienteDoChamador as unknown as LeitorCarteira | null,
+          );
           let visivel: boolean | "endereco" = visiveisConsulta === "todos" || visiveisConsulta.has(codigo_cliente);
           // Exceção operacional (impressão do pedido): a RPC valida o staff, grava o ledger e devolve o
           // documento do cliente DO PEDIDO; só abre se for este cadastro Omie.
