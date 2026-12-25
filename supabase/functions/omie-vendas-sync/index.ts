@@ -9,7 +9,7 @@ import { buscarClienteEstrito, docDoPedido, erroDeIdentidadeDoPedido, type Lista
 import { gravarConfirmacao, linhaConfirmacao } from "./confirmacao-cadastro.ts";
 import { fantasiaParaExibicao, fontesDaRazaoFiscalVendas, razaoFiscalParaCadastro, razaoParaExibicao, razaoSemCpf, temCpfMascarado } from "../_shared/razao-fiscal.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
-import { codigosComContatoVisivel } from "../_shared/pii-carteira.ts";
+import { codigosComContatoVisivel, type LeitorCarteira } from "../_shared/pii-carteira.ts";
 import { decidirRevelacao, lerCodigoRevelar, mascararLinhaBusca } from "./pii-busca.ts";
 import { omieDateToIso, classifyOmieTransient, classifyPedidosPage, mensagemDaParada, gerarJanelasMensais } from "./pagination.ts";
 import { concluirSyncProdutos, erroComFalhasAcumuladas, type FalhasCatalogo, gravarPaginaCatalogo, novasFalhasCatalogo } from "./catalogo-gravacao.ts";
@@ -3154,7 +3154,7 @@ Deno.serve(async (req) => {
         const clientes = await listarClientesVendas(String(search), account);
         // Onda D 4b-3: PII só da carteira/cobertura do chamador (ou da gestão); cron/sem JWT → tudo mascarado.
         const visiveisBusca = await codigosComContatoVisivel(
-          supabaseAdmin, supabaseDoUsuario, userId, account, clientes.map((c) => Number(c.codigo_cliente)),
+          supabaseAdmin as unknown as LeitorCarteira, supabaseDoUsuario as unknown as LeitorCarteira | null, userId, account, clientes.map((c) => Number(c.codigo_cliente)),
         );
         result = {
           success: true,
@@ -3179,7 +3179,9 @@ Deno.serve(async (req) => {
           throw new Error("[revelar_cliente] cliente não encontrado na Omie");
         }
         const linha = linhaDaBusca(cadastro);
-        const visiveis = await codigosComContatoVisivel(supabaseAdmin, supabaseDoUsuario, userId, account, [codigo]);
+        const visiveis = await codigosComContatoVisivel(
+          supabaseAdmin as unknown as LeitorCarteira, supabaseDoUsuario as unknown as LeitorCarteira | null, userId, account, [codigo],
+        );
         const naCarteira = visiveis === "todos" || visiveis.has(codigo);
         let usuariosDoCodigo = new Set<string>();
         let linhasRpc: Array<{ customer_user_id?: string | null; document?: string | null; cnpj?: string | null }> = [];
@@ -3514,7 +3516,7 @@ Deno.serve(async (req) => {
           contexto: "criacao",
           codigoCliente: ident.codigo_cliente,
           parcela: parcelaCriacao,
-          items,
+          items: items as Parameters<typeof criarPedidoVenda>[4],
           userId,
         });
         // Trava de crédito Fase 2: bloqueia cliente com vencido 60+ sem exceção DESTE pedido.
@@ -4192,7 +4194,7 @@ Deno.serve(async (req) => {
           contexto: "edicao",
           codigoCliente: omieCodigoClienteEdit,
           parcela: parcelaEdicao,
-          items: editItems,
+          items: editItems as EditItemInput[],
           userId,
           // A revisão só grava se ESTA tentativa ainda está reservada (mesma transação): um save abandonado pela
           // tela não deixa revisão por cima da do save que o substituiu (Codex no diff).
@@ -4472,7 +4474,7 @@ Deno.serve(async (req) => {
 
           newDetForPayload.push({
             ide: { codigo_item_integracao: itemCode },
-            produto: { codigo_produto: item.omie_codigo_produto, quantidade: item.quantidade, valor_unitario: item.valor_unitario },
+            produto: { codigo_produto: item.omie_codigo_produto as number, quantidade: item.quantidade, valor_unitario: item.valor_unitario },
           });
         }
 

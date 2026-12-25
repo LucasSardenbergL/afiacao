@@ -1083,7 +1083,7 @@ async function alterarOrdemServicoOmie(
   // 2.2 · B4-pré: OS de recibo troca preço por INTENÇÃO gravada ANTES do HTTP (alteracao-os.ts). A troca pendente
   // anterior é reconciliada primeiro; o AlterarOS sai dos itens que a RPC CONFERIU com a base do servidor.
   const depsAlt = linhasDoRecibo !== null
-    ? depsAlteracaoOs(supabase, (pid) => callOmieApi("servicos/os/", "ConsultarOS", { nCodOS: pid }))
+    ? depsAlteracaoOs(supabase as unknown as Parameters<typeof depsAlteracaoOs>[0], (pid) => callOmieApi("servicos/os/", "ConsultarOS", { nCodOS: pid }))
     : null;
   let alteracaoId: string | null = null;
   let intencao: AlteracaoPendente | null = null;
@@ -1147,7 +1147,7 @@ async function alterarOrdemServicoOmie(
       .from("omie_ordens_servico")
       .update({
         status: "atualizado",
-        payload_enviado: chaveIncluida ? { ...osParams, Cabecalho: { ...osParams.Cabecalho, cCodIntOS: chaveIncluida } } : osParams,
+        payload_enviado: chaveIncluida ? { ...osParams, Cabecalho: { ...(osParams.Cabecalho as Record<string, unknown>), cCodIntOS: chaveIncluida } } : osParams,
         resposta_omie: result,
         updated_at: new Date().toISOString(),
       })

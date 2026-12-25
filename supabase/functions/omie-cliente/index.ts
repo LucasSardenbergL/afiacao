@@ -10,6 +10,7 @@ import { consistenciaVendedores } from "./vendedor.ts";
 import {
   aplicarVisibilidade,
   codigosComContatoVisivel as codigosVisiveisNaConta,
+  type LeitorCarteira,
   lerAcessoOperacional,
   pedidoEDesteCadastro,
 } from "../_shared/pii-carteira.ts";
@@ -565,7 +566,7 @@ function codigosComContatoVisivel(
   clienteDoChamador: SupabaseClient | null,
 ): Promise<Set<number> | "todos"> {
   const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-  return codigosVisiveisNaConta(admin, clienteDoChamador, chamadorId, "colacor_sc", codigos);
+  return codigosVisiveisNaConta(admin as unknown as LeitorCarteira, clienteDoChamador as unknown as LeitorCarteira | null, chamadorId, "colacor_sc", codigos);
 }
 
 /** user_ids vinculados (mapa fresco, colacor_sc) a um código Omie; erro → `null` (não abre nada). */
