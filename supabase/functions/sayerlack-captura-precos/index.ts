@@ -39,6 +39,7 @@ import { classificarPosLogin } from "../_shared/sayerlack-pos-login.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { obterSenhaPortal, redispararSeParada, solicitarRotacaoSenha } from "../_shared/sayerlack-credencial.ts";
 import { ESPERAR_LOADER_SUMIR } from "../_shared/sayerlack-portal-loader.ts";
+import { segurarWorker } from "../_shared/manter-vivo.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? Deno.env.get("VITE_SUPABASE_URL")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -1048,6 +1049,7 @@ Deno.serve(async (req) => {
   const runId = String((runRow as { id: string }).id);
   console.log(`[captura-precos] run ${runId} iniciado: modo=${modo} disparo=${disparo} alvo=${alvo.length} (${comDepara.length} com de-para)`);
 
+  const processar = async (): Promise<Response> => {
   try {
     // Browserless
     const tBrowserless = Date.now();
@@ -1265,4 +1267,11 @@ Deno.serve(async (req) => {
       .eq("id", runId);
     return jsonResponse(500, { ok: false, run_id: runId, erro });
   }
+  };
+
+  // O full leva ~250s e o gateway derruba a request aos 150s: sem o waitUntil o worker morria no meio, com o run
+  // preso em 'running' e nenhum preço gravado (5 de 5 fulls que passaram de 150s). A resposta segue só no fim.
+  const trabalho = processar();
+  if (!segurarWorker(trabalho)) console.warn(`[captura-precos] run ${runId}: waitUntil AUSENTE — worker não segurado (pode morrer aos 150s)`);
+  return await trabalho;
 });
