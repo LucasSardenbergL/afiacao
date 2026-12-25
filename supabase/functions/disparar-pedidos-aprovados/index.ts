@@ -315,6 +315,10 @@ interface ProcessResult {
   recompra_com_disparo_pendente?: boolean;
   // Idem, e o Omie NEGOU o PO: falta só o prazo para a pendência poder ser encerrada.
   recompra_aguarda_prazo?: boolean;
+  // Idem, o Omie NEGOU o PO, mas a RPC que encerra a pendência deu erro.
+  recompra_liberacao_falhou?: boolean;
+  // Pedido veio do "Conferir no Omie": quem clicou já lê o desfecho na tela (ver email-politica.ts).
+  so_consulta?: boolean;
   // Desfecho benigno explicado (ex.: portal Sayerlack fora do ar no fim de semana).
   aviso?: string;
 }
@@ -1008,10 +1012,12 @@ async function conciliarCanceladoNoPortalPorConsulta(
       result.aviso = `${base}: o Omie negou o PO (${negativa}) e a pendência foi encerrada. Nada foi criado; cancele este pedido.`;
       return result;
     }
-    if (!encErr && encerrou === false) result.recompra_aguarda_prazo = true;
+    const recusou = !encErr && encerrou === false;
+    if (recusou) result.recompra_aguarda_prazo = true;
+    else result.recompra_liberacao_falhou = true;
     result.status_final = "nao_disparado";
     result.erro = `${base}: o Omie negou o PO (${negativa}), mas a pendência não foi encerrada (${
-      encErr ? mensagemDeErro(encErr) ?? "erro sem mensagem" : "houve atividade nos últimos 15 minutos"
+      recusou ? "houve atividade nos últimos 15 minutos ou o pedido mudou" : mensagemDeErro(encErr) ?? "resposta sem veredito"
     }). Confira de novo em 15 minutos.`;
     return result;
   }
@@ -1118,6 +1124,54 @@ async function persistirDesfechoDoOmie(
       detalhe: `exceção na persistência (${mensagemDeErro(e) ?? "sem mensagem"})`,
     };
   }
+}
+
+/**
+ * Trava da compra em dobro: pedido em falha_envio cujos itens já estão em pedido mais novo não volta a ser enviado.
+ * `null` = pode seguir. Fail-CLOSED: sem resposta clara do banco, não envia.
+ * v1.24: roda TRÊS vezes — no início do run e de novo colada em cada efeito irreversível (envio ao portal, IncluirPedCompra).
+ * Entre a primeira e o efeito cabem minutos (pedidos anteriores do run, espera do portal), e a recompra pode nascer ali.
+ * Pedido que o portal já aceitou volta livre da RPC, de propósito: a compra já existe na fábrica e o PO tem de ser criado.
+ */
+async function barrarRecomprado(
+  db: SupabaseClient,
+  p: PedidoRow,
+  modo: "dry_run" | "producao",
+  parcial: Partial<ProcessResult> = {},
+): Promise<ProcessResult | null> {
+  if (p.status !== "falha_envio") return null;
+  const base = { ...parcial, pedido_id: p.id, fornecedor: p.fornecedor_nome, valor: p.valor_total, canal: p.canal_pedido ?? "—" };
+  const { data: linhas, error: recErr } = await db.rpc("reposicao_falha_recomprada", { p_pedido_ids: [p.id] });
+  let v: VereditoRecompra = recErr
+    ? { tipo: "nao_conferido", motivo: mensagemDeErro(recErr) ?? "sem mensagem" }
+    : lerRecompra(p.id, linhas);
+  if (v.tipo === "livre") return null;
+  if (v.tipo === "recomprado") {
+    // Disparo anterior sem desfecho: o Omie pode já ter este PO. Só CONSULTA — achou, registra; não achou, não cria.
+    const { data: pend, error: pendErr } = await db
+      .from("pedido_compra_sugerido").select("disparo_claim_em").eq("id", p.id).maybeSingle();
+    if (pendErr || !pend) {
+      v = { tipo: "nao_conferido", motivo: `não reli o pedido: ${pendErr?.message ?? "linha ausente"}` };
+    } else if (pend.disparo_claim_em) {
+      const r = await conciliarCanceladoNoPortalPorConsulta(
+        db, p.id, modo, getOmieCreds(p.empresa),
+        { ...base, status_final: "", pedidos_novos: v.pedidosNovos, recompra_com_disparo_pendente: true },
+        {}, String(pend.disparo_claim_em), "recomprado",
+      );
+      console.warn(`[disparar-pedidos] Pedido ${p.id}: ${r.erro ?? r.aviso}`);
+      return r;
+    }
+  }
+  const aviso = v.tipo === "recomprado"
+    ? mensagemRecomprado(v.pedidosNovos, v.skus)
+    : `Não disparado: não consegui conferir se os itens já estão em pedido mais novo (${v.motivo}). Tente de novo em alguns minutos.`;
+  console.warn(`[disparar-pedidos] Pedido ${p.id}: ${aviso}`);
+  return {
+    ...base,
+    status_final: v.tipo === "recomprado" ? "recomprado_em_outro_pedido" : "nao_disparado",
+    aviso,
+    ...(v.tipo === "recomprado" ? { pedidos_novos: v.pedidosNovos } : {}),
+  };
 }
 
 async function processarPedido(
@@ -1286,6 +1340,8 @@ async function processarPedido(
     let protocoloPortal: string | null = null;
     let transportadoraPortal: string | null = null;
     if (isSayerlackOben(pedido) && modo === "producao") {
+      const recompradoAntesDoPortal = await barrarRecomprado(db, pedido, modo, result);
+      if (recompradoAntesDoPortal) return recompradoAntesDoPortal;
       const portal = await iniciarEnvioPortalSayerlack(db, pedido.id);
       if (portal.state === "queued") {
         await db
@@ -1453,6 +1509,10 @@ async function processarPedido(
     }
 
     const param = { cabecalho_incluir, produtos_incluir };
+
+    // Última conferência da recompra, ANTES do claim: barrado aqui, não sobra pendência aberta para ninguém conciliar.
+    const recompradoAntesDoOmie = await barrarRecomprado(db, pedido, modo, result);
+    if (recompradoAntesDoOmie) return recompradoAntesDoOmie;
 
     // e.0 REIVINDICA o disparo (Cenário B). Daqui para frente a linha recusa cancelamento até o
     // desfecho registrado. Se o claim falhar, NADA vai ao Omie — é o único ponto do fluxo em que
@@ -2153,47 +2213,9 @@ Deno.serve(async (req: Request) => {
           seguir(p);
           continue;
         }
-        const { data: linhas, error: recErr } = await db.rpc("reposicao_falha_recomprada", { p_pedido_ids: [p.id] });
-        let v: VereditoRecompra = recErr
-          ? { tipo: "nao_conferido", motivo: mensagemDeErro(recErr) ?? "sem mensagem" }
-          : lerRecompra(p.id, linhas);
-        if (v.tipo === "livre") {
-          seguir(p);
-          continue;
-        }
-        if (v.tipo === "recomprado") {
-          // Disparo anterior sem desfecho: o Omie pode já ter este PO. Só CONSULTA — achou, registra; não achou, não cria.
-          const { data: pend, error: pendErr } = await db
-            .from("pedido_compra_sugerido").select("disparo_claim_em").eq("id", p.id).maybeSingle();
-          if (pendErr || !pend) {
-            v = { tipo: "nao_conferido", motivo: `não reli o pedido: ${pendErr?.message ?? "linha ausente"}` };
-          } else if (pend.disparo_claim_em) {
-            const r = await conciliarCanceladoNoPortalPorConsulta(
-              db, p.id, modo, getOmieCreds(empresa),
-              {
-                pedido_id: p.id, fornecedor: p.fornecedor_nome, status_final: "", valor: p.valor_total,
-                canal: p.canal_pedido ?? "—", pedidos_novos: v.pedidosNovos, recompra_com_disparo_pendente: true,
-              },
-              {}, String(pend.disparo_claim_em), "recomprado",
-            );
-            console.warn(`[disparar-pedidos] Pedido ${p.id}: ${r.erro ?? r.aviso}`);
-            barradosRecompra.push(r);
-            continue;
-          }
-        }
-        const aviso = v.tipo === "recomprado"
-          ? mensagemRecomprado(v.pedidosNovos, v.skus)
-          : `Não disparado: não consegui conferir se os itens já estão em pedido mais novo (${v.motivo}). Tente de novo em alguns minutos.`;
-        console.warn(`[disparar-pedidos] Pedido ${p.id}: ${aviso}`);
-        barradosRecompra.push({
-          pedido_id: p.id,
-          fornecedor: p.fornecedor_nome,
-          status_final: v.tipo === "recomprado" ? "recomprado_em_outro_pedido" : "nao_disparado",
-          valor: p.valor_total,
-          canal: p.canal_pedido ?? "—",
-          aviso,
-          ...(v.tipo === "recomprado" ? { pedidos_novos: v.pedidosNovos } : {}),
-        });
+        const barrado = await barrarRecomprado(db, p, modo, soConsulta ? { so_consulta: true } : {});
+        if (barrado) barradosRecompra.push(barrado);
+        else seguir(p);
       }
       aprovados = seguem;
     }
@@ -2536,6 +2558,7 @@ Deno.serve(async (req: Request) => {
         recompra_com_disparo_pendente: recompradosPendentes.length,
         // v1.23: dos pendentes, os que o Omie negou e ainda estão no prazo; e o "Conferir" que não achou mais recompra.
         recompra_aguarda_prazo: recompradosPendentes.filter((r) => r.recompra_aguarda_prazo).length,
+        recompra_liberacao_falhou: recompradosPendentes.filter((r) => r.recompra_liberacao_falhou).length,
         consulta_sem_recompra: resultados.filter((r) => r.status_final === "consulta_sem_recompra").length,
         pedidos_novos: [...recomprados, ...recompradosPendentes].flatMap((r) => r.pedidos_novos ?? []),
         expirados,

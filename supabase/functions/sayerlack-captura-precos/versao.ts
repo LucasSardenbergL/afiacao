@@ -44,8 +44,10 @@ export const respostaSonda = criarRespostaSonda("sayerlack-captura-precos");
  * preço cuja conta fecha para UMA embalagem.
  *
  * `v1.8-segura-worker`: a captura completa passa dos 150s do gateway; o waitUntil mantém o worker vivo até gravar.
+ *
+ * `v1.9-avisa-embalagem`: avisa por e-mail quando embalagem inativa no Omie volta ao portal mais barata que a comprada.
  */
-export const VERSAO = "v1.8-segura-worker";
+export const VERSAO = "v1.9-avisa-embalagem";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

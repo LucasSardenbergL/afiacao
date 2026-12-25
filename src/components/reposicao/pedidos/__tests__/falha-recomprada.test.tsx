@@ -96,8 +96,14 @@ describe('ação e resposta do disparo', () => {
   it('v1.23: o Omie negou mas falta o prazo, ou a recompra sumiu: nenhum dos dois manda cancelar', () => {
     const prazo = interpretarRespostaDisparo({ recompra_com_disparo_pendente: 1, recompra_aguarda_prazo: 1, nao_disparados: 1 }, 501);
     expect(prazo).toMatchObject({ tone: 'info', message: expect.stringContaining('Confira de novo') });
+    expect(prazo.message).toContain('ou o pedido mudou');
     const sumiu = interpretarRespostaDisparo({ consulta_sem_recompra: 1 }, 501);
     expect(sumiu).toMatchObject({ tone: 'info', message: expect.stringContaining('Nada foi enviado') });
+  });
+  it('v1.24: erro ao liberar é erro, e não diz que o Omie deixou de responder', () => {
+    const erro = interpretarRespostaDisparo({ recompra_com_disparo_pendente: 1, recompra_liberacao_falhou: 1, nao_disparados: 1 }, 501);
+    expect(erro).toMatchObject({ tone: 'error', message: expect.stringContaining('deu erro ao liberar o cancelamento') });
+    expect(erro.message).not.toMatch(/não confirmou|15 minutos/);
   });
 });
 

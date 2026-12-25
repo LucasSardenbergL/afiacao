@@ -340,3 +340,70 @@ export function classificarLinhasRascunho(
     desconhecidas,
   };
 }
+
+export interface PrecoEmbalagemDoRun {
+  grupo_id: string;
+  sku_codigo_omie: string;
+  sku_portal: string;
+  fator_para_base: number | null;
+  preco: number | null;
+  ativo_no_omie: boolean | null; // null = status desconhecido
+}
+
+export interface EmbalagemQueCompensa {
+  sku_codigo_omie: string;
+  sku_portal: string;
+  preco: number;
+  comprada_hoje: string; // sku_portal da embalagem ativa mais barata do grupo
+  custo_equivalente: number; // a MESMA quantidade comprada na embalagem ativa
+  economia: number;
+}
+
+// Embalagem INATIVA no Omie não é comprada pelo motor, mesmo mais barata: quem decide reativar é o founder
+// (pedido dele, 2026-12-25: a fábrica tira embalagem sem venda; "se voltar a aparecer e estiver mais barato,
+// me avisar"). Só entra com inatividade comprovada e contra embalagem comprovadamente ativa lida no mesmo run —
+// status ou preço ausente não vira aviso.
+export function embalagensInativasQueCompensam(precos: PrecoEmbalagemDoRun[]): EmbalagemQueCompensa[] {
+  const validos = precos.flatMap((p) => {
+    const preco = p.preco ?? NaN;
+    const fator = p.fator_para_base ?? NaN;
+    return Number.isFinite(preco) && preco > 0 && Number.isFinite(fator) && fator > 0 ? [{ ...p, preco, fator }] : [];
+  });
+  const saida: EmbalagemQueCompensa[] = [];
+  for (const inativa of validos.filter((p) => p.ativo_no_omie === false)) {
+    const ativas = validos.filter((p) => p.ativo_no_omie === true && p.grupo_id === inativa.grupo_id);
+    if (ativas.length === 0) continue;
+    const melhor = ativas.reduce((a, b) => (b.preco / b.fator < a.preco / a.fator ? b : a));
+    const custoEquivalente = (melhor.preco / melhor.fator) * inativa.fator;
+    const economia = Math.round((custoEquivalente - inativa.preco) * 100) / 100;
+    if (economia <= 0) continue; // empate até o centavo não é "mais barato"
+    saida.push({
+      sku_codigo_omie: inativa.sku_codigo_omie,
+      sku_portal: inativa.sku_portal,
+      preco: inativa.preco,
+      comprada_hoje: melhor.sku_portal,
+      custo_equivalente: Math.round(custoEquivalente * 100) / 100,
+      economia,
+    });
+  }
+  return saida.sort((a, b) => b.economia - a.economia);
+}
+
+export function textoAvisoEmbalagem(itens: EmbalagemQueCompensa[]): { titulo: string; mensagem: string } {
+  const rs = (n: number) => 'R$ ' + n.toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return {
+    titulo:
+      itens.length === 1
+        ? itens[0].sku_portal + ' voltou a compensar no portal Sayerlack'
+        : itens.length + ' embalagens voltaram a compensar no portal Sayerlack',
+    mensagem:
+      itens
+        .map(
+          (i) =>
+            i.sku_portal + ': ' + rs(i.preco) + '. A mesma quantidade em ' + i.comprada_hoje + ' sai por ' +
+            rs(i.custo_equivalente) + ' (economia de ' + rs(i.economia) + ').',
+        )
+        .join('\n') +
+      '\n\nEstas embalagens estão inativas no Omie, por isso o sistema segue comprando a outra. Para voltar a comprar, reative o item no Omie.',
+  };
+}

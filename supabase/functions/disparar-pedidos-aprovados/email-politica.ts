@@ -61,6 +61,8 @@ export interface ResultadoEmail {
   split_total?: number | null;
   // Barrado pelo gate de mínimo de faturamento (benigno: o motor re-sugere no ciclo seguinte).
   gate_minimo?: boolean;
+  // "Conferir no Omie": consulta pedida na tela, que já mostra o desfecho a quem clicou.
+  so_consulta?: boolean;
 }
 
 export interface PlanoEmailsDisparo {
@@ -82,8 +84,12 @@ export function ehImplantadoNaSayerlack(r: ResultadoEmail): boolean {
   return STATUS_FINAL_SUCESSO.has(r.status_final) && protocoloDe(r) !== null;
 }
 
-/** Desfecho que exige ação — exceto o barrado pelo mínimo de faturamento (benigno, #1222). */
+/**
+ * Desfecho que exige ação — exceto o barrado pelo mínimo de faturamento (benigno, #1222) e a consulta que nada criou
+ * (v1.24). `disparado_sem_registro` avisa mesmo vindo de consulta: o PO existe no Omie e o banco não o gravou.
+ */
 export function ehProblemaQueAvisa(r: ResultadoEmail): boolean {
+  if (r.so_consulta === true && r.status_final === "nao_disparado") return false;
   return STATUS_FINAL_PROBLEMA.has(r.status_final) && r.gate_minimo !== true;
 }
 
