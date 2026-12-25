@@ -729,6 +729,9 @@ acontecer, é ligar e provar uma porta que já existe, não construir do zero.
   simples, e **o Lucas decidiu em 2026-12-25 que o piloto finaliza todo pedido na tela de venda** (decisão 8).
   É o que a **v4** registra. Não verificado por ela: banco vivo, usabilidade de `/sales/new` no celular,
   `precoDeNascimento`, o comportamento do webhook em Coexistência.
+- **A v4 foi aprovada pelo Lucas no chat em 2026-12-25**, incluídas as três escolhas desta sessão: cota de IA por
+  variante para chamador de sistema, limiar proposto de passagem da Sombra e confirmação do cliente vindo de
+  escolha da equipe.
 - **A v4 não foi relida por revisor independente.** O Codex continua pendente (cota reabre 26/12/2026 18:50).
 - **A v3 foi aprovada pelo Lucas no chat em 2026-12-25**, ciente de que ela troca o clique por linha do preço de
   tabela pela paridade com a tela e de que só o dono resolve um envio pendente.
