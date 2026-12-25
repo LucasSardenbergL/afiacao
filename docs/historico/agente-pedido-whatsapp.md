@@ -1,0 +1,48 @@
+# Agente de pedido por WhatsApp — diário de entregas
+
+Programa: `docs/superpowers/specs/2026-12-24-agente-pedido-venda-whatsapp-design.md` (spec v6) e
+`docs/superpowers/plans/2026-12-25-agente-pedido-whatsapp-f0-f1.md` (plano das fases F0 e F1). Uma entrada por
+fatia, na ordem em que foram entregues.
+
+## F0.1 — o expurgo passa a apagar o bruto do webhook pela data de recebimento (2026-12-25)
+
+**O que mudou.** `private.expurgar_conteudo_conversas` apagava `whatsapp_webhook_events` só quando a marca de
+processamento estava preenchida, e nenhum escritor a preenche para o WhatsApp (a edge `whatsapp-inbound` só
+insere o payload). Agora o corte é `received_at < corte`, e mais nada mudou na função.
+Migration `20261225175400_expurgo_bruto_whatsapp_por_recebimento.sql`; prova `db/test-expurgo-bruto-whatsapp.sh`
+(20 asserts, cadastrada em `db/nucleo-ci.d/`).
+
+**Evidência do defeito.** Produção, 2026-12-25 20:51 UTC, por `psql-ro`: 1 linha no bruto, recebida em
+2026-05-30, sem marca, que o cron diário `lgpd-expurgo-conversas-diario` (04:40) nunca apagou. A prova
+reproduz: contra o corpo anterior sobram `a,c,d` (a linha de 100 dias sem marca fica).
+
+**Leitores do bruto conferidos** (`git grep` na main e `pg_proc.prosrc` em produção):
+
+| Leitor | Lê linha com mais de 90 dias? |
+|---|---|
+| `private.expurgar_conteudo_conversas` | é o próprio expurgo |
+| `public.whatsapp_inbound_reconciliar` | não mais: conta o bruto na janela fixa da troca de edge, e a reconciliação já foi marcada (`inbound_reconciliado_em` = 2026-12-21). Reexecutá-la mais de 90 dias depois da troca subcontaria `trafego_na_troca`, mas não há motivo para reexecutar |
+| `whatsapp_inbound_itens(payload)` | função pura sobre o payload que recebe; não varre a tabela |
+| gatilho `trg_whatsapp_webhook_events_paradas` | só no INSERT |
+| `whatsapp_inbound_paradas.evento_id` | uuid solto, sem chave estrangeira (0 FKs de ou para o bruto em `pg_constraint`): a parada materializada sobrevive ao bruto apagado (assert `E2`) |
+
+Nenhuma tela, edge de leitura ou view consulta a tabela.
+
+**Limite conhecido, não resolvido aqui: retenção legal não alcança o bruto.** A tabela tem só `id`, `payload`,
+`received_at` e a marca; não há ligação com a conversa, e o expurgo nunca consultou `legal_hold` para ela. O
+conteúdo de uma conversa em retenção legal continua preservado em `whatsapp_messages` (assert `E4`), mas a
+cópia crua do payload sai em 90 dias. Fazer o bruto respeitar a retenção exigiria derivar o telefone do payload
+e casar com `whatsapp_conversations.phone_key` pelas variantes, dentro da rotina diária. Em 2026-12-25 havia 0
+conversas em retenção legal. Quem recriar a função na F1.1 decide se isso entra.
+
+**Lições de método (o que a prova ensinou a montar).**
+
+- A pós-condição de conteúdo (`prosrc` sem a condição antiga) aborta o apply da migration sabotada. Por isso a
+  falsificação do comportamento (`F1`) aplica o corpo sabotado **por cima** da migration já aplicada; sabotar
+  o arquivo prova outra camada (`F2`, a própria pós-condição). Uma sabotagem só, no arquivo, teria provado a
+  pós-condição e deixado o assert de comportamento sem teste.
+- "Exatamente um assert vermelho" não fecha quando a função devolve um contador do mesmo efeito: com a condição
+  antiga de volta ficam vermelhos `E1` (o que sobrou) e `E5` (o contador). A prova exige os dois vermelhos pelo
+  valor certo (`B=a,c,d`, `N=1`) e os outros três verdes na mesma base.
+
+**Próxima fatia que não depende do número fixo:** F0.3 (cota de IA para chamador de sistema).
