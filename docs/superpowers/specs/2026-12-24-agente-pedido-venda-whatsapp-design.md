@@ -1,6 +1,6 @@
 # Agente de pedido de venda por WhatsApp — Oben, Colacor e Colacor SC (design)
 
-> Desenho v3, 2026-12-24 (v1 e v2 REPROVADAS por dois pareceres adversariais independentes do Fable — 2 P0 e 8 P1, depois 1 P0 e 6 P1, todos de texto; §13). **Money-path.** Só desenho: nenhuma linha de código de produto nasce deste documento.
+> Desenho v4, 2026-12-25 (v1 e v2 REPROVADAS e v3 APROVADA COM RESSALVAS por três pareceres independentes do Fable; §13). **Na v4 o piloto finaliza todo pedido na tela de venda; a confirmação direta de §6.6 fica adiada.** **Money-path.** Só desenho: nenhuma linha de código de produto nasce deste documento.
 > 1ª entrega do programa "tirar do Omie o trabalho mais repetido" (combinado com o Lucas em 2026-12-24).
 > É o épico **E2 (pedido conversacional)** do programa Canal WhatsApp (`docs/historico/programa-canal-whatsapp.md`),
 > com o E1 (áudio → rascunho) embutido.
@@ -42,7 +42,11 @@ de venda**: o que se pede da pessoa é conferir e confirmar, nunca digitar.
    é sempre na tela. No máximo um aviso por entrada; a notificação do navegador continua como reserva.
    Custo estimado: cerca de R$ 0,035 por mensagem (tabela de terceiros, a conferir no painel da 360dialog), perto
    de R$ 37 por mês para duas pessoas no volume medido.
-8. Fora desta entrega, em sessões próprias: baixas/conciliação financeira; reposição dos 11 fornecedores; pontos
+8. **O piloto finaliza todo pedido na tela de venda** (2026-12-25, depois da segunda opinião do Fable). O
+   rascunho do agente abre `/sales/new` com o carrinho montado e a pessoa conclui por lá, com o preço, as travas
+   e o recibo que a tela já tem. O botão "confirmar" direto na tela do agente (§6.6) **não é construído agora**:
+   vira a fase F2b, só se a fricção medida na F2a justificar (§9).
+9. Fora desta entrega, em sessões próprias: baixas/conciliação financeira; reposição dos 11 fornecedores; pontos
    cegos de sincronização (entrega 4 do programa, que inclui as ordens de serviço da SC).
 
 ## 3. Suposições minhas (não foram decididas; derrubar antes de implementar)
@@ -141,9 +145,16 @@ para o lado de agir; ela não escreve nada fora do app.
 
 ### 6.3 Cliente
 
-- Via cliente: `whatsapp_cliente_do_telefone`, que só devolve cliente quando o telefone tem **um único** titular.
-  Telefone compartilhado é comum (19% dos clientes, `docs/agent/telefonia.md`): nesses casos e em telefone
-  desconhecido o cliente fica **vazio** e a pessoa escolhe. O agente nunca escolhe entre candidatos.
+- Via cliente: `whatsapp_cliente_do_telefone`. Até a v3 esta spec dizia que ela só devolve cliente com titular
+  único; **deixou de ser verdade em 24/12** (`20261224140000_whatsapp_escolha_e_aceite_na_linha.sql:76-110`, que
+  entrou na `main` depois da base desta spec): sem titular único, ela devolve o cliente que a equipe **escolheu**
+  para aquela linha, enquanto a escolha valer. Telefone compartilhado é comum (19% dos clientes,
+  `docs/agent/telefonia.md`), e ali quem pediu pode ser outro. Regras:
+  - o rascunho mostra a **origem** do cliente: "titular único" ou "escolha da equipe em <data>";
+  - na origem "escolha da equipe", o cliente vem preenchido mas **exige confirmação explícita** antes de liberar
+    "abrir na tela de venda";
+  - telefone desconhecido, ou compartilhado sem escolha vigente: cliente **vazio**, a pessoa escolhe.
+  O agente nunca escolhe entre candidatos.
 - O cliente no app é um `user_id` canônico. O cadastro do cliente em cada empresa **não** é decidido pelo agente:
   `criar_pedido` já deriva a identidade Omie pelo documento na conta do pedido e recusa quando é ausente, ambígua
   ou divergente. Cliente sem cadastro naquela empresa aparece no rascunho como pendência "sem cadastro nesta
@@ -251,6 +262,12 @@ nunca como saudável. É a do alvo e só aparece nessas linhas. O "último preç
 aparece com rótulo próprio, para não ser confundido com o praticado de 180 dias. Quem confirma nunca vê custo.
 
 ### 6.6 Confirmação
+
+> **Lido na v4.** A tela, a fila, o lado a lado e o aviso D0–D+2 descritos aqui valem desde a F2a. **Tudo o que
+> trata do botão "confirmar" que grava direto no Omie — RPC em rodadas, edge ignorando o corpo, ATP forçado,
+> volumes no recibo, marca `confirmado_no_agente` — é a F2b, adiada** (decisão 8). Na F2a a única ação que leva
+> ao Omie é "abrir na tela de venda" (§6.6.1). O texto da F2b fica registrado como ponto de partida, com os
+> problemas em aberto listados em §6.6.2; ele **não** está pronto para implementar.
 
 - Tela nova, fora das rotas congeladas (`/whatsapp`, `/rota`): proposta `/vendas/pedidos-whatsapp`. Só equipe.
   Tem de funcionar bem no celular: é por onde a Regina vai abrir o link do aviso.
@@ -373,7 +390,40 @@ As três travas de `submitOrder` que só existem no navegador:
 - modo cliente não vende Oben → não se aplica (só equipe confirma), e a RPC recusa quem não é equipe;
 - envelope de reenvio guardado no navegador → substituído pelo recibo e pelo elo único no banco.
 
-### 6.6.1 O que o agente não confirma: "abrir na tela de venda"
+### 6.6.1 "Abrir na tela de venda" — o caminho do piloto (F2a)
+
+**Na F2a todo rascunho de produto usa este caminho**, não só os casos listados abaixo. Motivo: é a única porta
+que existe e já roda, com o motor de preço nativo (`precoDeNascimento`, sem cópia no servidor nem teste de
+paridade), as travas de crédito e estoque como estão, e o recibo por conta estreando pelo fluxo para o qual foi
+desenhado. O que o agente tira da pessoa na F2a é ler a mensagem, achar o cliente, casar os produtos, separar por
+empresa e montar o carrinho; o que fica com ela é conferir e finalizar na tela que já conhece.
+
+O que a F2a precisa, e não mais que isto:
+
+- **Carrinho montado.** O rascunho × empresa abre `/sales/new` com cliente, itens e quantidades preenchidos. O
+  preço **nasce na tela**, pelo motor dela; o preço mostrado na fila do agente é só prévia e pode diferir (a
+  fila diz isso). Data combinada, observação e ordem de compra que o cliente mencionou chegam como sugestão a
+  aceitar, não preenchidas.
+- **Um rascunho × empresa por vez.** Pedido com Oben e Colacor são duas idas à tela; a fila mostra o que falta.
+- **A marca `finalizado_na_tela`** e o índice único, descritos abaixo.
+- **Rascunho abandonado.** Abrir a tela e não finalizar não prende o rascunho do agente: a marca só nasce no
+  insert da linha de `sales_orders`. Linha criada e nunca enviada (estado local de rascunho) aparece na fila do
+  agente como "aberto na tela, não enviado", com quem abriu; excluir essa linha em `/sales` libera o rascunho. O
+  índice único é **parcial em `deleted_at IS NULL`**.
+- **Erro de duplicata legível.** Hoje, se o insert bater no índice único da marca, `ensureSalesOrderRow` procura
+  por (checkout, conta), não acha e lança "a linha conflitante sumiu" (`idempotency.ts:164-173`). A mudança trata
+  a constraint da marca pelo nome e diz "este pedido do WhatsApp já foi aberto por <pessoa>".
+- **Celular.** A Regina abre o aviso no celular. **Não verificado:** como `/sales/new` se comporta em tela
+  pequena. É item da F0: testar a finalização de um pedido real pelo celular antes de ligar a F2a; se não servir,
+  o aviso leva à fila e a finalização fica para o computador.
+
+O que a F2a **não** constrói: RPC de confirmação, ramo novo em `criar_pedido`, ATP forçado, chaves novas em
+`condicoes`, extração de `precoPartida` para o servidor (a prévia de preço da fila pode usar a leitura simples do
+último praticado, rotulada como prévia), leitura própria do preço alvo de repasse (a tela de venda não o mostra
+hoje; ver §6.5.1 — na F2a ele aparece **só na fila**, como informação, se a leitura própria for barata; senão
+fica para a F2b).
+
+Os casos que **mesmo na F2b** continuam por este caminho:
 
 `submitOrder` faz no navegador mais do que as três travas acima. Em vez de reproduzir tudo no servidor, o rascunho
 que cair num destes casos **não tem botão de confirmar**; tem **"abrir na tela de venda"**, que leva o carrinho já
@@ -391,7 +441,9 @@ O pedido concluído assim continua contando como vindo do agente. **São duas ma
 escritor só (a v2 usava um elo único, e a regra "edge ignora o corpo" tiraria da tela de venda os volumes, a ordem
 de compra e os campos de tinta que os gates leem do corpo, `index.ts:3542-3549`):
 
-- **`confirmado_no_agente`** — gravada só pela RPC de confirmação. É a única que faz a edge ignorar o corpo e
+- **`confirmado_no_agente`** (só F2b) — gravada só pela RPC de confirmação, **com trigger que recusa a marca
+  vinda de qualquer outro escritor** e a coluna fora do grant de UPDATE: hoje o navegador insere em
+  `sales_orders` direto e o UPDATE é por lista de colunas (`20260724120000_authz_sales_orders_split_escrita_fu4.sql:147+`). É a única que faz a edge ignorar o corpo e
   forçar as travas (§6.6, item 3).
 - **`finalizado_na_tela`** — a referência ao rascunho do agente, gravada pelo insert da própria tela de venda
   (`ensureSalesOrderRow`, `src/services/orderSubmission/idempotency.ts:160-162`, mudança em `submitOrder`) e
@@ -406,6 +458,47 @@ mesmas obrigatoriedades da tela. **Nenhum deles vai ao pedido direto do modelo:*
 combinada, observação e ordem de compra extraídas da mensagem aparecem como "cliente mencionou" e só entram no
 pedido quando a pessoa as aceita (a data vira previsão de entrega e a observação e a ordem de compra vão para a
 nota fiscal). A decisão de prazo da Oben é registrada como a tela faz.
+
+### 6.6.2 Problemas em aberto da confirmação direta (F2b)
+
+Achados da segunda opinião sobre a v3, conferidos no código. Nenhum bloqueia a F2a; todos têm de estar
+resolvidos no desenho antes de a F2b começar.
+
+1. **Versão não vista.** As validações (versão, pendências, mensagem nova, preço) estão só na rodada 1; se a
+   rodada 1 devolve `indeterminado`, o cron pode reprocessar a entrada antes da rodada 2, que gravaria uma versão
+   que ninguém viu. O recibo não protege: trava só vendedor + titular e o envelope
+   (`20261211090000:91`; `20261208120000:158`). A rodada 2 tem de repetir todas as validações sob
+   `SELECT … FOR UPDATE` do rascunho e da entrada, e o cron tem de tomar o mesmo lock.
+2. **"Excluir e confirmar de novo" é beco sem saída.** Com chave fixa, `abrir_ou_retomar_rascunho` devolve o
+   mesmo envelope (`20261211090000:115-135`) e `preparar_envio` responde `vinculo_mudou` para a linha nova, sem
+   filtro de estado (`20261208120000:235-239`). A chave precisa de geração: `agente:<rascunho>:<empresa>:<n>`.
+3. **Confirmado e não enviado.** A rodada 2 commita a linha e o recibo `aberta`; quem envia é o navegador. Aba
+   fechada entre os dois deixa um pedido que parece feito e não está no Omie, e recibo `aberta` não gera aviso
+   (`20261211090000:145-157`). Falta o estado derivado "confirmado sem despacho há mais de N minutos", na fila e
+   no Sentinela.
+4. **Duplicata com duas pessoas.** Depois de 10 minutos o banco deixa excluir um envio sem conclusão, mesmo que
+   o Omie tenha criado o pedido num timeout; a reconfirmação pelo outro usa outra chave `PV_<id>` e o Omie
+   aceita. Ou o ramo de `resolver_recibo` para master (só consulta) vira pré-requisito, ou a F2b nasce com um
+   confirmador só.
+5. **Preço relido no banco.** `precoPartida` é TypeScript; uma RPC SQL não o chama. A linha do rascunho guardaria
+   o preço e os insumos da decisão (fonte, data do praticado, tabela, tier, multiplicador), e a RPC só confere
+   se algum insumo mudou, devolvendo ao motor TS, que continua único decisor. Falha de leitura do **tier** tem de
+   virar "sem leitura", não "tabela" (hoje cai calada em tabela, `useUnifiedOrder.ts:300-302`), e o "hoje" da
+   janela de 180 dias é fixado em São Paulo.
+6. **Alternativa de diff menor na edge.** Em vez de "ignorar o corpo e reler", a tela do agente monta o corpo a
+   partir do recibo e a edge **confere**: parcela do corpo = `condicoes.codigo_parcela` não vazia, e `atp_capaz`
+   obrigatório para a marca. Mesma garantia, menos ramos. Avaliar antes de escolher.
+7. Miúdos: `ja_enviado` com a mesma marca é "concluído", não exceção; `ciente_do_anterior` só limpa o motivo
+   `anterior_no_omie` (o `pendente_anterior` grava `pendente_em`, `20261211090000:161-166`), então a tabela
+   decisão → ação separa os dois; a previsão de entrega sai da **linha** (`index.ts:3690`), fora do recibo, e a
+   pessoa ainda pode alterá-la pelo navegador entre confirmar e enviar; chamar `recibo_visto` ao mostrar o
+   sucesso encerra o envelope de conta única e poupa o aviso na segunda confirmação
+   (`20261206230000_recibo_b1c_saidas_terminais_recomposicao.sql:197-207`).
+
+Correção de citação da v3: `dados_adicionais_nf` e `numero_pedido_cliente` não são enviados pela tela
+(`submitOrder.ts:443-444` só tem volumes e ordem de compra), e a observação vai para `obs_venda`
+(`index.ts:2573`), não para a nota fiscal. "Data de previsão igual a hoje" (§6.5) e "a data combinada vira
+previsão de entrega" (§6.6.1) são dois campos diferentes (`data_previsao` e `frete.previsao_entrega`).
 
 ### 6.7 Colacor SC — pronto para digitar
 
@@ -456,9 +549,16 @@ nota fiscal). A decisão de prazo da Oben é registrada como a tela faz.
   linha do rascunho, memória de de-para, lista de telefones de equipe, configuração e o registro de eventos (§8).
 - Linhas do rascunho em **tabela própria**, não em `jsonb`: preço, quantidade e produto são sinais de dinheiro e
   têm um único escritor por campo.
-- IA: Anthropic direto, `MODELO_PADRAO`, cache de prompt, tool-use, pelo helper `_shared/anthropic.ts`. O agente
-  tem identidade própria na cota (`ia_uso_limite`), dimensionada para o volume medido (cerca de 24 pedidos por dia
-  útil, mais as mensagens que não são pedido). Cota estourada falha fechada e cai na regra de §6.8.
+- IA: Anthropic direto, `MODELO_PADRAO`, cache de prompt, tool-use, pelo helper `_shared/anthropic.ts`. **A cota de
+  IA não serve ao agente como está:** o limite é por função, mas o consumo é por `(user_id, funcao)`, com
+  `user_id NOT NULL REFERENCES auth.users`, e `ia_consumir_cota` lança exceção para usuário nulo
+  (`20260803093000_ia_uso_cota.sql:50,141-142`; `_shared/ia-cota.ts:147`). Um cron não tem usuário e a cota falha
+  fechada: o agente nasceria sem ler nenhuma mensagem. **Pré-requisito da F1, minha escolha:** variante de cota
+  por função para chamador de sistema, em migration nova (aplicada pelo founder), em vez de criar um usuário de
+  serviço em `auth.users` — criar identidade é decisão do Lucas e não é necessária aqui. Dimensionada para o
+  volume medido (cerca de 24 pedidos por dia útil, mais as mensagens que não são pedido). O filtro de mensagem
+  velha (§6.1) roda **antes** de gastar cota, senão o histórico da Coexistência esgota o limite e pedido real
+  vira "não consegui ler". Cota estourada falha fechada e cai na regra de §6.8.
 
 ## 7. Segurança e LGPD
 
@@ -469,8 +569,10 @@ nota fiscal). A decisão de prazo da Oben é registrada como a tela faz.
 - **O bruto do webhook hoje não é expurgado.** O expurgo só apaga `whatsapp_webhook_events` com `processed_at`
   preenchido (`20261212200000_telefonia_prospects.sql:315-316`) e, no repositório, ninguém preenche essa coluna
   para o WhatsApp (a edge só insere o payload, `whatsapp-inbound/index.ts:342`). Com o agente ligado, o texto
-  integral do cliente e o telefone ficariam no bruto sem prazo. **Pré-requisito da F1:** o processamento passa a
-  marcar `processed_at`, ou o expurgo passa a cortar pela data de recebimento. (Conferido no repositório, não no
+  integral do cliente e o telefone ficariam no bruto sem prazo. **Pré-requisito da F1:** o expurgo passa a
+  cortar pela **data de recebimento** (`received_at`). A outra saída, marcar `processed_at`, mexeria na porta de
+  entrada, que §6.1 promete não mudar. O corte por data é seguro para o consentimento:
+  `whatsapp_inbound_paradas` não tem chave estrangeira para o bruto (`20261213120000_whatsapp_disparo_rota.sql:391-399`). (Conferido no repositório, não no
   banco vivo.)
 - **Retenção de 90 dias.** O conteúdo de `whatsapp_messages` já é expurgado pela rotina única
   `private.expurgar_conteudo_conversas`. Os campos novos que guardam conteúdo do cliente (trecho original de cada
@@ -485,6 +587,13 @@ nota fiscal). A decisão de prazo da Oben é registrada como a tela faz.
 - O conteúdo da mensagem é enviado a dois operadores externos para ser lido: Anthropic (texto e imagem) e o
   serviço de transcrição de áudio já usado pelo app. Quem implementa confere se o registro de operadores e a
   base legal já cobrem conteúdo de cliente vindo do WhatsApp (skills `lgpd-data-mapping` e `lgpd-audit`).
+- **Retenção legal.** O expurgo respeita o `legal_hold` da conversa (`20261212200000_telefonia_prospects.sql:309-313`);
+  os campos novos de conteúdo respeitam o mesmo.
+- **"Cancelar" tem dois sentidos neste número.** A mensagem "cancelar" sozinha é palavra de parada e revoga o
+  consentimento de marketing (`whatsapp-inbound/index.ts:116`). Com pedidos chegando pelo mesmo número, ela
+  também pode ser cancelamento de pedido. O agente **não muda** o tratamento de parada; mas toda mensagem de
+  cliente com pedido do agente de D0 a D+2 que contenha cancelamento ou alteração aparece na fila como
+  "cliente pediu para cancelar ou alterar", para uma pessoa decidir. O agente nunca cancela nem altera pedido.
 - Nenhum envio de marketing nasce daqui; opt-out e consentimento do canal não mudam.
 
 ## 8. Medição (nasce junto)
@@ -496,7 +605,8 @@ estado da entrada e do rascunho, com o que a pessoa corrigiu.
 |---|---|---|
 | Quanto do trabalho o agente tirou? | Pedidos com o **elo do agente** e `omie_pedido_id` preenchido (não pela coluna `origem`, que é texto livre). Separado em "confirmado no agente" e "finalizado na tela de venda" | Todos os pedidos de venda do período naquela empresa |
 | O agente acerta? | Linhas confirmadas sem correção | Linhas de rascunhos **decididos**. Linhas que a pessoa acrescentou são contadas à parte |
-| O agente perde pedido? | Entradas `nao_pedido` de cliente que teve pedido no Omie de D0 a D+2 | Entradas `nao_pedido` **com cliente resolvido**; as sem cliente são contadas à parte |
+| O agente perde pedido? | Entradas `nao_pedido` de cliente que teve pedido no Omie de D0 a D+2, **excluídas as cujo pedido da janela já pareia com outra entrada `pedido` do mesmo cliente** (o "obrigado" depois do pedido não é pedido perdido) | Entradas `nao_pedido` **com cliente resolvido**; as sem cliente são contadas à parte |
+| A tela de venda dá conta? (F2a) | Rascunhos abertos na tela e enviados ao Omie | Rascunhos abertos na tela. Mais: tempo entre abrir e enviar, e quantos foram abertos pelo celular |
 | A fila anda? | Rascunhos decididos em até 30 minutos úteis | Rascunhos criados |
 | O aumento sugerido pega? | Linhas confirmadas no preço alvo | Linhas em que havia preço alvo acima do preço proposto (só Oben) |
 | A SC é digitada? | Rascunhos SC marcados como digitados | Rascunhos SC criados |
@@ -509,6 +619,11 @@ estado da entrada e do rascunho, com o que a pessoa corrigiu.
 - Só entra no denominador o cliente com **exatamente um** conjunto de pedidos pareável na janela; zero ou
   ambíguo é contado à parte.
 - Compara produto, quantidade e empresa. Preço não entra: o agente não decide preço.
+- Linha que o agente deixou **pendente** (ambígua) conta como não acertada, em coluna própria; na Sombra ninguém
+  escolhe por ele.
+- Viés declarado: a amostra só cobre telefone com cliente resolvido.
+- **Limiar de passagem F1 → F2a** (proposta, a confirmar com o Lucas ao ler os números): pelo menos 100 entradas
+  pareadas e acerto por linha de 85% ou mais, com erro de empresa abaixo de 2%.
 
 **Detector posterior de duplicata.** Como o aviso de pedido recente é cego ao atraso da sincronização e ao pedido
 digitado depois da confirmação, um job compara, de D0 a D+2, pedidos do agente com outros pedidos do mesmo cliente
@@ -520,9 +635,10 @@ As consultas ficam versionadas junto com a entrega. A fase seguinte só começa 
 
 | Fase | O que liga | Sinal exigido para passar |
 |---|---|---|
-| **F0 — Pré-requisitos** | Número oficial ativo na 360dialog; decisão de descongelar a entrada do WhatsApp após 10/01/2027; conta da Regina; expurgo do bruto do webhook corrigido (§7) | Mensagem real de cliente gravada; **prova, com mensagens reais, de como chegam o eco do celular, o histórico e a mídia** |
+| **F0 — Pré-requisitos** | Número oficial ativo na 360dialog; decisão de descongelar a entrada do WhatsApp após 10/01/2027; conta da Regina (de equipe, o que já dá `cap_pedido_escrever`, `20260724120000:54-66`); expurgo do bruto do webhook corrigido (§7); **cota de IA para chamador de sistema (§6.9)**; **um pedido real finalizado em `/sales/new` pelo celular e outro pelo computador, com o desfecho do recibo lido** | Mensagem real de cliente gravada; **prova, com mensagens reais, de como chegam o eco do celular, o histórico e a mídia** |
 | **F1 — Sombra** | Agente monta rascunhos; **nenhum botão de confirmar**; ninguém muda a rotina. Só a via cliente | Comparação dos rascunhos com os pedidos que a pessoa digitou no Omie para o mesmo cliente: acerto por linha medido, com denominador |
-| **F2 — Confirmação (piloto)** | Confirmar e gravar para Oben e Colacor; SC pronta para digitar; lista de quem pode confirmar. **Começa com teto diário de pedidos**, porque o agente é a primeira carga real do recibo por conta (abaixo) | Parcela dos pedidos pelo agente e correções por linha, lidas na tabela de §8 |
+| **F2a — Piloto pela tela de venda** | "Abrir na tela de venda" para todo rascunho de Oben e Colacor (§6.6.1); SC pronta para digitar; lista de quem pode abrir. **Começa com teto diário de pedidos**, porque é a primeira carga real do recibo por conta (abaixo) | Parcela dos pedidos pelo agente, correções por linha e a linha "A tela de venda dá conta?" de §8 |
+| **F2b — Confirmação direta (condicional)** | O botão "confirmar" de §6.6. **Só se** a F2a mostrar, com número, que finalizar na tela é o gargalo (tempo entre abrir e enviar, abandono, uso pelo celular) | Desenho de §6.6.2 fechado e revisto antes; depois, os mesmos números de §8 |
 | F3 — fora desta spec | Gravar ordem de serviço da SC; resposta ao cliente | Entrega 4 do programa no ar e com uso medido |
 
 **O recibo por conta nunca rodou em produção.** Está ligado desde 2026-12-07, mas o cabeçalho da migration B12
@@ -531,7 +647,7 @@ primeiro uso real dessa porta. Antes da F2, ou alguns pedidos reais são enviado
 lido, ou o piloto assume que é a primeira carga e por isso nasce com teto diário e leitura de cada desfecho.
 
 Tudo nasce **dormente**: configuração com chave desligada, modo (`sombra` ou `confirmacao`) e lista de piloto, no
-padrão de `whatsapp_disparo_rota_config`.
+padrão de `whatsapp_disparo_rota_config`. O modo `confirmacao` corresponde à F2a; a F2b, se vier, ganha modo próprio.
 
 ## 10. Camadas de deploy e quem faz
 
@@ -606,6 +722,17 @@ acontecer, é ligar e provar uma porta que já existe, não construir do zero.
   - P2: onde mora de fato a janela de 180 dias; leitura de praticado própria para o servidor; faixa de margem
     com quatro valores; um envelope por empresa assumido; reenvio usa o recibo congelado; transportadora do
     cadastro; duas permissões.
+- **Segunda opinião do Fable sobre a v3 (2026-12-25), no lugar do Codex sem cota: APROVAR COM RESSALVAS.**
+  Nenhum P0; 7 P1, conferidos no código por esta sessão. Cinco deles são da confirmação direta e estão em
+  §6.6.2; os que valem em qualquer caminho entraram no texto: cota de IA sem usuário (§6.9), telefone
+  compartilhado com escolha da equipe (§6.3), "cancelar" (§7). Ela também recomendou começar pelo caminho mais
+  simples, e **o Lucas decidiu em 2026-12-25 que o piloto finaliza todo pedido na tela de venda** (decisão 8).
+  É o que a **v4** registra. Não verificado por ela: banco vivo, usabilidade de `/sales/new` no celular,
+  `precoDeNascimento`, o comportamento do webhook em Coexistência.
+- **A v4 foi aprovada pelo Lucas no chat em 2026-12-25**, incluídas as três escolhas desta sessão: cota de IA por
+  variante para chamador de sistema, limiar proposto de passagem da Sombra e confirmação do cliente vindo de
+  escolha da equipe.
+- **A v4 não foi relida por revisor independente.** O Codex continua pendente (cota reabre 26/12/2026 18:50).
 - **A v3 foi aprovada pelo Lucas no chat em 2026-12-25**, ciente de que ela troca o clique por linha do preço de
   tabela pela paridade com a tela e de que só o dono resolve um envio pendente.
 - **A v3 não foi relida por revisor independente.** Duas rodadas seguidas reprovaram no detalhe do contrato do
