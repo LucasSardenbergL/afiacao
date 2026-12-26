@@ -110,7 +110,7 @@
 
 ## Relay TURN (Fase 7, F3, PR 7.2 — Cloudflare Realtime TURN)
 
-- **Edge `telefonia-turn-creds`:** `authorizeCronOrStaff` + `userId` + ramal próprio (`vendor_sip_credentials`); sonda antes de qualquer efeito; `Cache-Control: no-store`. Sem `CLOUDFLARE_TURN_KEY_ID`/`CLOUDFLARE_TURN_KEY_API_TOKEN` → **503 `turn_nao_configurado`** (dormente). Filtro: só `stun:/turn:/turns:` em `*.cloudflare.com`, TURN sem credencial cai, exige `turns:` na 443.
+- **Edge `telefonia-turn-creds`:** `authorizeCronOrStaff` + `userId` + ramal próprio (`vendor_sip_credentials`); sonda antes de qualquer efeito; `Cache-Control: no-store`. Sem `CLOUDFLARE_TURN_KEY_ID`/`CLOUDFLARE_TURN_KEY_API_TOKEN` → **200 `ok:false` + `turn_nao_configurado`** (dormente; não-2xx faria o editor do Lovable acusar "O app encontrou um erro" em toda página). Filtro: só `stun:/turn:/turns:` em `*.cloudflare.com`, TURN sem credencial cai, exige `turns:` na 443.
 - **Front (`src/lib/call/ice-servidores.ts`):** TTL 12 h; só usa credencial com **≥ 3 h de vida** (a Cloudflare corta a alocação no vencimento e a ligação em curso não troca de credencial). Busca com teto de 1,5 s, **nunca bloqueia** a ligação: falhou → `SipClient.definirIceServers(null)` → STUN padrão. `supabase.functions.invoke` direto (o `invokeFunction` logaria o 503 dormente no Sentry).
 - **Quando busca:** boot (paralelo ao registro), entrante tocando, aba que volta ao primeiro plano, e antes de `makeCall`/`acceptIncoming` (em paralelo ao microfone/preroll).
 - **Sensores:** `telefonia.turn_indisponivel { codigo }` (1× por página) e `telefonia.ice_falhou { direcao, turn }` (1× por peer connection, cobre a ligação que nem chega a ter amostra de qualidade). Prova de uso do relay: `qualidade_audio->'rota'->>'local' = 'relay'`.

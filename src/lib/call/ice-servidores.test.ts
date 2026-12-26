@@ -26,6 +26,13 @@ describe('buscarIceServers', () => {
     expect(await buscarIceServers(com())).toEqual({ ok: false, codigo: 'rede' });
   });
 
+  it('edge dormente responde 200 com ok:false → código do corpo, não resposta_invalida', async () => {
+    expect(await buscarIceServers(async () => ({ data: { ok: false, codigo: 'turn_nao_configurado' }, error: null })))
+      .toEqual({ ok: false, codigo: 'turn_nao_configurado' });
+    expect(await buscarIceServers(async () => ({ data: { ok: false }, error: null })))
+      .toEqual({ ok: false, codigo: 'resposta_invalida' });
+  });
+
   it('lista vazia ou sem expiraEm → resposta_invalida', async () => {
     expect(await buscarIceServers(async () => ({ data: { iceServers: [], expiraEm: 'x' }, error: null })))
       .toEqual({ ok: false, codigo: 'resposta_invalida' });
