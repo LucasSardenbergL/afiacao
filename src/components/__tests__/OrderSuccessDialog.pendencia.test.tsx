@@ -77,3 +77,16 @@ describe('OrderSuccessDialog — Novo pedido', () => {
     expect(screen.queryByRole('button', { name: /novo pedido/i })).toBeNull();
   });
 });
+
+// Celular (2026-12-26): a janela passava da altura da tela e não rolava.
+describe('OrderSuccessDialog — cabe na tela do celular', () => {
+  it('tem altura máxima e rola', () => {
+    render(
+      <OrderSuccessDialog open onOpenChange={vi.fn()} customerName="Cliente X" items={[]} total={10}
+        orderNumbers={['PV 123']} onViewOrder={vi.fn()} onShare={vi.fn()} envioConfirmado />,
+    );
+    const c = screen.getByRole('dialog').classList;
+    expect(c.contains('max-h-[90dvh]')).toBe(true);
+    expect(c.contains('overflow-y-auto')).toBe(true);
+  });
+});

@@ -199,3 +199,13 @@ describe('ProductItemForm — cockpit ilegível NÃO pode virar silêncio', () =
     expect(await screen.findByText(AVISO)).toBeTruthy();
   });
 });
+
+// Celular (2026-12-26): "WFOB.7666 VERNIZ POLIURET…" não deixa conferir a base antes de adicionar.
+describe('ProductItemForm — nome do produto no celular', () => {
+  it('quebra linha na tela estreita; só corta de sm em diante', () => {
+    renderLista();
+    const c = screen.getByText('Lixa').classList;
+    expect(c.contains('truncate')).toBe(false);
+    expect(c.contains('sm:truncate')).toBe(true);
+  });
+});

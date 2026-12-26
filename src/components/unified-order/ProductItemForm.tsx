@@ -191,7 +191,7 @@ export function ProductItemForm({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex-1 min-w-0">
-                      <p className="text-xs font-medium truncate">{product.descricao}</p>
+                      <p className="text-xs font-medium break-words sm:truncate">{product.descricao}</p>
                       <div className="flex items-center gap-1 mt-0.5 flex-wrap">
                         <span className="text-[10px] text-muted-foreground font-mono">{product.codigo}</span>
                         {!product.ativo && <Badge variant="destructive" className="text-[9px] px-1 py-0">Inativo</Badge>}
