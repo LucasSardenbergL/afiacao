@@ -1,0 +1,58 @@
+# Agente de pedido, F0.4: `/sales/new` exige condição de pagamento? Serve pelo celular?
+
+Tarefa F0.4 do plano `docs/superpowers/plans/2026-12-25-agente-pedido-whatsapp-f0-f1.md` (spec §6.6.1 item 11 e
+§9). Só investigação: nenhuma linha da tela mudou. Linhas citadas conferidas na main `425124b02`, em 2026-12-26.
+
+## Conclusões
+
+1. **A tela exige condição: sim**, por empresa, para a equipe. A trava está só na tela: o hook, o `submitOrder` e
+   a edge aceitam vazio, e a edge troca vazio por `"999"` ("A Vista"). O item 11 da spec, que condicionava a F2a a
+   essa exigência, está atendido para o botão "Enviar pedido" de `/sales/new`.
+2. **A finalização pelo celular serve: PENDENTE.** Depende dos dois pedidos reais do founder (abaixo).
+
+## 1. Condição de pagamento, por empresa
+
+| Camada | Barra o envio sem condição? | Evidência |
+|---|---|---|
+| Botão "Enviar pedido" | **Sim, por conta** | `src/components/unified-order/motivos-envio.ts:102-113`: com item da Oben e sem parcela Oben, ou item da Colacor e sem parcela Colacor, entra o motivo `sem_condicao` ("Escolha a condição de pagamento (Oben e Colacor)"). `envioBloqueado` (`:119-121`) desabilita o botão em `BarraEnvioPedido.tsx:34-35,73`, com o motivo escrito embaixo (`:88-93`) |
+| "Enviar pedido agora" (volta da conexão) | **Sim** | mesma entrada e mesma função: `src/pages/UnifiedOrder.tsx:620-632,667` |
+| Quem é obrigado | equipe | `exigeCondicao: !isCustomerMode` (`UnifiedOrder.tsx:629`); o autoatendimento não escolhe condição |
+| Hook `submitOrder` | Não | `src/hooks/useUnifiedOrder.ts:1115-1123` só barra quando a lista do Omie degradou e a condição do cliente sumiu dela; não testa parcela vazia |
+| Serviço `submitOrder` | Não | os guards iniciais (`src/services/orderSubmission/submitOrder.ts:145-263`) cobrem carrinho, cliente, preço, identidade e item ativo. A parcela segue como `\|\| null` no recibo (`:421` Oben, `:604` Colacor) e crua no corpo (`:442`, `:627`) |
+| Edge `criar_pedido` | Não | `parcelaEfetiva` (`supabase/functions/omie-vendas-sync/revisao-credito.ts:41-50`) devolve `"999"`, origem `default_999`; chamada em `index.ts:3512` |
+
+A exigência nasceu no PR #4086 (2026-11-21), com teste em
+`src/components/unified-order/__tests__/motivos-envio.test.ts`. A spec dizia "não achamos exigência na tela" porque
+olhou o `submitOrder`, e a regra mora no componente da barra.
+
+### Achados (nenhum corrigido aqui)
+
+- **A1. A trava é só do botão.** Os reenvios do ATP (`useUnifiedOrder.ts:1433-1445`) chamam `submitOrder` direto. Na
+  prática só aparecem depois de um envio que já passou pelo botão, então não vi caminho real que chegue sem
+  condição. Mas um caminho novo que chame o hook não herda a exigência. Para a F2a: abrir pela tela e enviar pelo
+  botão está coberto; **não** criar atalho que chame `submitOrder` por fora.
+- **A2. "Converter em pedido" de orçamento sai sem condição.** `src/pages/SalesQuotes.tsx:166` não manda
+  `codigo_parcela`, então o pedido vai ao Omie como `"999"`. É caminho fora de `/sales/new`, e confirma a decisão da
+  spec de desligar o "Orçamento" na tela aberta pelo agente: sem isso, o rascunho do agente teria uma saída sem
+  condição.
+- **A3. Exigir não é conferir.** A última condição do cliente vem pré-selecionada
+  (`src/hooks/unifiedOrder/useCustomerSelection.ts:720-726`), e o botão acende sem ninguém tocar no campo. Se esse
+  código estiver inativo no Omie e a lista não estiver degradada, o campo mostra o rótulo vazio
+  (`CartSummaryBar.tsx:85,112-116`) e o envio segue liberado. Lido no código, não observado em uso.
+
+## 2. Pedidos reais (computador e celular)
+
+**Linha de base em produção, 2026-12-26, por `psql-ro`** (o papel ignora RLS, então zero é ausência):
+
+- `pedido_rascunho`: 0 linhas. `pedido_recibo_conta`: 0 linhas. O recibo por conta está ligado nos dois lados
+  (`private.recibo_por_conta_habilitado()` = `true`; `src/lib/pedido/recibo-por-conta-gate.ts:13`) e **nunca foi
+  exercitado**: o primeiro pedido do teste será a primeira carga real dele.
+- `sales_orders` com `checkout_id` (feitos pela tela): 3 em toda a história, todos Oben, o último em 2026-11-21,
+  anterior ao recibo. Desses, 2 estão excluídos.
+- Ledger `novo_pedido.*` (`analytics_outbox`): 1 evento `iniciado` (2026-12-22) e nenhum de envio. A tabela tem
+  purga (`purgar_em`), então isto não prova ausência de uso; a prova são as duas linhas acima.
+
+| Teste | Data | Contas | `sales_orders` | `pedido_rascunho` | Recibo | O que travou |
+|---|---|---|---|---|---|---|
+| Computador | PENDENTE | | | | | |
+| Celular | PENDENTE | | | | | |
