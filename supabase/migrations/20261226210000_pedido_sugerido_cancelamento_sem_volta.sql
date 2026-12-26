@@ -5,7 +5,8 @@
 -- 2. Tirar um pedido de cancelad% e cancelar de novo trocava o carimbo original pelo de quem refez, sem evento.
 --
 -- Agora, em toda escrita de quem está LOGADO (o gatilho trg_carimba_cancelamento já existe; só o corpo da função muda):
---   • pedido cancelado não volta: UPDATE que o leve a um status não cancelado é recusado (P0001, [CANCEL-SEM-VOLTA]);
+--   • pedido cancelado não muda mais de status, nem para outro cancelad% (P0001, [CANCEL-SEM-VOLTA]). Isso inclui
+--     cancelar_pedido_sugerido num 'cancelado' legado, que antes trocava o rótulo e o carimbo;
 --   • justificativa_cancelamento só é gravada na entrada em cancelad%; depois fica como estava;
 --   • os quatro campos pós-disparo só são gravados na entrada em cancelad% com a porta de
 --     corrigir_cancelamento_pos_disparo aberta para ESTE pedido (GUC app.correcao_cancelamento_pos_disparo = id); nela,
@@ -26,7 +27,7 @@ DECLARE
   v_md5 text := (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('private.pedido_sugerido_carimba_cancelamento()'));
 BEGIN
   -- Corpo da 20261226030100 (o que está em prod) ou o desta migration (reaplicação). Outro corpo = alguém evoluiu a função.
-  IF v_md5 IS NULL OR v_md5 NOT IN ('4b8c0eb166be1dbbe715fa2b2cbdeb69', 'c34f56f9dca0fca9e0a887a67121571d') THEN
+  IF v_md5 IS NULL OR v_md5 NOT IN ('4b8c0eb166be1dbbe715fa2b2cbdeb69', 'f06975b99cf6f6a6a4bcc317e0bffc87') THEN
     RAISE EXCEPTION 'PRE: pedido_sugerido_carimba_cancelamento com corpo inesperado (md5 %)', COALESCE(v_md5, 'ausente');
   END IF;
 END
@@ -50,8 +51,9 @@ BEGIN
     v_era := COALESCE(OLD.status LIKE 'cancelad%', false);
   END IF;
 
-  -- Cancelado é final: voltar e cancelar de novo apagaria quem cancelou primeiro.
-  IF v_era AND NOT v_fica THEN
+  -- Cancelado é final: voltar e cancelar de novo apagaria quem cancelou primeiro, e trocar só o rótulo (o legado
+  -- 'cancelado' por 'cancelado_humano') daria ok a um cancelamento cujo motivo não foi gravado.
+  IF v_era AND NEW.status IS DISTINCT FROM OLD.status THEN
     RAISE EXCEPTION '[CANCEL-SEM-VOLTA] pedido % esta em "%" e nao volta para "%": cancelamento e final. Gere um pedido novo.',
       OLD.id, OLD.status, NEW.status USING ERRCODE = 'P0001';
   END IF;
@@ -104,7 +106,7 @@ DECLARE
   v_src text := (SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('private.pedido_sugerido_carimba_cancelamento()'));
   r record;
 BEGIN
-  IF md5(v_src) IS DISTINCT FROM 'c34f56f9dca0fca9e0a887a67121571d' THEN
+  IF md5(v_src) IS DISTINCT FROM 'f06975b99cf6f6a6a4bcc317e0bffc87' THEN
     RAISE EXCEPTION 'POS: pedido_sugerido_carimba_cancelamento com corpo diferente do provado (md5 %)', md5(v_src);
   END IF;
   IF NOT (SELECT prosecdef FROM pg_proc WHERE oid = f)

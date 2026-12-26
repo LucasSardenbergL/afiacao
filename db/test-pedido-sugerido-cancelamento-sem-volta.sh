@@ -136,19 +136,28 @@ SQL
 
 # caso <nome> <uid|svc> <sql; a ÚLTIMA instrução devolve o retrato>  → acrescenta "nome|resultado" em $SAIDA. Transação desfeita.
 # Escrita que o banco recusa fora das recusas esperadas vira QUEBROU (sem depender do texto do erro, que muda com o locale).
+# Os casos de uma bateria vão numa conexão só. @@OK só sai se nenhuma instrução da transação falhou.
 caso() {
-  local nome="$1" uid="$2" sql="$3" out papel=authenticated
+  local uid="$2" papel=authenticated
   [ "$uid" = "svc" ] && { uid=""; papel=service_role; }
-  if out="$(P -qtA 2>/dev/null <<SQL
+  cat >> "$SAIDA.sql" <<SQL
+\echo @@$1
 BEGIN;
 SET LOCAL timezone = 'UTC';
 SELECT pg_catalog.set_config('request.jwt.claim.sub', '$uid', true), pg_catalog.set_config('request.jwt.claim.role', '$papel', true) \gset x_
 SET LOCAL ROLE $papel;
-$sql
+$3
+SELECT '@@OK';
 ROLLBACK;
 SQL
-)"; then :; else out="QUEBROU"; fi
-  echo "$nome|$(printf '%s' "$out" | tr '\n' ' ' | sed 's/ *$//')" >> "$SAIDA"
+}
+roda_casos() {
+  P -v ON_ERROR_STOP=0 -qtA -f "$SAIDA.sql" 2>/dev/null | awk '
+    function fecha() { if (nome != "") print nome "|" (ok ? out : "QUEBROU") }
+    $0 == "@@OK" { ok = 1; next }
+    /^@@/ { fecha(); nome = substr($0, 3); out = ""; ok = 0; next }
+    { out = out (out == "" ? "" : " ") $0 }
+    END { fecha() }' > "$SAIDA"
 }
 
 F="'2020-01-01 00:00+00'"
@@ -156,7 +165,7 @@ F="'2020-01-01 00:00+00'"
 rpc() { echo "SELECT CASE WHEN r ? 'error' THEN 'rpc=erro' ELSE 'rpc=' || COALESCE(r->>'status', '?') END FROM (SELECT $1 AS r) q;"; }
 
 bateria() {
-  SAIDA="$1"; : > "$SAIDA"
+  SAIDA="$1"; : > "$SAIDA"; : > "$SAIDA.sql"
   local up="UPDATE public.pedido_compra_sugerido SET" pos="cancelamento_pos_disparo_motivo = 'duplicidade_operacional', cancelamento_pos_disparo_evidencia = 'FALSA', cancelamento_pos_disparo_por = 'chefe@empresa.test', cancelamento_pos_disparo_em = $F"
   # ── cancelado é final para quem está logado ──
   caso volta_para_pendente       "$U" "SELECT public.t_tenta(\$t\$$up status = 'pendente_aprovacao' WHERE id = 2\$t\$); SELECT public.t_ped(2);"
@@ -166,7 +175,8 @@ bateria() {
   caso troca_justificativa       "$U" "$up justificativa_cancelamento = 'outra' WHERE id = 2; SELECT public.t_pos(2);"
   caso troca_pos_disparo         "$U" "$up $pos WHERE id = 6; SELECT public.t_pos(6);"
   caso apaga_pos_disparo         "$U" "$up cancelamento_pos_disparo_motivo = NULL, cancelamento_pos_disparo_evidencia = NULL, cancelamento_pos_disparo_por = NULL, cancelamento_pos_disparo_em = NULL WHERE id = 6; SELECT public.t_pos(6);"
-  caso legado_recancelado_rpc    "$U" "$(rpc "public.cancelar_pedido_sugerido(4, 'x', 'de novo')") SELECT public.t_ped(4) || ' ' || public.t_pos(4);"
+  caso legado_recancelado_rpc    "$U" "SELECT public.t_tenta(\$t\$SELECT public.cancelar_pedido_sugerido(4, 'x', 'de novo')\$t\$); SELECT public.t_ped(4) || ' ' || public.t_pos(4);"
+  caso troca_rotulo              "$U" "SELECT public.t_tenta(\$t\$$up status = 'cancelado_xyz' WHERE id = 2\$t\$); SELECT public.t_ped(2);"
   # ── campos fora do cancelamento ──
   caso pendente_recebe_pos       "$U" "$up $pos WHERE id = 1; SELECT public.t_pos(1);"
   caso pendente_recebe_just      "$U" "$up justificativa_cancelamento = 'antes da hora' WHERE id = 1; SELECT public.t_pos(1);"
@@ -188,6 +198,7 @@ $up status = 'cancelado_humano', $pos WHERE id = 1; SELECT public.t_ped(1) || ' 
   caso servidor_reabre           svc  "$up status = 'pendente_aprovacao' WHERE id = 2; SELECT public.t_ped(2);"
   caso servidor_grava_pos        svc  "$up justificativa_cancelamento = 'sistema', $pos WHERE id = 2; SELECT public.t_pos(2);"
   caso servidor_corrige          svc  "$(rpc "public.corrigir_cancelamento_pos_disparo(3, 'varredura', 'po_excluido_no_omie', 'PO-3 excluido', 'j')") SELECT public.t_ped(3) || ' ' || public.t_pos(3);"
+  roda_casos
 }
 
 cat > "$RODADA/esperado.txt" <<EOF
@@ -197,7 +208,8 @@ master_tambem_nao_volta|recusou:SEM-VOLTA cancelado_humano por=ana@empresa.test 
 troca_justificativa|just=duplicado pos=nulo/nula/nulo/nula
 troca_pos_disparo|just=erro pos=po_excluido_no_omie/PO-6/ana@empresa.test/semeada
 apaga_pos_disparo|just=erro pos=po_excluido_no_omie/PO-6/ana@empresa.test/semeada
-legado_recancelado_rpc|rpc=ok cancelado_humano por=sistema:dedup em=semeada just=legado pos=nulo/nula/nulo/nula
+legado_recancelado_rpc|recusou:SEM-VOLTA cancelado por=sistema:dedup em=semeada just=legado pos=nulo/nula/nulo/nula
+troca_rotulo|recusou:SEM-VOLTA cancelado_humano por=ana@empresa.test em=semeada
 pendente_recebe_pos|just=nula pos=nulo/nula/nulo/nula
 pendente_recebe_just|just=nula pos=nulo/nula/nulo/nula
 cancela_com_pos_forjado|cancelado_humano por=bia@empresa.test em=agora just=motivo pos=nulo/nula/nulo/nula
@@ -233,8 +245,9 @@ confere() {
   fi
 }
 
-VOLTA="volta_para_pendente volta_do_legado master_tambem_nao_volta"
-FURO="$VOLTA troca_justificativa troca_pos_disparo apaga_pos_disparo legado_recancelado_rpc pendente_recebe_pos pendente_recebe_just cancela_com_pos_forjado porta_de_outro_pedido cria_cancelado_com_pos cria_pendente_com_just master_corrige"
+ROTULO="legado_recancelado_rpc troca_rotulo"
+VOLTA="volta_para_pendente volta_do_legado master_tambem_nao_volta $ROTULO"
+FURO="$VOLTA troca_justificativa troca_pos_disparo apaga_pos_disparo pendente_recebe_pos pendente_recebe_just cancela_com_pos_forjado porta_de_outro_pedido cria_cancelado_com_pos cria_pendente_com_just master_corrige"
 
 P -q --single-transaction -f "$BASE" >/dev/null
 echo "── ANTES: produção ──"
@@ -281,19 +294,20 @@ sabota() {
   P -q -f "$RODADA/orig.sql" >/dev/null
 }
 echo "── SABOTAGENS (cada uma deve deixar vermelhos só os casos dela) ──"
-sabota "S1 sem o veto da volta" "s/IF v_era AND NOT v_fica THEN/IF false THEN/" "$VOLTA"
-sabota "S2 veto vale para qualquer saida de status" "s/IF v_era AND NOT v_fica THEN/IF TG_OP = 'UPDATE' AND NEW.status <> OLD.status AND NOT v_fica THEN/" "pendente_segue_o_fluxo"
-sabota "S3 nao congela a justificativa" "s/NEW.justificativa_cancelamento := OLD.justificativa_cancelamento;/NULL;/" "troca_justificativa legado_recancelado_rpc pendente_recebe_just"
+sabota "S1 sem o veto da volta" "s/IF v_era AND NEW.status IS DISTINCT FROM OLD.status THEN/IF false THEN/" "$VOLTA"
+sabota "S2 veto vale para qualquer saida de status" "s/IF v_era AND NEW.status IS DISTINCT FROM OLD.status THEN/IF TG_OP = 'UPDATE' AND NEW.status <> OLD.status AND NOT v_fica THEN/" "pendente_segue_o_fluxo"
+sabota "S3 nao congela a justificativa" "s/NEW.justificativa_cancelamento := OLD.justificativa_cancelamento;/NULL;/" "troca_justificativa pendente_recebe_just"
 sabota "S4 nao zera a justificativa na criacao" "s/NEW.justificativa_cancelamento := NULL;/NULL;/" "cria_pendente_com_just"
 sabota "S5 nao congela o autor pos-disparo" "s/NEW.cancelamento_pos_disparo_por := OLD.cancelamento_pos_disparo_por;/NULL;/" "troca_pos_disparo apaga_pos_disparo pendente_recebe_pos cancela_com_pos_forjado porta_de_outro_pedido"
 sabota "S6 nao congela a data pos-disparo" "s/NEW.cancelamento_pos_disparo_em := OLD.cancelamento_pos_disparo_em;/NULL;/" "troca_pos_disparo apaga_pos_disparo pendente_recebe_pos cancela_com_pos_forjado porta_de_outro_pedido"
-sabota "S7 nao congela motivo e evidencia" "s/NEW.cancelamento_pos_disparo_\(motivo\|evidencia\) := OLD[^;]*;/NULL;/" "troca_pos_disparo apaga_pos_disparo pendente_recebe_pos cancela_com_pos_forjado porta_de_outro_pedido"
+sabota "S7 nao congela motivo e evidencia" "s/NEW.cancelamento_pos_disparo_[me][ov][a-z]* := OLD[^;]*;/NULL;/" "troca_pos_disparo apaga_pos_disparo pendente_recebe_pos cancela_com_pos_forjado porta_de_outro_pedido"
 sabota "S8 criacao aceita os campos pos-disparo" "s/NEW.cancelamento_pos_disparo_[a-z]* := NULL;/NULL;/" "cria_cancelado_com_pos"
 sabota "S9 porta aberta para qualquer pedido" "s/IS NOT DISTINCT FROM NEW.id::text THEN/IS NOT NULL THEN/" "porta_de_outro_pedido"
 sabota "S10 porta nunca reconhecida" "s/IS NOT DISTINCT FROM NEW.id::text THEN/= 'nunca' THEN/" "master_corrige"
 sabota "S11 autor pos-disparo vem do navegador" "s/NEW.cancelamento_pos_disparo_por := NEW.cancelado_por;/NULL;/" "master_corrige"
-sabota "S12 nao congela o carimbo original" "s/NEW.cancelado_por := OLD.cancelado_por;/NULL;/" "forja_autor_de_cancelado legado_recancelado_rpc"
+sabota "S12 nao congela o carimbo original" "s/NEW.cancelado_por := OLD.cancelado_por;/NULL;/" "forja_autor_de_cancelado"
 sabota "S13 prende tambem o servidor" "s/IF v_uid IS NULL THEN RETURN NEW; END IF;/NULL;/" "servidor_reabre servidor_grava_pos servidor_corrige"
+sabota "S14 troca de rotulo entre cancelados passa" "s/IF v_era AND NEW.status IS DISTINCT FROM OLD.status THEN/IF v_era AND NOT v_fica THEN/" "$ROTULO"
 
 echo "── restaura e reconfere ──"
 P -q --single-transaction -f "$MIG" >/dev/null

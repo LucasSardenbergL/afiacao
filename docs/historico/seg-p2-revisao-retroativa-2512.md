@@ -19,11 +19,23 @@ Provas PG17 (migration real, `LC_ALL=C` e `pt_BR.UTF-8`, sabotagem uma camada po
 - `fin_eventos_recorrentes` e `fin_categoria_dre_mapping` seguem com INSERT livre em mês fechado. No recorrente, `inicio` é início de vigência, não data do fato. As duas ficam como pergunta de produto ao founder.
 - Tirar o INSERT de logado em `margin_audit_log` foi aprovado pelo founder junto com a aplicação; só a edge `algorithm-a-audit` escreve lá.
 
-## Pendências (P2 do revisor adversarial, não corrigidos)
+## Segunda leva: os P2 que o revisor adversarial deixou no #4858
 
-1. `cancelamento_pos_disparo_por`/`_em` e `justificativa_cancelamento` de `pedido_compra_sugerido` continuam forjáveis por UPDATE direto, e o gatilho de incidente prefere `cancelamento_pos_disparo_por` ao campo carimbado.
-2. Sair de `cancelad*` e cancelar de novo troca o carimbo original pelo de quem refez. O autor novo é verdadeiro, mas o original some sem evento.
-3. Os logs ainda somem por `ON DELETE CASCADE` quando a equipe apaga o pai (`ai_decisions`, `user_tools`).
+Duas migrations, com aplicação em produção por `bun run db:aplicar` e aprovação do founder por migration.
+
+| Ponto | Antes | Agora | Migration |
+|---|---|---|---|
+| Campos do cancelamento pós-disparo e justificativa | Graváveis por UPDATE direto da equipe; o gatilho de incidente prefere `cancelamento_pos_disparo_por` | Só na entrada em `cancelad*`; os pós-disparo, só pela porta de `corrigir_cancelamento_pos_disparo`, com autor e data do servidor | `20261226210000` |
+| Sair de cancelado e cancelar de novo | Trocava o carimbo original pelo de quem refez | Quem está logado não muda mais o status de um pedido cancelado, nem para outro `cancelad*` (`[CANCEL-SEM-VOLTA]`) | `20261226210000` |
+| Log apagado junto com o pai | `ON DELETE CASCADE` em `ai_decision_audit_log` e `order_price_history` | `ON DELETE SET NULL`: a linha do log fica, sem a referência | `20261226210100` |
+
+`RESTRICT` foi descartado: `ai-ops-agent` apaga `ai_decisions` pendentes e a tela apaga `user_tools`. Provas: `db/test-pedido-sugerido-cancelamento-sem-volta.sh` e `db/test-seg-log-sobrevive-ao-pai.sh`, nos dois locales.
+
+## Pendências (não corrigidas)
+
+1. **Portão pós-disparo contornável em dois passos** (hipótese do revisor, por leitura): quem tem `cap_compras_escrever` leva um pedido `disparado` a `pendente_aprovacao` por UPDATE direto e depois o cancela pela RPC normal, sem motivo nem evidência. O autor gravado é o verdadeiro. É anterior a esta leva.
+2. A equipe ainda pode apagar o pedido inteiro (`staff_pedido_compra_sugerido_delete`).
+3. Em `reposicao_cancelamento_pos_disparo_audit`, `executado_por` é texto do navegador; o uid real fica ao lado.
 4. A classe ampla das "125 tabelas" com histórico reescrevível pela equipe ficou fora do escopo.
 
 ## Lições

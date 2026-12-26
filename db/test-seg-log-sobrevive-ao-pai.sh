@@ -81,7 +81,7 @@ bateria() {
   caso servidor_purga        svc  "DELETE FROM public.ai_decisions WHERE status = 'pending';" "$RET1"
   caso dono_apaga_ferramenta "$U" "DELETE FROM public.user_tools WHERE id = '20000000-0000-0000-0000-000000000001';" "$RET2"
   caso log_direto_nao_apaga  "$U" "DELETE FROM public.order_price_history; DELETE FROM public.ai_decision_audit_log;" "$RET1 $RET2"
-  caso nada_apagado          "$U" "SELECT 1 \gset z_" "$RET1 $RET2"
+  caso nada_apagado          "$U" "SELECT 1 AS um \gset z_" "$RET1 $RET2"
 }
 cat > "$RODADA/esperado.txt" <<EOF
 equipe_apaga_decisao|2 soltas=1 datas=2
