@@ -8,10 +8,11 @@ Tarefa F0.4 do plano `docs/superpowers/plans/2026-12-25-agente-pedido-whatsapp-f
 1. **A tela exige condição: sim**, por empresa, para a equipe. A trava está só na tela: o hook, o `submitOrder` e
    a edge aceitam vazio, e a edge troca vazio por `"999"` ("A Vista"). O item 11 da spec, que condicionava a F2a a
    essa exigência, está atendido para o botão "Enviar pedido" de `/sales/new`.
-2. **A finalização pelo celular serve: sim.** Um pedido real saiu do celular, chegou ao Omie e o recibo foi
-   confirmado, passando no caminho pela trava de crédito e pela de estoque. O founder relatou que nada atrapalhou na
-   tela pequena; **nenhum defeito de tela pequena registrado**. Alcance da prova: 1 pedido, 1 item, só Oben, feito
-   pelo founder. Colacor, pedido nas duas empresas e uso pela Regina não foram exercitados.
+2. **A finalização pelo celular serve: sim, com defeito de layout.** Um pedido real saiu do celular, chegou ao Omie e o
+   recibo foi confirmado, passando no caminho pela trava de crédito e pela de estoque. O founder primeiro disse que
+   nada atrapalhou e depois corrigiu: **"no celular tem muito texto sobrepondo botões"** (achado A6). Alcance da
+   prova: 1 pedido, 1 item, só Oben, feito pelo founder. Colacor, pedido nas duas empresas e uso pela Regina não
+   foram exercitados.
 
 Os dois requisitos que a F0.4 devia responder estão atendidos. Antes de ligar a F2a, pesar os achados A4 e A5: ambos
 valem para qualquer aparelho.
@@ -98,3 +99,9 @@ tem de tocar em "Enviar pedido" outra vez (`src/pages/UnifiedOrder.tsx:989-991`)
   em vez de reusar o pendente (página recarregada, "repetir pedido" ou remontagem à mão). O servidor não barrou:
   um recibo `aberta` do mesmo cliente não impediu o pedido novo. Para a F2a, a fila precisa tratar "barrado e não
   reenviado" como estado próprio.
+
+- **A6. Texto sobrepondo botões na tela pequena.** Relato do founder, 2026-12-26, depois do teste. Não impediu o
+  envio. Pontos exatos: A DETALHAR (captura de tela).
+
+**Depois do teste:** o founder excluiu o rascunho órfão do A5; a linha `b3c0c62b` não existe mais em `sales_orders`
+(conferido 18:14:45 UTC). As duas vendas seguem com um PV cada.
