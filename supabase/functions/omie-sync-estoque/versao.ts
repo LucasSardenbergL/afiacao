@@ -73,8 +73,8 @@ export const respostaSonda = criarRespostaSonda("omie-sync-estoque");
  */
 // v1.10: PR(d) da baixa de PO — etapa desconhecida com saldo (ou sem itens legíveis) recusa o run (etapa-desconhecida.ts).
 // v1.11: membro de grupo com PO aberto AUSENTE do ListarPosEstoque ganha o par (físico 0, pendente) por INSERT … ON
-// CONFLICT DO NOTHING — sem linha, o motor contava o PO 0× depois de D−7 e o grupo recomprava (furo do #3969).
-export const VERSAO = "v1.11-membro-ausente-com-po";
+// CONFLICT DO NOTHING — sem linha, o motor contava o PO 0× depois de D−7 e o grupo recomprava (furo do #3969). v1.12: o ListarSaldoPendente (COLACOR) devolvia só o mapa `pendente`, e o chamador lia undefined no par; dormente, 0 SKU habilitado lá em 25/12/2026.
+export const VERSAO = "v1.12-saldo-pendente-devolve-o-par";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

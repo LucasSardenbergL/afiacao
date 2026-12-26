@@ -766,7 +766,7 @@ async function computePendenteViaSaldoPendente(
     pPag++;
   }
   console.log(`[omie-sync-estoque] ListarSaldoPendente: ${pendente.size} SKUs com entrada pendente.`);
-  return pendente;
+  return { pendente, pendenteMembros };
 }
 
 // O que vai para acoes_execucoes.detalhes num run que publicou: o relógio por fase e o desfecho ('completo' ou
