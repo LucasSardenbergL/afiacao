@@ -56,7 +56,7 @@ olhou o `submitOrder`, e a regra mora no componente da barra.
 
 | | Pedido 1 (`b3c0c62b`) | Pedido 2 (`b55e9be5`) |
 |---|---|---|
-| Aparelho | A CONFIRMAR com o founder | A CONFIRMAR com o founder |
+| Aparelho (dito pelo founder) | computador | celular |
 | Tela aberta → envio tentado | 17:57:48 → 17:58:54 | 17:59:42 → 18:00:04 |
 | Conta, itens, condição no recibo | Oben, 1 item, `T54` | Oben, 1 item, `T54` |
 | `sales_orders` | `rascunho`, sem PV | `rascunho`, sem PV |
@@ -72,3 +72,11 @@ tem de tocar em "Enviar pedido" outra vez (`src/pages/UnifiedOrder.tsx:989-991`)
 
 - **A4. Pedido liberado e parado.** Depois da exceção, o pedido fica em `rascunho` com o recibo `aberta` até alguém
   reenviar. Na F2a é um lugar onde o pedido do agente pode parecer resolvido sem estar no Omie.
+
+**Segunda rodada, 2026-12-26 (UTC).**
+
+- **Celular (`b55e9be5`): finalizado.** Reenvio às 18:04:36 barrado por estoque (ATP); nova tentativa às 18:05:02;
+  despacho 18:05:08 → 18:05:14, desfecho `criado`. `sales_orders` = `enviado`, com PV no Omie e parcela `T54`;
+  `pedido_rascunho` = `encerrado`; recibo seq 1 `confirmada`, versão 3, `valor_observado` = `total_enviado`
+  (177,20), `resolvida_por` = `edge`. É o primeiro recibo por conta confirmado em produção.
+- **Computador (`b3c0c62b`):** PENDENTE, ainda `rascunho` às 18:06:47.
