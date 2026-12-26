@@ -68,7 +68,7 @@ export function OrderSuccessDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <div className="flex items-center gap-2 mb-2">
             {temBloqueio ? (

@@ -1216,6 +1216,7 @@ export const MODULOS: ModuloApp[] = [
       "src/components/__tests__/RequireFinanceiroAccess.test.tsx",
       "src/components/__tests__/RequireStaff.test.tsx",
       "src/components/__tests__/login-honra-destino.test.tsx",
+      "src/components/__tests__/VoiceServiceInput.toque.test.tsx",
       "src/contexts/__tests__/AuthContext.failsafe.test.tsx",
       "src/contexts/__tests__/AuthContext.signout-limpa-cache.test.tsx",
       "src/contexts/__tests__/DashboardPersonaContext.test.tsx",

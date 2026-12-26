@@ -74,3 +74,15 @@ describe('CartItemList — destaque de preço ≤ 0', () => {
     expect(container.querySelectorAll('[aria-invalid="true"]').length).toBe(0);
   });
 });
+
+// Celular (2026-12-26): com os botões de 44px na mesma linha, o campo de preço encolhia a ~26px
+// ("189." em vez de 189,50) e o total da linha saía do cartão, alargando a página.
+describe('CartItemList — linha de preço no toque', () => {
+  it('a linha quebra e o campo de preço tem largura mínima', () => {
+    const { getByTestId } = render(<CartItemList {...makeProps([prod(1250.9)])} />);
+    const linha = getByTestId('linha-preco');
+    expect(linha.classList.contains('[@media(pointer:coarse)]:flex-wrap')).toBe(true);
+    const preco = linha.querySelector('input[inputmode="decimal"][value="1250.9"]')!;
+    expect(preco.classList.contains('[@media(pointer:coarse)]:min-w-[5.5rem]')).toBe(true);
+  });
+});
