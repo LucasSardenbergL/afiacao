@@ -27,7 +27,8 @@ export const respostaSonda = criarRespostaSonda("omie-sync-metadados");
 // v1.5 (2026-12-13) — fetch do Omie com teto de relógio (`chamarComRelogio`) + retentativa da página em falha transitória: o socket pendurado matava o run em silêncio (incidente saúde-dados 13/12, products_metadados/colacor).
 // v1.4 (2026-11-21) — só re-empacota `_shared/zeramento-estoque.ts` (importa `avaliarCompletudeListagem`, que NÃO mudou): a trilha NULL do zeramento não roda aqui.
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.7-invalida-ausentes-na-abertura";
+// v1.8: só anotações de tipo (erros do build-errors.log do Lovable). O JavaScript gerado do index.ts é idêntico ao da anterior.
+export const VERSAO = "v1.8-so-tipos";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

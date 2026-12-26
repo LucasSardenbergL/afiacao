@@ -73,7 +73,8 @@ export const respostaSonda = criarRespostaSonda("omie-cliente");
  * virava 500 no `buscar_por_documento` e o cadastro de cliente novo travava na 1ª etapa; a
  * `pesquisar_clientes` sem resultado também dava 500 em vez de lista vazia.
  */
-export const VERSAO = "v1.17-documento-sem-resposta-publica";
+// v1.18: só anotações de tipo (erros do build-errors.log do Lovable). O JavaScript gerado do index.ts é idêntico ao da anterior.
+export const VERSAO = "v1.18-so-tipos";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

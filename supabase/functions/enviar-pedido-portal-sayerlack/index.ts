@@ -1829,8 +1829,16 @@ interface SkuFornecedorExternoRow {
   ativo: boolean | null;
 }
 
+/** O que o script do navegador manda em `evidence` e este arquivo lê pelo nome. */
+type EvidenciaPortal = Record<string, unknown> & {
+  erro?: string | null;
+  erroTipo?: string | null;
+  posLoginCheck?: { origemDivergente?: boolean } | null;
+};
+
 interface BrowserlessEnvelope {
-  evidence?: Record<string, unknown>;
+  protocolo?: string | null;
+  evidence?: EvidenciaPortal;
   elapsedMs?: number;
   preLoginScreenshotUrl?: string | null;
   portal_data_entrega?: string;
@@ -2327,7 +2335,7 @@ async function processarPedido(
   const envelope: BrowserlessEnvelope = (bResp?.data ?? (bResp as BrowserlessEnvelope | null) ?? {}) as BrowserlessEnvelope;
   const screenshotB64: string | null = bResp?.screenshot ?? null;
   const preLoginScreenshotB64: string | null = bResp?.preLoginScreenshot ?? null;
-  const evidence: Record<string, unknown> = (envelope?.evidence ?? {}) as Record<string, unknown>;
+  const evidence: EvidenciaPortal = (envelope?.evidence ?? {}) as EvidenciaPortal;
   // Sinal money-path: o clique de "Efetivar Pedido" foi disparado? `false`
   // EXPLÍCITO = prova de que nenhum pedido foi colocado; `undefined` (envelope
   // velho/parcial) = desconhecido → fail-closed (indeterminado). Substitui o
@@ -3181,7 +3189,7 @@ Deno.serve(async (req) => {
         { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 500 },
       );
     }
-    const claimedIds = new Set((claimedRows ?? []).map((r) => (r as { id: number }).id));
+    const claimedIds = new Set((claimedRows ?? []).map((r: unknown) => (r as { id: number }).id));
     const candidatosClaimed = candidatos.filter((c) => claimedIds.has(c.id));
     const jaEmVoo = candidatos.length - candidatosClaimed.length;
     if (jaEmVoo > 0) {
@@ -3247,7 +3255,7 @@ Deno.serve(async (req) => {
       { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 500 },
     );
   }
-  const claimedSyncIds = new Set((claimedSync ?? []).map((r) => (r as { id: number }).id));
+  const claimedSyncIds = new Set((claimedSync ?? []).map((r: unknown) => (r as { id: number }).id));
   const candidatosSync = candidatos.filter((c) => claimedSyncIds.has(c.id));
   const { detalhes, sucesso, falhasDef, falhasTmp, indeterminados } = await processCandidatos(supabase, candidatosSync, cred.senha);
 
