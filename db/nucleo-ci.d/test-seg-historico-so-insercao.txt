@@ -1,0 +1,5 @@
+# P2-C da revisão retroativa de 25/12 (20261226030200): logs (decisões de IA, farmer, histórico de preço) viram
+# só-inserção para a equipe; auditoria de margem perde o INSERT de logado; created_at/updated_at/autor do servidor no
+# cockpit, nos logs e em pedidos_programados_envios/_itens. 10 recusas de PRE/PÓS; 17 sabotagens (policy, gatilho e
+# corpo, uma por vez) com controle na mesma rodada.
+db/test-seg-historico-so-insercao.sh 30

@@ -46,7 +46,8 @@ export interface CandidatoProjetavel {
   cost_confidence: number;
   cost_ranking: number | null;
   assoc_score: number;
-  sim_score: number;
+  /** `null` = similaridade indisponível (disjuntor do cluster), não zero. */
+  sim_score: number | null;
   ctx_score: number;
   penalties: number;
   familia: string | null;
