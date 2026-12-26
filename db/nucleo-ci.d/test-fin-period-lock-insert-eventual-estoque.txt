@@ -1,0 +1,4 @@
+# P2-A da revisão retroativa de 25/12 (20261226010000): a trava de mês fechado passa a cobrir INSERT em
+# fin_eventos_eventuais e fin_estoque_valor (era o contorno do UPDATE/DELETE já travados); recorrentes e mapeamento do
+# DRE seguem livres, de propósito. 6 recusas de PRE/PÓS; 11 sabotagens com controle na mesma rodada.
+db/test-fin-period-lock-insert-eventual-estoque.sh 20
