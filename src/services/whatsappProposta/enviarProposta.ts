@@ -91,6 +91,7 @@ const MENSAGEM_PARADA = 'há mensagem recebida ainda não processada, e ela pode
 const TEXTO_RECUSA: ReadonlyMap<string, string> = new Map([
   ['prazo_divergente', DIA_VIROU],
   ['data_divergente', DIA_VIROU],
+  ['sem_entrega', 'não há entrega no dia prometido (feriado ou fim de semana) e nada foi enviado — recarregue a página'],
   ['proposta_incerta_em_voo', 'outra proposta a este cliente está sem confirmação de envio nas últimas 24 h — confira no WhatsApp dele antes de tentar de novo'],
   ['conversa_sem_cliente', 'a conversa deste telefone não está ligada a nenhum cliente — abra a conversa no WhatsApp e escolha o cliente'],
   ['conversa_divergente', 'o telefone de destino não é o desta conversa — recarregue a página e recote'],

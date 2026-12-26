@@ -316,6 +316,7 @@ for (const [nome, corpo, esperado] of [
   ["cap_meta", reserva("cap_meta"), [429, "cap_meta", undefined]],
   ["conflito_payload", reserva("conflito_payload"), [409, "conflito_payload", undefined]],
   ["vaga_recusada:prazo_divergente", reserva("vaga_recusada:prazo_divergente"), [409, "vaga_recusada", "prazo_divergente"]],
+  ["vaga_recusada:sem_entrega", reserva("vaga_recusada:sem_entrega"), [409, "vaga_recusada", "sem_entrega"]],
   ["duplicata", [{ resultado: "duplicata", send_id: SEND, status_existente: "sent", claim_token: null }], [409, "duplicate", undefined]],
   ["duas linhas", [...reserva("reservado"), ...reserva("reservado")], [500, "falha ao reservar envio", undefined]],
   ["reservado sem send_id", [{ ...reserva("reservado")[0], send_id: null }], [500, "falha ao reservar envio", undefined]],

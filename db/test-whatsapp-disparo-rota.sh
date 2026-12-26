@@ -227,8 +227,10 @@ SQL
 MIG="$REPO_ROOT/supabase/migrations/20261213120000_whatsapp_disparo_rota.sql"
 # follow-up: motivo próprio da virada do dia na reserva (WT432 ⇒ virada_do_dia), aplicada logo depois da do PR-6
 MIG_VIRADA="$REPO_ROOT/supabase/migrations/20261222030000_whatsapp_reserva_virada_do_dia.sql"
-# follow-up: o rótulo "amanhã (dd/mm)" só na véspera (a ÚLTIMA a recriar a reserva — é o corpo vivo)
+# follow-up: o rótulo "amanhã (dd/mm)" só na véspera
 MIG_AMANHA="$REPO_ROOT/supabase/migrations/20261222180000_whatsapp_amanha_so_na_vespera.sql"
+# follow-up: o 1-toque confere o calendário (a ÚLTIMA a recriar a reserva — é o corpo sob prova)
+MIG_CALENDARIO="$REPO_ROOT/supabase/migrations/20261224180000_whatsapp_manual_dia_sem_entrega.sql"
 QUIETO=0; PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); [ "$QUIETO" = 1 ] || echo "  ✅ $1"; }
 VERMELHOS=""  # rótulos dos asserts vermelhos do check em curso (a falsificação diz QUAL caiu, não só que "algo" caiu)
@@ -254,7 +256,7 @@ PRAZO="jsonb_build_array('Fulano', 'amanhã (' || to_char(date '$D', 'DD/MM') ||
 # BASE = o corpo VIVO em prod: a migration do PR-6 com a whatsapp_template_reservar da ÚLTIMA migration que a recria. Espelhar só
 # $MIG deixava o W20b (espera virada_do_dia) vermelho em TODA sabotagem de check_d4_snapshot — vermelho que não provava nada.
 BASE="$SAB/base.sql"
-python3 - "$MIG" "$MIG_AMANHA" "$BASE" <<'PY'
+python3 - "$MIG" "$MIG_CALENDARIO" "$BASE" <<'PY'
 import re, sys
 def bloco(t, arq):
     m = re.findall(r"CREATE OR REPLACE FUNCTION public\.whatsapp_template_reservar\(.*?AS (?P<q>\$\w*\$).*?(?P=q)\s*;", t, re.S)
@@ -262,7 +264,7 @@ def bloco(t, arq):
         sys.exit(f"base: {arq} tem {len(m)} definições da reserva (precisa 1)")
     return re.search(r"CREATE OR REPLACE FUNCTION public\.whatsapp_template_reservar\(.*?AS (?P<q>\$\w*\$).*?(?P=q)\s*;", t, re.S)
 mig, vir = (open(p, encoding="utf-8").read() for p in sys.argv[1:3])
-a, b = bloco(mig, "MIG"), bloco(vir, "MIG_AMANHA")
+a, b = bloco(mig, "MIG"), bloco(vir, "MIG_CALENDARIO")
 open(sys.argv[3], "w", encoding="utf-8").write(mig[:a.start()] + b.group(0) + mig[a.end():])
 PY
 espelho() { python3 - "${ORIGEM:-$BASE}" "$SAB/m.sql" "$1" "$2" <<'PY'
@@ -297,6 +299,13 @@ P -q -1 -f "$MIG_AMANHA" > "$SAB/am.log" 2>&1 || { bad "A0e migration do rótulo
 ok "A0e migration do rótulo 'amanhã' aplica sobre a da virada (PRE + corpo + PÓS)"
 if P -q -1 -f "$MIG_AMANHA" > "$SAB/am2.log" 2>&1; then ok "A0f re-aplicação da migration do rótulo idempotente"
 else bad "A0f re-aplicação do rótulo falhou: $(head -c 600 "$SAB/am2.log")"; fi
+P -q -1 -f "$MIG_CALENDARIO" > "$SAB/cal.log" 2>&1 || { bad "A0g migration do calendário falhou: $(grep -m3 -E 'ERROR|FALHOU' "$SAB/cal.log")"; exit 1; }
+ok "A0g migration do calendário no 1-toque aplica sobre a do rótulo (TRAVA + PRE + corpo + PÓS)"
+if P -q -1 -f "$MIG_CALENDARIO" > "$SAB/cal2.log" 2>&1; then ok "A0h re-aplicação da migration do calendário idempotente"
+else bad "A0h re-aplicação do calendário falhou: $(head -c 600 "$SAB/cal2.log")"; fi
+eq "A0i ACL: só service_role executa a reserva" \
+   "$(q "SELECT string_agg(r || '=' || has_function_privilege(r, 'public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', 'EXECUTE'), ',') FROM unnest(ARRAY['anon','authenticated','service_role']) r")" \
+   "anon=false,authenticated=false,service_role=true"
 
 # ══════════════════════════════════════════════════════════════════
 # ZONA 3 — SEEDS (base limpa por check)
@@ -1452,6 +1461,64 @@ prz() { q "SELECT ((clock_timestamp() AT TIME ZONE INTERVAL '$1 seconds')::date 
 tplp() { tpl "proposta:$C1:$1" "$K1" "+55$K1" proposta "$S" colacor_proposta_recompra "jsonb_build_array('Fulano', to_char(date '$1', 'DD/MM'), 'itens')"; }
 # tpla <data>: idem, com o rótulo 'amanhã (dd/mm)'
 tpla() { tpl "proposta:$C1:$1" "$K1" "+55$K1" proposta "$S" colacor_proposta_recompra "jsonb_build_array('Fulano', 'amanhã (' || to_char(date '$1', 'DD/MM') || ')', 'itens')"; }
+# prox <dow>: a próxima data com esse dia da semana, a partir de depois de amanhã (nunca depende do dia em que a prova roda)
+prox() { q "SELECT (date '$D' + 1 + (($1 - extract(dow FROM date '$D' + 1)::int + 7) % 7))::text"; }
+# agenda_prod: a FORMA da agenda de prod (psql-ro 24/12) — semanais de terça a sexta; as diárias numa linha weekday 0
+agenda_prod() { q "TRUNCATE public.route_schedule;
+  INSERT INTO public.route_schedule (weekday, city, is_daily) SELECT g, 'FORMIGA', false FROM generate_series(2, 5) g
+  UNION ALL VALUES (0, 'DIVINOPOLIS', true), (0, 'CARMO DO CAJURU', true)" >/dev/null; }
+feriado() { q "INSERT INTO public.route_calendar_override (data, cancela_rota) VALUES ('$1', ${2:-true})" >/dev/null; }
+sends() { q "SELECT count(*) FROM public.whatsapp_template_sends"; }
+teto_hoje() { q "SELECT COALESCE(sum(reservas), 0) FROM public.whatsapp_template_teto_diario"; }
+check_calendario_manual() { # a MESMA regra de semEntregaAmanha (route-schedule.ts), agora também no banco
+  local sab dom seg qua; sab=$(prox 6); dom=$(prox 0); seg=$(prox 1); qua=$(prox 3)
+  base; agenda_prod
+  eq "CAL1 sábado sem rota semanal ⇒ sem_entrega, nada reservado e teto intacto" "$(tplp "$sab")/$(sends)/$(teto_hoje)" "vaga_recusada:sem_entrega/0/0"
+  eq "CAL2 domingo (só as diárias na linha weekday 0) ⇒ sem_entrega" "$(tplp "$dom")/$(sends)" "vaga_recusada:sem_entrega/0"
+  eq "CAL3 controle: dia útil com rota ⇒ reservado" "$(tplp "$qua")" "reservado"
+  base; agenda_prod
+  eq "CAL4 controle: segunda sem rota semanal (as diárias entregam) ⇒ reservado" "$(tplp "$seg")" "reservado"
+  base; agenda_prod; feriado "$qua"
+  eq "CAL5 feriado em dia útil com rota ⇒ sem_entrega" "$(tplp "$qua")/$(sends)" "vaga_recusada:sem_entrega/0"
+  base; agenda_prod; feriado "$qua" false
+  eq "CAL6 controle: override que NÃO cancela ⇒ reservado" "$(tplp "$qua")" "reservado"
+  base; agenda_prod; feriado "$qua"
+  eq "CAL7 controle: o feriado é só do dia dele ⇒ a segunda segue reservando" "$(tplp "$seg")" "reservado"
+  base; agenda_prod; q "INSERT INTO public.route_schedule (weekday, city) VALUES (6, 'FORMIGA')" >/dev/null
+  eq "CAL8 sábado com rota semanal ATIVA ⇒ reservado" "$(tplp "$sab")" "reservado"
+  base; agenda_prod; q "INSERT INTO public.route_schedule (weekday, city, ativo) VALUES (6, 'FORMIGA', false)" >/dev/null
+  eq "CAL9 sábado com rota semanal INATIVA ⇒ sem_entrega" "$(tplp "$sab")" "vaga_recusada:sem_entrega"
+  base; agenda_prod; q "INSERT INTO public.route_schedule (weekday, city) VALUES (6, 'FORMIGA')" >/dev/null; feriado "$sab"
+  eq "CAL10 sábado com rota ativa, mas cancelado ⇒ sem_entrega" "$(tplp "$sab")" "vaga_recusada:sem_entrega"
+}
+check_calendario_reenvio() { # reenvio de recusa provada: o calendário vale também no retry, e a recusa desfaz o claim
+  local qua linha; qua=$(prox 3)
+  linha="SELECT status || '|' || retry_seguro || '|' || COALESCE(erro, '-') FROM public.whatsapp_template_sends"
+  base; agenda_prod; tplp "$qua" >/dev/null
+  q "UPDATE public.whatsapp_template_sends SET status = 'failed', retry_seguro = true, erro = 'recusa meta'" >/dev/null
+  feriado "$qua"
+  eq "CAL11 reenvio de recusa em dia que virou feriado ⇒ sem_entrega e a linha volta ao que era" \
+     "$(tplp "$qua")/$(q "$linha")/$(teto_hoje)" "vaga_recusada:sem_entrega/failed|true|recusa meta/1"
+  q "DELETE FROM public.route_calendar_override" >/dev/null
+  eq "CAL12 controle: sem o feriado, o MESMO reenvio passa na mesma linha" "$(tplp "$qua")/$(sends)/$(q "$linha")" "reservado/1/queued|false|-"
+}
+check_calendario_motor() { # o ramo do motor não muda: os motivos dele, não o novo
+  base; resv "$C1" >/dev/null
+  eq "CAL13 motor em dia com entrega ⇒ reservado" "$(motor_final "$C1")" "reservado"
+  base; resv "$C1" >/dev/null; feriado "$D"
+  eq "CAL14 motor em feriado ⇒ segue rota_cancelada" "$(motor_final "$C1")" "vaga_recusada:rota_cancelada"
+}
+check_calendario_espera() { # o feriado cadastrado DURANTE a espera pela trava do consentimento é visto
+  local qua pa pb out="$SAB/cal-espera.out"; qua=$(prox 3)
+  base; agenda_prod
+  ( P -q -c "BEGIN" -c "SELECT pg_advisory_xact_lock(hashtextextended('wa_consentimento:tel:ofertas:$K1', 0))" \
+       -c "SELECT pg_sleep(4)" -c "COMMIT" >/dev/null 2>&1 ) & pa=$!
+  ate_travado
+  ( tplp "$qua" > "$out" 2>&1 ) & pb=$!
+  sleep 1.2; feriado "$qua"
+  wait "$pa" || true; wait "$pb" || true
+  eq "CAL15 feriado cadastrado durante a espera pelas travas ⇒ sem_entrega" "$(cat "$out")" "vaga_recusada:sem_entrega"
+}
 check_d4_paridade() { # o MESMO arquivo-ouro do vitest (ocorrenciasDeParada): o trigger grava o que a edge registra
   base
   python3 - "$REPO_ROOT/db/fixtures/whatsapp-paradas-paridade.json" > "$SAB/par.sql" <<'PY'
@@ -1923,7 +1990,7 @@ check_d4_reconciliar() { # D4 §9.7: o reconciliar conta as ABERTAS (tráfego pe
   eq "D4.C2 controle: o founder resolve à mão ⇒ pronto" "$(q "SELECT r.pronto::text FROM public.whatsapp_inbound_reconciliar(now() - interval '30 minutes', true) r")" "true"
 }
 
-TODOS=(check_feliz check_chave check_default_desligado check_template check_piloto check_cap_dia check_cap_meta
+TODOS=(check_calendario_manual check_calendario_reenvio check_calendario_motor check_calendario_espera check_feliz check_chave check_default_desligado check_template check_piloto check_cap_dia check_cap_meta
        check_tier_fino check_consentimento check_cap_meta_distinto check_dup check_concorrencia check_acl check_rls check_supressao check_cadencia
        check_conversa check_linhas check_cron check_candidatos check_p0_canonica check_p0_compartilhado check_p0_vaga
        check_p0_tier_comum check_p0_corrida_comum check_cadencia_retry check_chave_telefone check_inbound
@@ -1972,8 +2039,8 @@ derruba() { q "DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_reservar(uui
                DROP FUNCTION IF EXISTS public.whatsapp_chave_telefone(text);
                DROP FUNCTION IF EXISTS public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid);" >/dev/null
             P -q -f "$VELHA"; }
-# restaura: os TRÊS arquivos reais, na ordem de prod
-restaura() { derruba; P -q -1 -f "$MIG" >/dev/null; P -q -1 -f "$MIG_VIRADA" >/dev/null; P -q -1 -f "$MIG_AMANHA" >/dev/null; }
+# restaura: os QUATRO arquivos reais, na ordem de prod
+restaura() { derruba; P -q -1 -f "$MIG" >/dev/null; P -q -1 -f "$MIG_VIRADA" >/dev/null; P -q -1 -f "$MIG_AMANHA" >/dev/null; P -q -1 -f "$MIG_CALENDARIO" >/dev/null; }
 # aplica_espelho: $SAB/m.sql sem o PÓS (o md5 do corpo sabotado não bate, por desenho) sobre o banco sem as funções
 aplica_espelho() {
   python3 - "$SAB/m.sql" <<'PY'
@@ -2602,6 +2669,30 @@ EXIGE=AM1 sabota "SB85 'amanhã' vale em qualquer data (corpo antigo)" check_pro
 EXIGE=AM4 sabota "SB86 conferência da véspera também no rótulo 'dd/mm'" check_proposta_cliente "               CASE WHEN p_body_params ->> 1 = 'amanhã (' || pg_catalog.to_char(v_data, 'DD/MM') || ')'" "               CASE WHEN true"
 EXIGE=AM2 sabota "SB87 só barra a entrega de hoje, não a de depois de amanhã" check_proposta_cliente "v_data <> (v_ref AT TIME ZONE 'America/Sao_Paulo')::date + 1 THEN" "v_data < (v_ref AT TIME ZONE 'America/Sao_Paulo')::date + 1 THEN"
 EXIGE=D4.W28b sabota "SB88 véspera medida pelo dia do INÍCIO, não pelo da decisão" check_d4_snapshot "AND v_data <> (v_ref AT TIME ZONE 'America/Sao_Paulo')::date + 1 THEN" "AND v_data <> v_hoje + 1 AND v_data <> (v_ref AT TIME ZONE 'America/Sao_Paulo')::date + 1 THEN"
+EXIGE=CAL5 sabota "SB89 1-toque ignora o dia cancelado" check_calendario_manual "                                       WHERE o.data = v_data AND o.cancela_rota IS TRUE)" "                                       WHERE false)"
+EXIGE=CAL6 sabota "SB90 qualquer override conta como feriado" check_calendario_manual "                                       WHERE o.data = v_data AND o.cancela_rota IS TRUE)" "                                       WHERE o.data = v_data)"
+EXIGE=CAL7 sabota "SB91 feriado de um dia bloqueia os outros" check_calendario_manual "                                       WHERE o.data = v_data AND o.cancela_rota IS TRUE)" "                                       WHERE o.cancela_rota IS TRUE)"
+EXIGE=CAL1 sabota "SB92 sábado fora da regra" check_calendario_manual "v_data)::integer IN (0, 6)" "v_data)::integer IN (0)"
+EXIGE=CAL2 sabota "SB93 domingo fora da regra" check_calendario_manual "v_data)::integer IN (0, 6)" "v_data)::integer IN (6)"
+EXIGE=CAL4 sabota "SB94 dia útil sem rota semanal também recusa" check_calendario_manual "v_data)::integer IN (0, 6)" "v_data)::integer IN (0, 1, 6)"
+EXIGE=CAL2 sabota "SB95 a linha das diárias (weekday 0) conta como rota de domingo" check_calendario_manual "                                                   WHERE s.is_daily IS NOT TRUE AND s.ativo IS TRUE
+" "                                                   WHERE s.ativo IS TRUE
+"
+EXIGE=CAL9 sabota "SB96 rota inativa conta como rota" check_calendario_manual "                                                   WHERE s.is_daily IS NOT TRUE AND s.ativo IS TRUE
+" "                                                   WHERE s.is_daily IS NOT TRUE
+"
+EXIGE=CAL8 sabota "SB97 sábado recusa mesmo com rota ativa" check_calendario_manual "                                  AND NOT EXISTS (SELECT 1 FROM public.route_schedule s
+" "                                  AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM public.route_schedule WHERE false) s
+"
+EXIGE=CAL11 sabota "SB98 reenvio sem o calendário" check_calendario_reenvio "               CASE WHEN NOT v_motor
+                         AND (EXISTS" "               CASE WHEN NOT v_motor AND NOT EXISTS (SELECT 1 FROM public.whatsapp_template_sends z WHERE z.id = v_id AND z.reservado_em IS NOT NULL)
+                         AND (EXISTS"
+EXIGE=CAL15 sabota "SB99 calendário lido ANTES das travas" check_calendario_espera "          -- Codex r7 P1-4 / r10 P1-6: trava telefone → cliente; o atendimento pode" "          SELECT count(*) INTO v_n FROM public.route_calendar_override o WHERE o.data = v_data AND o.cancela_rota;
+          -- Codex r7 P1-4 / r10 P1-6: trava telefone → cliente; o atendimento pode" "(EXISTS (SELECT 1 FROM public.route_calendar_override o
+                                       WHERE o.data = v_data AND o.cancela_rota IS TRUE)" "(v_n > 0"
+EXIGE=CAL13 sabota "SB100 motor recusado por 'sem_entrega' em todo dia" check_calendario_motor "               CASE WHEN NOT v_motor
+                         AND (EXISTS" "               CASE WHEN v_motor OR NOT v_motor
+                         AND (EXISTS"
 sabota "SB77 portão do motor sem a reconferência da dispensa (Codex D4-r10 #1)" check_d4_snapshot "  IF v_contado AND (v_contado_ate IS NULL OR v_contado_ate <= pg_catalog.clock_timestamp()) THEN" "  IF false THEN"
 sabota "SB78 vaga do ledger conta pelo início da transação (Codex D4-r11 #2)" check_d4_snapshot "    SELECT l.phone_key AS chave, l.decidido_ate AS em, NULL::timestamptz AS em_inf" "    SELECT l.phone_key AS chave, l.criado_em AS em, NULL::timestamptz AS em_inf" "     WHERE l.decisao IN ('reservado','incerto') AND l.decidido_ate >= p_ref - interval '24 hours'" "     WHERE l.decisao IN ('reservado','incerto') AND l.criado_em >= p_ref - interval '24 hours'"
 sabota "SB79 portão lê o limite e a ocupação em consultas distintas (espera entre elas) (Codex D4-r11 #1)" check_d4_snapshot "  SELECT r.meta_tier_cap, tr.total, tr.contado, tr.contado_ate INTO v_cap_meta, v_24h, v_contado, v_contado_ate
