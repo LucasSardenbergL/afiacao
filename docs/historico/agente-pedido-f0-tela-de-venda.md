@@ -52,7 +52,23 @@ olhou o `submitOrder`, e a regra mora no componente da barra.
 - Ledger `novo_pedido.*` (`analytics_outbox`): 1 evento `iniciado` (2026-12-22) e nenhum de envio. A tabela tem
   purga (`purgar_em`), então isto não prova ausência de uso; a prova são as duas linhas acima.
 
-| Teste | Data | Contas | `sales_orders` | `pedido_rascunho` | Recibo | O que travou |
-|---|---|---|---|---|---|---|
-| Computador | PENDENTE | | | | | |
-| Celular | PENDENTE | | | | | |
+**Primeira rodada, 2026-12-26 (horários em UTC): nenhum dos dois pedidos chegou ao Omie.**
+
+| | Pedido 1 (`b3c0c62b`) | Pedido 2 (`b55e9be5`) |
+|---|---|---|
+| Aparelho | A CONFIRMAR com o founder | A CONFIRMAR com o founder |
+| Tela aberta → envio tentado | 17:57:48 → 17:58:54 | 17:59:42 → 18:00:04 |
+| Conta, itens, condição no recibo | Oben, 1 item, `T54` | Oben, 1 item, `T54` |
+| `sales_orders` | `rascunho`, sem PV | `rascunho`, sem PV |
+| `pedido_rascunho` | `aberto`, `{oben}` | `aberto`, `{oben}` |
+| `pedido_recibo_conta` | seq 1, `aberta`, sem `erp_id` | seq 1, `aberta`, sem `erp_id` |
+| `pedido_recibo_despacho` | 0 linhas | 0 linhas |
+| O que barrou | trava de crédito (`venda_bloqueio_credito_log.acao` = `bloqueado`) | a mesma |
+| Exceção de crédito | criada às 17:59:16 | criada às 18:00:19 |
+| Reenvio depois da exceção | nenhum até 18:01:44 | nenhum até 18:01:44 |
+
+O bloqueio foi o da regra (título vencido), não falha da trava. Aprovar a exceção **não envia** o pedido: a pessoa
+tem de tocar em "Enviar pedido" outra vez (`src/pages/UnifiedOrder.tsx:989-991`). Nos dois casos isso não aconteceu.
+
+- **A4. Pedido liberado e parado.** Depois da exceção, o pedido fica em `rascunho` com o recibo `aberta` até alguém
+  reenviar. Na F2a é um lugar onde o pedido do agente pode parecer resolvido sem estar no Omie.
