@@ -35,6 +35,10 @@ export type SkuParam = {
   // Mínimo de compra forçado por SKU (a "R"). Quando >0, a RPC eleva qtde_final ao máximo
   // entre a sugestão natural e este valor — só para item que já precisa repor. NULL = sem piso.
   minimo_forcado_manual: number | null;
+  /** Meta fixada por humano: o recálculo diário não altera. As duas andam juntas; null = segue o cálculo. */
+  meta_manual_ponto_pedido: number | null;
+  meta_manual_estoque_maximo: number | null;
+  meta_manual_em: string | null;
   z_score: number | null;
   cobertura_alvo_dias: number | null;
   aplicar_no_omie: boolean | null;

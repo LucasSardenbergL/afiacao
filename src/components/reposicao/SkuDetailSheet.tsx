@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Loader2, GitMerge } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -30,6 +31,7 @@ import {
   type ViewStats,
 } from '@/lib/reposicao/sku-param';
 import { ConsolidarDemandaDialog } from '@/components/reposicao/ConsolidarDemandaDialog';
+import { montarEdicaoMeta } from '@/lib/reposicao/meta-manual';
 import { addDias, hojeSP } from '@/lib/time/sp-day';
 import { estadoDeLeitura, naoConsegui } from '@/lib/leitura/estado-de-leitura';
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
@@ -73,11 +75,12 @@ function SkuDetailSheetImpl({
 }: Props) {
   const [editing, setEditing] = useState(false);
   const [consolidarOpen, setConsolidarOpen] = useState(false);
-  const [edit, setEdit] = useState<{ em: string; pp: string; emax: string; min: string }>({
+  const [edit, setEdit] = useState<{ em: string; pp: string; emax: string; min: string; fixar: boolean }>({
     em: '',
     pp: '',
     emax: '',
     min: '',
+    fixar: false,
   });
 
   const open = !!sku;
@@ -167,12 +170,15 @@ function SkuDetailSheetImpl({
     `• Estoque Máximo = PP + QC = ${fmt(sku.ponto_pedido, 0)} + ${fmt(QC, 0)} = ${fmt(sku.estoque_maximo, 0)}\n` +
     `Cobertura efetiva: ${stats?.cobertura_alvo_dias ?? sku.cobertura_alvo_dias ?? '—'} dias de demanda.`;
 
+  const metaFixada = sku.meta_manual_ponto_pedido != null;
+
   const startEdit = () => {
     setEdit({
       em: String(sku.estoque_minimo ?? ''),
       pp: String(sku.ponto_pedido ?? ''),
       emax: String(sku.estoque_maximo ?? ''),
       min: sku.minimo_forcado_manual != null ? String(sku.minimo_forcado_manual) : '',
+      fixar: metaFixada,
     });
     setEditing(true);
   };
@@ -189,12 +195,12 @@ function SkuDetailSheetImpl({
       }
       minForcado = n;
     }
-    onSaveValues({
-      estoque_minimo: Number(edit.em),
-      ponto_pedido: Number(edit.pp),
-      estoque_maximo: Number(edit.emax),
-      minimo_forcado_manual: minForcado,
-    });
+    const meta = montarEdicaoMeta(edit);
+    if ('erro' in meta) {
+      toast.error(meta.erro);
+      return;
+    }
+    onSaveValues({ ...meta.valores, minimo_forcado_manual: minForcado });
     setEditing(false);
   };
 
@@ -351,6 +357,13 @@ function SkuDetailSheetImpl({
                 <div className="col-span-3 text-xs text-muted-foreground">
                   Cobertura alvo: {sku.cobertura_alvo_dias ?? stats?.cobertura_alvo_dias ?? '—'} dias
                 </div>
+                {metaFixada && (
+                  <div className="col-span-3 text-xs text-status-info" data-testid="meta-fixada">
+                    Meta fixada{sku.meta_manual_em ? ` em ${new Date(sku.meta_manual_em).toLocaleDateString('pt-BR')}` : ''}:
+                    ponto {fmt(sku.meta_manual_ponto_pedido, 1)}, máximo {fmt(sku.meta_manual_estoque_maximo, 1)}. O
+                    recálculo diário não altera.
+                  </div>
+                )}
                 <div className="col-span-3 flex items-baseline gap-2 border-t pt-2 mt-1">
                   <span className="text-xs text-muted-foreground">Mínimo de compra forçado:</span>
                   <span className="text-sm font-semibold tabular-nums">
@@ -388,6 +401,21 @@ function SkuDetailSheetImpl({
                     value={edit.emax}
                     onChange={(e) => setEdit((s) => ({ ...s, emax: e.target.value }))}
                   />
+                </div>
+                <div className="col-span-3 flex items-start gap-2">
+                  <Checkbox
+                    id="fixar-meta"
+                    checked={edit.fixar}
+                    onCheckedChange={(v) => setEdit((s) => ({ ...s, fixar: v === true }))}
+                  />
+                  <div>
+                    <Label htmlFor="fixar-meta" className="text-xs">Fixar ponto de pedido e máximo</Label>
+                    <p className="text-[11px] text-muted-foreground mt-1">
+                      {edit.fixar
+                        ? 'O recálculo diário não altera estes valores até você desmarcar.'
+                        : 'Sem fixar, o recálculo diário pode trocar estes valores já na próxima madrugada.'}
+                    </p>
+                  </div>
                 </div>
                 <div className="col-span-3 border-t pt-2 mt-1">
                   <Label className="text-xs">Mínimo de compra forçado (opcional)</Label>

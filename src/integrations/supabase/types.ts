@@ -22101,6 +22101,10 @@ export type Database = {
           lt_n_observacoes: number | null
           lt_p95_dias: number | null
           meses_consecutivos_nova_classe: number | null
+          meta_manual_em: string | null
+          meta_manual_estoque_maximo: number | null
+          meta_manual_ponto_pedido: number | null
+          meta_manual_por: string | null
           minimo_forcado_manual: number | null
           motivo_classe_forcada: string | null
           motivo_override: string | null
@@ -22156,6 +22160,10 @@ export type Database = {
           lt_n_observacoes?: number | null
           lt_p95_dias?: number | null
           meses_consecutivos_nova_classe?: number | null
+          meta_manual_em?: string | null
+          meta_manual_estoque_maximo?: number | null
+          meta_manual_ponto_pedido?: number | null
+          meta_manual_por?: string | null
           minimo_forcado_manual?: number | null
           motivo_classe_forcada?: string | null
           motivo_override?: string | null
@@ -22210,6 +22218,10 @@ export type Database = {
           lt_n_observacoes?: number | null
           lt_p95_dias?: number | null
           meses_consecutivos_nova_classe?: number | null
+          meta_manual_em?: string | null
+          meta_manual_estoque_maximo?: number | null
+          meta_manual_ponto_pedido?: number | null
+          meta_manual_por?: string | null
           minimo_forcado_manual?: number | null
           motivo_classe_forcada?: string | null
           motivo_override?: string | null
