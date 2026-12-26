@@ -637,15 +637,15 @@ export function mesmaIdentidadeDaIntencao(detalhe: unknown, atual: { conta: stri
 }
 
 /**
- * Armazéns em que o app PODE escrever no Omie. Só OB desde o PR D (v2.9); ficou VAZIA do 1.5 ao C2b-ii,
- * até os pré-requisitos fecharem. Ligar outro armazém é PR próprio, com medição e piloto (CC não tem).
+ * Armazéns em que o app PODE escrever no Omie. DESLIGADA na v2.10: o piloto do OB (v2.9) foi interrompido.
+ * Religar só depois de resolver a causa, por PR. Ligar outro armazém é PR próprio, com medição e piloto (CC não tem).
  * No piloto, `NFS_COM_ESCRITA` limita a escrita a NFs nominais. Sem ela, vale para TODA NF do armazém, e a tela de
  * conferência chama `efetivar` ao finalizar.
  * Desligar = voltar a `[]` e deployar de novo; não desfaz nada no Omie. Pré-requisitos e runbook:
  * docs/historico/recebimento-ligar-escrita-ob.md.
  * Reconciliação ("Já recebida no Omie?") e diagnóstico não escrevem e valem em todos os armazéns.
  */
-export const ARMAZENS_COM_ESCRITA: readonly string[] = ["OB"];
+export const ARMAZENS_COM_ESCRITA: readonly string[] = [];
 export function escritaHabilitada(armazem: string | null | undefined, lista: readonly string[] = ARMAZENS_COM_ESCRITA): boolean {
   return lista.includes((armazem ?? "").trim().toUpperCase());
 }
