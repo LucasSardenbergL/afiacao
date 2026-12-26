@@ -109,11 +109,13 @@ export function CoresDoClienteCard({
                         const estado = umToque?.[chave];
                         const pronto = typeof estado === 'object' && onAdicionarUmToque ? estado : null;
                         return (
-                        <div key={i} className="flex items-center justify-between gap-2">
-                          <div className="min-w-0 flex-1 text-[11px] text-muted-foreground">
+                        // Celular: botões EMBAIXO do texto. O nome da base quebra linha e nunca é cortado — é por ele
+                        // que a vendedora confere a base antes de adicionar.
+                        <div key={i} data-testid="ocorrencia-cor" className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+                          <div className="min-w-0 flex-1 break-words text-[11px] text-muted-foreground">
                             <span className="font-tabular text-foreground">{fmtData(oc.data)}</span>
                             {' · '}
-                            <span className="truncate">{oc.baseDescricao}</span>
+                            <span>{oc.baseDescricao}</span>
                             {' · '}{oc.quantidade}un
                             {oc.pv && <> · PV <span className="font-tabular">{oc.pv}</span></>}
                             <Badge variant="outline" className="text-[9px] px-1 py-0 ml-1">{empresaLabel(oc.account)}</Badge>
@@ -125,7 +127,7 @@ export function CoresDoClienteCard({
                             )}
                           </div>
                           {pronto ? (
-                            <div className="flex items-center gap-1 shrink-0">
+                            <div className="flex items-center justify-end gap-1 shrink-0">
                               {/* 1 toque: preço do MOTOR já calculado (regra do maior, sem desconto).
                                   "Ajustar" abre o diálogo completo (fonte, desconto, outra embalagem). */}
                               <Button

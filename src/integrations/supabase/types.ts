@@ -10268,6 +10268,28 @@ export type Database = {
         }
         Relationships: []
       }
+      ia_uso_evento_sistema: {
+        Row: {
+          chamador: string
+          criado_em: string
+          funcao: string
+          id: string
+        }
+        ComputedFields: never
+        Insert: {
+          chamador: string
+          criado_em?: string
+          funcao: string
+          id?: string
+        }
+        Update: {
+          chamador?: string
+          criado_em?: string
+          funcao?: string
+          id?: string
+        }
+        Relationships: []
+      }
       ia_uso_limite: {
         Row: {
           atualizado_em: string
@@ -22101,6 +22123,10 @@ export type Database = {
           lt_n_observacoes: number | null
           lt_p95_dias: number | null
           meses_consecutivos_nova_classe: number | null
+          meta_manual_em: string | null
+          meta_manual_estoque_maximo: number | null
+          meta_manual_ponto_pedido: number | null
+          meta_manual_por: string | null
           minimo_forcado_manual: number | null
           motivo_classe_forcada: string | null
           motivo_override: string | null
@@ -22156,6 +22182,10 @@ export type Database = {
           lt_n_observacoes?: number | null
           lt_p95_dias?: number | null
           meses_consecutivos_nova_classe?: number | null
+          meta_manual_em?: string | null
+          meta_manual_estoque_maximo?: number | null
+          meta_manual_ponto_pedido?: number | null
+          meta_manual_por?: string | null
           minimo_forcado_manual?: number | null
           motivo_classe_forcada?: string | null
           motivo_override?: string | null
@@ -22210,6 +22240,10 @@ export type Database = {
           lt_n_observacoes?: number | null
           lt_p95_dias?: number | null
           meses_consecutivos_nova_classe?: number | null
+          meta_manual_em?: string | null
+          meta_manual_estoque_maximo?: number | null
+          meta_manual_ponto_pedido?: number | null
+          meta_manual_por?: string | null
           minimo_forcado_manual?: number | null
           motivo_classe_forcada?: string | null
           motivo_override?: string | null
@@ -33451,6 +33485,18 @@ export type Database = {
       }
       ia_consumir_cota: {
         Args: { p_funcao: string; p_user_id: string }
+        Returns: {
+          libera_em_segundos: number
+          limite_dia: number
+          limite_hora: number
+          motivo: string
+          permitido: boolean
+          usado_dia: number
+          usado_hora: number
+        }[]
+      }
+      ia_consumir_cota_sistema: {
+        Args: { p_chamador: string; p_funcao: string }
         Returns: {
           libera_em_segundos: number
           limite_dia: number

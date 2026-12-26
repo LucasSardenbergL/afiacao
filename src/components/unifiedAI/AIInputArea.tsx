@@ -116,13 +116,15 @@ export function AIInputArea({
             : "Ex: Metalúrgica São Paulo, Curitiba — 10 discos de corte 7 pol."
           }
           className={cn(
-            "w-full min-h-[64px] p-3 pr-48 sm:pr-40 rounded-lg border bg-background text-sm resize-none",
+            "w-full min-h-[64px] p-3 sm:pr-40 [@media(pointer:coarse)]:pr-3 rounded-lg border bg-background text-sm resize-none",
             "focus:outline-none focus:ring-2 focus:ring-ring",
             isRecording && "border-primary ring-2 ring-primary/20"
           )}
           disabled={isAnalyzing || isLoading || isTranscribing}
         />
-        <div className="absolute right-3 top-3 flex gap-1.5">
+        {/* Tela estreita ou toque: botões ABAIXO do campo. No toque eles têm 44px cada (206px os quatro)
+            e, dentro do campo, cobriam o texto digitado. Só mouse em tela larga os mantém dentro. */}
+        <div data-testid="ia-botoes-entrada" className="mt-2 flex justify-end gap-1.5 sm:absolute sm:right-3 sm:top-3 sm:mt-0 [@media(pointer:coarse)]:static [@media(pointer:coarse)]:mt-2">
           {/* Audio file button */}
           <button
             type="button"

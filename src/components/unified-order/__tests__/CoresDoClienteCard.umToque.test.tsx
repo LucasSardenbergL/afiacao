@@ -50,3 +50,27 @@ describe('CoresDoClienteCard — 1 toque', () => {
     expect(screen.getByText('calculando preço…')).toBeInTheDocument();
   });
 });
+
+// Achado A6 (2026-12-26): no celular o nome da base passava por baixo do preço e do "Ajustar".
+// `truncate` em <span> inline só aplica o `nowrap`: o texto não quebra, invade os botões e alarga a página.
+describe('CoresDoClienteCard — celular', () => {
+  it('o nome da base quebra linha: nada entre ele e a linha impede a quebra nem corta', () => {
+    renderCard();
+    for (const nome of screen.getAllByText('WFOB.7666 BASE BRANCA GL')) {
+      const linha = nome.closest('[data-testid="ocorrencia-cor"]')!;
+      for (let el: Element | null = nome; el && el !== linha.parentElement; el = el.parentElement) {
+        expect(el.className).not.toMatch(/truncate|whitespace-nowrap|line-clamp|overflow-hidden/);
+      }
+    }
+  });
+
+  it('na tela estreita os botões ficam embaixo do texto; de sm em diante, ao lado', () => {
+    renderCard();
+    const linhas = screen.getAllByTestId('ocorrencia-cor');
+    expect(linhas).toHaveLength(3);
+    for (const l of linhas) {
+      expect(l.classList.contains('flex-col')).toBe(true);
+      expect(l.classList.contains('sm:flex-row')).toBe(true);
+    }
+  });
+});
