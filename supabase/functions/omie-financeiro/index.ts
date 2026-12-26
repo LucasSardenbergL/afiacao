@@ -71,6 +71,7 @@ import {
   SensorColapso,
 } from "./chave-movimento.ts";
 import { colunasCmvHeuristica } from "./cmv-heuristica.ts";
+import { type ClienteTrava, DreMesFechado, ehTravaMesFechado, lerTrava, recalcularMeses } from "./mes-fechado.ts";
 import {
   type CmvGerencial, ContratoCmvGerencialInvalido, indisponivelPorFalha, interpretarCmvGerencial, motivoCmvGerencial,
 } from "./cmv-gerencial.ts";
@@ -2653,6 +2654,7 @@ async function calcularDRE(
   // LANÇA: engolir aqui devolvia o snapshot RECÉM-CALCULADO na resposta enquanto a
   // tabela ficava com o do mês passado — a tela mostrava sucesso e, ao recarregar,
   // o DRE velho. Falhar alto deixa o erro visível em fin_sync_log/watchdog.
+  if (error && ehTravaMesFechado(error)) throw new DreMesFechado(error.message); // aprovado no meio do cálculo
   if (error) throw new Error(`[Fin][${company}] Erro ao persistir DRE ${mes}/${ano} (${regime}): ${error.message}`);
 
   return snapshot;
@@ -3279,6 +3281,19 @@ Deno.serve(async (req) => {
 
     let result: Record<string, unknown> = {};
 
+    // calcular_dre e calcular_dre_year: mês fechado sai como "pulado" (mes-fechado.ts), sem derrubar o resto do lote.
+    const recalcular = async (anoDre: number, mesesDre: number[], regimes: Regime[]) => {
+      const { porEmpresa, pulados } = await recalcularMeses({
+        empresas: targetCompanies,
+        ano: anoDre,
+        meses: mesesDre,
+        regimes,
+        travadoPor: (co, a, m) => lerTrava(supabase as unknown as ClienteTrava, co, a, m),
+        calcular: (co, a, m, reg) => calcularDRE(supabase, co, a, m, reg),
+      });
+      Object.assign(result, porEmpresa, { meses_pulados: pulados });
+    };
+
     switch (action) {
       case "sync_all": {
         // Ponto 2: inclui TODAS as entidades, incluindo movimentações.
@@ -3489,15 +3504,7 @@ Deno.serve(async (req) => {
             ? ["competencia"]
             : ["caixa", "competencia"];
 
-        for (const co of targetCompanies) {
-          result[co] = {};
-          for (const m of targetMeses) {
-            result[co][`${m}`] = {};
-            for (const reg of regimesToRun) {
-              result[co][`${m}`][reg] = await calcularDRE(supabase, co, targetAno, m, reg);
-            }
-          }
-        }
+        await recalcular(targetAno, targetMeses, regimesToRun);
         break;
       }
 
@@ -3508,16 +3515,7 @@ Deno.serve(async (req) => {
         const [anoSp, mesSp] = hojeSP().split("-").map(Number);
         const targetAno = ano == null ? anoSp : validateAno(ano);
         const currentMonth = anoSp === targetAno ? mesSp : 12;
-        const regimesYear: Regime[] = ["caixa", "competencia"];
-        for (const co of targetCompanies) {
-          result[co] = {};
-          for (let m = 1; m <= currentMonth; m++) {
-            result[co][`${m}`] = {};
-            for (const reg of regimesYear) {
-              result[co][`${m}`][reg] = await calcularDRE(supabase, co, targetAno, m, reg);
-            }
-          }
-        }
+        await recalcular(targetAno, Array.from({ length: currentMonth }, (_, i) => i + 1), ["caixa", "competencia"]);
         break;
       }
 
