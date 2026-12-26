@@ -3,7 +3,8 @@
 --
 -- O guard src/lib/reposicao/__tests__/embalagem-motor-paridade.test.ts exige que este arquivo, do CREATE OR
 -- REPLACE até o FIM, seja IGUAL ao trecho da ÚLTIMA migration que recria a função (a que vence em prod).
--- Desde 2026-12-26 essa migration é a 20261226000000_reposicao_portal_em_envio_conta_a_caminho.sql (pedido em falha que
+-- Desde 2026-12-26 essa migration é a 20261226010000_reposicao_motor_nota_recebida_nao_conta.sql (horizonte de 30 dias e
+-- chave já recebida fora da nota a caminho); antes, a 20261226000000 (pedido em falha que
 -- está em envio no portal conta como a caminho); antes, a 20261225220000 (nota emitida e não
 -- recebida, sem pedido no Omie, conta como a caminho); antes, a 20261224210000 (soma o saldo
 -- que resta no código substituído); antes, a 20261223210000 (sem data = velho,
@@ -339,8 +340,10 @@ BEGIN
   -- 2026-12-25: havia nota viva sem PC e o motor sugeria comprar o mesmo item de novo).
   --   · só nota SEM pedido (numero_pedido NULL, e nenhuma outra linha da MESMA chave com pedido): a com PC já está no pendente;
   --   · vale só o que PASSA do já contado (pendente + em_transito): nota e pedido da mesma compra nunca somam;
-  --   · recebida sai da conta, salvo se o retrato do estoque é ANTERIOR à entrada (o físico dele ainda não a tem);
-  --   · emitida há até 45 dias: nota esquecida sem recebimento não segura a compra para sempre;
+  --   · recebida sai da conta, salvo se o retrato do estoque é ANTERIOR à entrada (o físico dele ainda não a tem). Vale para
+  --     a CHAVE: recebimento lançado 2x no Omie, um concluído e um parado, é uma mercadoria só e já está no físico;
+  --   · emitida há até 30 dias, o alcance da revisita que grava o recebimento (REVISITA_NFES_DIAS): além disso o sistema não
+  --     sabe se chegou, e nota esquecida não segura a compra;
   --   · quantidade_recebida = nQtdeRecebida do Omie, na unidade do estoque (quantidade_pedida é a da nota). Ausente não conta.
   -- Só o caminho SEM grupo de equivalência (sku_base), como o comprometido: no grupo a unidade é outra.
   nota_a_caminho AS (
@@ -354,11 +357,12 @@ BEGIN
       WHERE po.empresa::text = p_empresa
         AND po.numero_pedido IS NULL
         AND po.status::text IS DISTINCT FROM 'CANCELADO'
-        AND po.t2_data_faturamento >= p_data_ciclo - 45
+        AND po.t2_data_faturamento >= p_data_ciclo - 30
         AND (po.t4_data_recebimento IS NULL OR po.t4_data_recebimento > sen.ultima_sincronizacao)
         AND h.quantidade_recebida > 0
         AND NOT EXISTS (SELECT 1 FROM purchase_orders_tracking pc
-                         WHERE pc.empresa = po.empresa AND pc.nfe_chave_acesso = po.nfe_chave_acesso AND pc.numero_pedido IS NOT NULL)
+                         WHERE pc.empresa = po.empresa AND pc.nfe_chave_acesso = po.nfe_chave_acesso
+                           AND (pc.numero_pedido IS NOT NULL OR pc.t4_data_recebimento <= sen.ultima_sincronizacao))
       GROUP BY 1, 2
     ) n
     LEFT JOIN em_transito etn ON etn.sku_codigo_omie = n.sku
@@ -1163,9 +1167,9 @@ BEGIN
     RAISE EXCEPTION 'POS-NC1 FALHOU: a nota a caminho não entra na quantidade, no gatilho E no a caminho do item = compra dupla';
   END IF;
   IF position('AND po.numero_pedido IS NULL' IN v_cod) = 0
-     OR position('pc.nfe_chave_acesso = po.nfe_chave_acesso AND pc.numero_pedido IS NOT NULL' IN v_cod) = 0
+     OR position('AND (pc.numero_pedido IS NOT NULL OR pc.t4_data_recebimento <= sen.ultima_sincronizacao)' IN v_cod) = 0
      OR position($c$SUM(n.q) - COALESCE(MAX(n.pendente), 0) - COALESCE(MAX(etn.qtde), 0)$c$ IN v_cod) = 0
-     OR position('po.t2_data_faturamento >= p_data_ciclo - 45' IN v_cod) = 0
+     OR position('po.t2_data_faturamento >= p_data_ciclo - 30' IN v_cod) = 0
      OR position('(po.t4_data_recebimento IS NULL OR po.t4_data_recebimento > sen.ultima_sincronizacao)' IN v_cod) = 0
      OR position($c$po.status::text IS DISTINCT FROM 'CANCELADO'$c$ IN v_cod) = 0
      OR position('ea.grupo_id IS NULL AND na.qtde > 0' IN v_cod) = 0 THEN
