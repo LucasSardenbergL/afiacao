@@ -42,14 +42,25 @@ export function RecommendationsPanel({
   }, [customerId, basketProductIds.join(',')]);
 
   const handleAdd = async (item: RecommendationItem) => {
-    await logAccept(customerId, item.product_id);
+    // A venda vem primeiro: o registro é medição e não pode segurar nem impedir o carrinho.
     onAddToCart?.(item);
     toast.success('Produto adicionado', { description: item.descricao });
+    try {
+      await logAccept(customerId, item.product_id);
+    } catch (err) {
+      console.error('[RecommendationsPanel] aceite não registrado', err);
+      toast.warning('O produto foi adicionado, mas o aceite da sugestão não foi registrado');
+    }
   };
 
   const handleReject = async (item: RecommendationItem) => {
-    await logReject(customerId, item.product_id);
-    toast.info('Recomendação descartada');
+    try {
+      await logReject(customerId, item.product_id);
+      toast.info('Recomendação descartada');
+    } catch (err) {
+      console.error('[RecommendationsPanel] rejeição não registrada', err);
+      toast.error('Não foi possível registrar o descarte. Tente de novo.');
+    }
   };
 
   const displayItems = maxItems ? recommendations.slice(0, maxItems) : recommendations;

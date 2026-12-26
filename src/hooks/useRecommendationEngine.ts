@@ -49,6 +49,13 @@ export interface RecommendationResult {
   };
 }
 
+/** LANÇA se a edge não confirmou: `invoke` devolve `{ error }` em erro HTTP, nunca rejeita. */
+async function registrar(body: Record<string, unknown>): Promise<void> {
+  const { data, error } = await supabase.functions.invoke('recommend', { body });
+  if (error) throw error;
+  if (!data?.success) throw new Error(data?.error || 'Registro não confirmado');
+}
+
 export function useRecommendationEngine() {
   const { user } = useAuth();
   const [result, setResult] = useState<RecommendationResult | null>(null);
@@ -105,24 +112,20 @@ export function useRecommendationEngine() {
     quantityAccepted: number = 1,
     salesOrderId?: string
   ) => {
-    await supabase.functions.invoke('recommend', {
-      body: {
-        action: 'log_accept',
-        customer_id: customerId,
-        product_id: productId,
-        quantity_accepted: quantityAccepted,
-        sales_order_id: salesOrderId,
-      },
+    await registrar({
+      action: 'log_accept',
+      customer_id: customerId,
+      product_id: productId,
+      quantity_accepted: quantityAccepted,
+      sales_order_id: salesOrderId,
     });
   }, []);
 
   const logReject = useCallback(async (customerId: string, productId: string) => {
-    await supabase.functions.invoke('recommend', {
-      body: {
-        action: 'log_reject',
-        customer_id: customerId,
-        product_id: productId,
-      },
+    await registrar({
+      action: 'log_reject',
+      customer_id: customerId,
+      product_id: productId,
     });
   }, []);
 
