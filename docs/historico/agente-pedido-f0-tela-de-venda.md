@@ -8,10 +8,11 @@ Tarefa F0.4 do plano `docs/superpowers/plans/2026-12-25-agente-pedido-whatsapp-f
 1. **A tela exige condição: sim**, por empresa, para a equipe. A trava está só na tela: o hook, o `submitOrder` e
    a edge aceitam vazio, e a edge troca vazio por `"999"` ("A Vista"). O item 11 da spec, que condicionava a F2a a
    essa exigência, está atendido para o botão "Enviar pedido" de `/sales/new`.
-2. **A finalização pelo celular serve: sim.** Um pedido real saiu do celular, chegou ao Omie e o recibo foi
-   confirmado, passando no caminho pela trava de crédito e pela de estoque. O founder relatou que nada atrapalhou na
-   tela pequena; **nenhum defeito de tela pequena registrado**. Alcance da prova: 1 pedido, 1 item, só Oben, feito
-   pelo founder. Colacor, pedido nas duas empresas e uso pela Regina não foram exercitados.
+2. **A finalização pelo celular serve: sim, com defeito de layout.** Um pedido real saiu do celular, chegou ao Omie e o
+   recibo foi confirmado, passando no caminho pela trava de crédito e pela de estoque. O founder primeiro disse que
+   nada atrapalhou e depois corrigiu: **"no celular tem muito texto sobrepondo botões"** (achado A6). Alcance da
+   prova: 1 pedido, 1 item, só Oben, feito pelo founder. Colacor, pedido nas duas empresas e uso pela Regina não
+   foram exercitados.
 
 Os dois requisitos que a F0.4 devia responder estão atendidos. Antes de ligar a F2a, pesar os achados A4 e A5: ambos
 valem para qualquer aparelho.
@@ -98,3 +99,19 @@ tem de tocar em "Enviar pedido" outra vez (`src/pages/UnifiedOrder.tsx:989-991`)
   em vez de reusar o pendente (página recarregada, "repetir pedido" ou remontagem à mão). O servidor não barrou:
   um recibo `aberta` do mesmo cliente não impediu o pedido novo. Para a F2a, a fila precisa tratar "barrado e não
   reenviado" como estado próprio.
+
+- **A6. Sobreposição e corte na tela pequena.** Relato do founder e duas capturas de iPhone, 2026-12-26 15:18
+  (Brasília). Não impediu o envio. As capturas têm dado de cliente e não foram guardadas aqui.
+
+  | Ponto | O que se vê | Causa no código |
+  |---|---|---|
+  | "Cores do cliente" | o nome do produto passa por baixo do botão de preço e do "Ajustar" | `src/components/unified-order/CoresDoClienteCard.tsx:116`: `truncate` num `<span>` inline. Sem `display` de bloco, só o `nowrap` vale: o texto não quebra nem é cortado e invade os botões |
+  | "Assistente de pedido" | o texto de exemplo passa por baixo dos quatro ícones | `src/components/unifiedAI/AIInputArea.tsx`: o campo reserva `pr-48` (192px), mas no toque cada botão tem no mínimo 44px (`src/index.css:312-318`): 4 × 44 + 3 vãos de 6 + 12 de margem = 206px |
+  | Página inteira | título, total e "A definir" cortados à esquerda; cabeçalho cortado dos dois lados | **hipótese:** zoom automático do iPhone ao focar um campo. A regra anti-zoom (`src/index.css:324-326`) está na camada `base` e perde para a classe `text-sm` do campo do assistente. Não reproduzido em aparelho |
+  | Cabeçalho | some atrás da barra de status ou encosta nela | **hipótese:** consequência do mesmo zoom; sem ele, a altura já soma a área segura (`tailwind.config.ts:149`) |
+
+  O conserto é tarefa à parte. As duas primeiras causas são fechadas; as duas últimas pedem teste num iPhone.
+
+**Depois do teste:** o founder excluiu o rascunho órfão do A5; a linha `b3c0c62b` não existe mais em `sales_orders`
+(conferido 18:14:45 UTC). As duas vendas seguem com um PV cada. O `pedido_rascunho` `35b0a6b8` e o recibo dele, porém, continuam `aberto` e `aberta`
+depois da exclusão. Não apurei se isso provoca aviso no próximo pedido do mesmo cliente.
