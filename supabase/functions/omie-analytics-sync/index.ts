@@ -2285,9 +2285,12 @@ async function computeAssociationRules(db: SupabaseClient) {
   // Medido em prod (2026-08-21): 0 códigos em mais de uma conta — o isolamento é fato do DADO
   // de hoje, não do desenho. Por isso ele é MEDIDO a cada execução, e não assumido. É a mesma
   // forma dos dois guards acima, e o motivo é o de sempre: 0 hoje não é 0 amanhã.
-  const { data: codigosAmbiguos, error: erroAmbiguo } = await db
+  const { data: codigosAmbiguos, error: erroAmbiguo } = (await db
     .rpc("omie_products_codigos_multi_conta")
-    .returns<{ omie_codigo_produto: string; contas: number }[]>();
+    .returns<{ omie_codigo_produto: string; contas: number }[]>()) as unknown as {
+    data: { omie_codigo_produto: string; contas: number }[] | null;
+    error: { message: string } | null;
+  };
   if (erroAmbiguo) throw new Error(`omie_products/codigo-multi-conta: ${erroAmbiguo.message}`);
   if ((codigosAmbiguos ?? []).length > 0) {
     const amostra = (codigosAmbiguos ?? []).slice(0, 5).map((c) => c.omie_codigo_produto).join(", ");
@@ -2573,13 +2576,13 @@ Deno.serve(async (req) => {
         });
       }
       case "sync_products":
-        result = await syncProducts(supabaseAdmin, account, start_page || 1, max_pages || MAX_PAGINAS_PRODUTOS);
+        result = await syncProducts(supabaseAdmin, account as OmieAccount, start_page || 1, max_pages || MAX_PAGINAS_PRODUTOS);
         break;
       case "sync_orders":
-        result = await syncOrdersIncremental(supabaseAdmin, account);
+        result = await syncOrdersIncremental(supabaseAdmin, account as OmieAccount);
         break;
       case "sync_inventory":
-        result = await syncInventory(supabaseAdmin, account);
+        result = await syncInventory(supabaseAdmin, account as OmieAccount);
         break;
       case "sync_inventory_full": {
         // Guard de UX "já em andamento" (não duplica o trabalho de catálogo se um run ainda roda).

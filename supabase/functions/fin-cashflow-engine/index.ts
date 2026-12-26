@@ -471,7 +471,6 @@ async function carregarDados(
   const limitador = criarLimitador(12);
   const [crsData, cpsData, baixaCrData, [ccRes, recRes, evRes, configRes, estoqueRes, dreRes, mapaRes, prazosRes, estoqueOmieRes]] = await Promise.all([
     medir(tempos, 'cr', fetchAllParticionadoUuid<Record<string, unknown>>((faixa, cursor, limite) => {
-      // @ts-expect-error - fin_contas_receber may not be in generated supabase types yet
       let q = supabase.from('fin_contas_receber').select('id, saldo, valor_documento, valor_recebido, data_emissao, data_vencimento, data_recebimento, status_titulo, omie_codigo_cliente, omie_codigo_lancamento, nome_cliente, categoria_codigo', { count: 'exact' })
         .eq('company', company).neq('status_titulo', 'CANCELADO')
         .order('id', { ascending: true }).limit(limite);
@@ -481,7 +480,6 @@ async function carregarDados(
       return q;
     }, (linha) => linha.id, 'fin_contas_receber', { limitador })),
     medir(tempos, 'cp', fetchAllParticionadoUuid<Record<string, unknown>>((faixa, cursor, limite) => {
-      // @ts-expect-error - fin_contas_pagar may not be in generated supabase types yet
       let q = supabase.from('fin_contas_pagar').select('id, saldo, valor_documento, valor_pago, data_emissao, data_vencimento, data_pagamento, status_titulo, categoria_codigo, omie_codigo_lancamento', { count: 'exact' })
         .eq('company', company).neq('status_titulo', 'CANCELADO')
         .order('id', { ascending: true }).limit(limite);
@@ -496,25 +494,19 @@ async function carregarDados(
     // Usado SÓ na calibração, PMR/PMP/dias_cobertura do engine ficam intactos.
     medir(tempos, 'baixas', carregarBaixasCr(supabase, company)),
     medir(tempos, 'demais', Promise.all([
-      // @ts-expect-error - fin_contas_correntes may not be in generated supabase types yet
       supabase.from('fin_contas_correntes').select('saldo_atual, saldo_data')
         .eq('company', company).eq('ativo', true),
-      // @ts-expect-error - fin_eventos_recorrentes not in generated supabase types yet (A1 table)
       supabase.from('fin_eventos_recorrentes').select('id, descricao, valor, tipo, categoria_dre, is_folha, dia_do_mes, inicio, fim')
         .eq('company', company).eq('ativo', true),
-      // @ts-expect-error - fin_eventos_eventuais not in generated supabase types yet (A1 table)
       supabase.from('fin_eventos_eventuais').select('id, descricao, valor, tipo, categoria_dre, data_prevista, status')
         .eq('company', company).in('status', ['previsto', 'confirmado']),
-      // @ts-expect-error - fin_config_cashflow not in generated supabase types yet (A1 table)
       supabase.from('fin_config_cashflow').select('overrides_cenario, thresholds, adiantamento_categorias_codigos')
         .eq('company', company).maybeSingle(),
       // Só inventário MANUAL e não-futuro conta como override (uma foto 'omie_estimado' salva
       // pelo diálogo é a regra antiga, com imobilizado). A validade (45d) é do resolverEstoque.
-      // @ts-expect-error - fin_estoque_valor (Onda 1) não está nos types gerados
       supabase.from('fin_estoque_valor').select('valor, data_ref')
         .eq('company', company).eq('fonte', 'manual').lte('data_ref', hojeSP())
         .order('data_ref', { ascending: false }).limit(1).maybeSingle(),
-      // @ts-expect-error - fin_dre_snapshots não está nos types gerados
       supabase.from('fin_dre_snapshots').select('cmv, ano, mes')
         .eq('company', company).eq('regime', 'competencia'),
       // v2.7: fonte de folha/tributos da NCG = mapa curado por empresa + código (o mesmo do DFC). O mapa
@@ -1580,7 +1572,6 @@ async function calcularComDados(
   if (save) {
     await escritaCritica(
       'fin_projecao_snapshots.insert',
-      // @ts-expect-error - fin_projecao_snapshots not in generated supabase types yet (A1 table)
       supabase.from('fin_projecao_snapshots').insert({
         company,
         cenario,
@@ -1659,7 +1650,6 @@ async function calcularComDados(
       } else {
         await escritaCritica(
           'fin_alertas.insert',
-          // @ts-expect-error - fin_alertas not in supabase types yet
           supabase.from('fin_alertas').insert({
             company, tipo: a.tipo, severidade: a.severidade, mensagem: a.mensagem,
             valor: a.valor, threshold: a.threshold, contexto: a.contexto,
