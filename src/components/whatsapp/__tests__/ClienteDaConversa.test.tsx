@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 type Resposta = { data: unknown; error: { message: string; code?: string } | null };
 const h = vi.hoisted(() => ({
-  rpc: vi.fn(), sucesso: vi.fn(), erro: vi.fn(), track: vi.fn(), lente: false,
+  rpc: vi.fn(), abrir: vi.fn(), sucesso: vi.fn(), erro: vi.fn(), track: vi.fn(), lente: false,
 }));
 vi.mock('@/integrations/supabase/client', () => ({ supabase: { rpc: h.rpc } }));
 vi.mock('sonner', () => ({ toast: { success: h.sucesso, error: h.erro } }));
@@ -19,10 +19,11 @@ const linha = (id: string, extra: object = {}) => ({
 });
 let lista: Resposta;
 let vinculo: Resposta;
+let outras: Resposta;
 
 function montar(clienteId: string | null) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={qc}><ClienteDaConversa conversaId="conv1" clienteId={clienteId} /></QueryClientProvider>);
+  render(<QueryClientProvider client={qc}><ClienteDaConversa conversaId="conv1" clienteId={clienteId} onAbrirConversa={h.abrir} /></QueryClientProvider>);
 }
 const chamadasDeVinculo = () => h.rpc.mock.calls.filter(([n]) => n === 'whatsapp_conversa_vincular');
 const confirmar = () => screen.getByRole('button', { name: 'Confirmar cliente' });
@@ -32,9 +33,11 @@ beforeEach(() => {
   h.lente = false;
   lista = { data: [linha('a'), linha('b', { documento_tipo: 'CPF', documento_final: '8901', ultima_compra: null })], error: null };
   vinculo = { data: 'vinculado', error: null };
+  outras = { data: [], error: null };
   h.rpc.mockImplementation((nome: string) => {
     if (nome === 'whatsapp_conversa_vincular') return Promise.resolve(vinculo);
-    const q = { order: () => q, range: async () => lista };
+    const resposta = nome === 'get_whatsapp_conversa_linha' ? () => outras : () => lista;
+    const q = { order: () => q, range: async () => resposta() };
     return q;
   });
 });
@@ -107,5 +110,61 @@ describe('ClienteDaConversa', () => {
     h.lente = true;
     montar(null);
     expect(screen.getByRole('button', { name: 'Escolher cliente' })).toBeDisabled();
+  });
+});
+
+describe('outra conversa do mesmo celular', () => {
+  const outra = (situacao: string) => ({ data: [{ conversa_id: 'conv2', situacao }], error: null });
+
+  it('avisa e leva à outra conversa quando a vendedora pode corrigir', async () => {
+    outras = outra('corrigir');
+    montar('a');
+    expect(await screen.findByText(/escolha o mesmo cliente nela/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir a outra conversa' }));
+    expect(h.abrir).toHaveBeenCalledWith('conv2');
+    expect(h.track).toHaveBeenCalledWith('whatsapp.outra_conversa_aberta', { situacao: 'corrigir' });
+  });
+
+  it('cliente de outra carteira: manda para a gestão', async () => {
+    outras = outra('gestao');
+    montar('a');
+    expect(await screen.findByText(/peça à gestão/)).toBeInTheDocument();
+  });
+
+  it('na lente "Ver como" avisa sem mandar corrigir', async () => {
+    h.lente = true;
+    outras = outra('corrigir');
+    montar('a');
+    expect(await screen.findByText(/o envio automático fica parado/)).toBeInTheDocument();
+    expect(screen.queryByText(/escolha o mesmo cliente/)).toBeNull();
+  });
+
+  it('quem pediu para parar: não manda corrigir', async () => {
+    outras = outra('parou');
+    montar('a');
+    expect(await screen.findByText(/a pessoa pediu para parar/)).toBeInTheDocument();
+    expect(screen.queryByText(/escolha o mesmo cliente/)).toBeNull();
+  });
+
+  it.each([
+    ['função ainda ausente no banco', { data: null, error: { message: 'nao existe', code: 'PGRST202' } }],
+    ['resposta sem lista', { data: null, error: null }],
+    ['situação que a tela não conhece', { data: [{ conversa_id: 'conv2', situacao: 'nova' }], error: null }],
+  ])('%s: diz que não conferiu, nunca silêncio', async (_, resposta) => {
+    outras = resposta;
+    montar('a');
+    expect(await screen.findByText(/Não consegui conferir se este celular/)).toBeInTheDocument();
+  });
+
+  it('sem outra conversa: nenhum aviso', async () => {
+    montar('a');
+    await waitFor(() => expect(h.rpc).toHaveBeenCalledWith('get_whatsapp_conversa_linha', { p_conversa: 'conv1' }));
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('conversa sem cliente nem pergunta: o aviso dela já existe', () => {
+    montar(null);
+    expect(h.rpc).not.toHaveBeenCalledWith('get_whatsapp_conversa_linha', expect.anything());
   });
 });

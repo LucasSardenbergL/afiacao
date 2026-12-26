@@ -52,7 +52,11 @@ export function useWhatsappConversations() {
   useEffect(() => {
     const channel = supabase.channel('wa-conversations')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'whatsapp_conversations' },
-        () => qc.invalidateQueries({ queryKey: ['whatsapp', 'conversations'] }))
+        () => {
+          qc.invalidateQueries({ queryKey: ['whatsapp', 'conversations'] });
+          // outra pessoa pode ter acertado o cliente da outra conversa do mesmo celular
+          qc.invalidateQueries({ queryKey: ['whatsapp', 'linha'] });
+        })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
   }, [qc]);

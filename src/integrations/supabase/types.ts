@@ -33392,6 +33392,13 @@ export type Database = {
           ultima_compra: string
         }[]
       }
+      get_whatsapp_conversa_linha: {
+        Args: { p_conversa: string }
+        Returns: {
+          conversa_id: string
+          situacao: string
+        }[]
+      }
       get_whatsapp_funil: {
         Args: { p_dias?: number }
         Returns: {

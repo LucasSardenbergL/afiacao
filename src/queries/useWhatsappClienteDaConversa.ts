@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { fetchAllPages } from '@/lib/postgrest';
-import { lerCandidatos, type CandidatoConversa } from '@/lib/whatsapp/cliente-da-conversa';
+import {
+  lerCandidatos, lerOutrasConversas, type CandidatoConversa, type OutraConversa,
+} from '@/lib/whatsapp/cliente-da-conversa';
 
 const chave = (conversaId: string) => ['whatsapp', 'candidatos', conversaId];
 
@@ -20,6 +22,23 @@ export function useCandidatosDaConversa(conversaId: string, aberto: boolean) {
           .order('cliente_id', { ascending: true })
           .range(de, ate),
         'get_whatsapp_conversa_candidatos/conversa',
+      ));
+    },
+  });
+}
+
+/** Outras conversas do mesmo celular sem o mesmo cliente (o motor barra as duas). Só faz sentido com cliente escolhido. */
+export function useOutrasConversasDoNumero(conversaId: string, clienteId: string | null) {
+  return useQuery({
+    queryKey: ['whatsapp', 'linha', conversaId, clienteId],
+    enabled: clienteId !== null,
+    staleTime: 0, // muda pela escolha feita na OUTRA conversa
+    queryFn: async (): Promise<OutraConversa[]> => {
+      return lerOutrasConversas(await fetchAllPages(
+        (de, ate) => supabase.rpc('get_whatsapp_conversa_linha', { p_conversa: conversaId })
+          .order('conversa_id', { ascending: true })
+          .range(de, ate),
+        'get_whatsapp_conversa_linha/conversa',
       ));
     },
   });
@@ -45,6 +64,7 @@ export function useVincularCliente(conversaId: string) {
     onSettled: () => Promise.all([
       qc.invalidateQueries({ queryKey: ['whatsapp', 'conversations'] }),
       qc.invalidateQueries({ queryKey: chave(conversaId) }),
+      qc.invalidateQueries({ queryKey: ['whatsapp', 'linha'] }),
     ]),
   });
 }
