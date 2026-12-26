@@ -8,7 +8,13 @@ Tarefa F0.4 do plano `docs/superpowers/plans/2026-12-25-agente-pedido-whatsapp-f
 1. **A tela exige condição: sim**, por empresa, para a equipe. A trava está só na tela: o hook, o `submitOrder` e
    a edge aceitam vazio, e a edge troca vazio por `"999"` ("A Vista"). O item 11 da spec, que condicionava a F2a a
    essa exigência, está atendido para o botão "Enviar pedido" de `/sales/new`.
-2. **A finalização pelo celular serve: PENDENTE.** Depende dos dois pedidos reais do founder (abaixo).
+2. **A finalização pelo celular serve: sim.** Um pedido real saiu do celular, chegou ao Omie e o recibo foi
+   confirmado, passando no caminho pela trava de crédito e pela de estoque. O founder relatou que nada atrapalhou na
+   tela pequena; **nenhum defeito de tela pequena registrado**. Alcance da prova: 1 pedido, 1 item, só Oben, feito
+   pelo founder. Colacor, pedido nas duas empresas e uso pela Regina não foram exercitados.
+
+Os dois requisitos que a F0.4 devia responder estão atendidos. Antes de ligar a F2a, pesar os achados A4 e A5: ambos
+valem para qualquer aparelho.
 
 ## 1. Condição de pagamento, por empresa
 
@@ -79,4 +85,16 @@ tem de tocar em "Enviar pedido" outra vez (`src/pages/UnifiedOrder.tsx:989-991`)
   despacho 18:05:08 → 18:05:14, desfecho `criado`. `sales_orders` = `enviado`, com PV no Omie e parcela `T54`;
   `pedido_rascunho` = `encerrado`; recibo seq 1 `confirmada`, versão 3, `valor_observado` = `total_enviado`
   (177,20), `resolvida_por` = `edge`. É o primeiro recibo por conta confirmado em produção.
-- **Computador (`b3c0c62b`):** PENDENTE, ainda `rascunho` às 18:06:47.
+  A segunda tentativa foi com o estoque autorizado (`atp_override` = `true`).
+- **Computador: finalizado, mas em outro pedido.** O `b3c0c62b` nunca foi reenviado. Às 18:07:37 começou uma jornada
+  nova, com os mesmos itens (hash de `items` igual), que gerou outro checkout e a linha `f50cfb84`: barrada pelo
+  crédito às 18:07:53, exceção nova às 18:08:00, reenvio às 18:08:05, despacho 18:08:12 → 18:08:18 `criado`. Ficou
+  `enviado`, com PV e parcela `T54`; rascunho `encerrado`; recibo `confirmada`, versão 3, valor observado = enviado
+  (13,00). No Omie há **um** PV só desta venda.
+
+- **A5. O pedido barrado pelo crédito ficou órfão.** Às 18:10:29, `b3c0c62b` seguia `rascunho`, com
+  `pedido_rascunho` `aberto`, recibo `aberta` e exceção de crédito válida por 7 dias, embora a venda já tivesse saído
+  em `f50cfb84`. Se alguém o enviar, nasce um segundo PV da mesma venda. Não apurei por que a tela gerou checkout novo
+  em vez de reusar o pendente (página recarregada, "repetir pedido" ou remontagem à mão). O servidor não barrou:
+  um recibo `aberta` do mesmo cliente não impediu o pedido novo. Para a F2a, a fila precisa tratar "barrado e não
+  reenviado" como estado próprio.
