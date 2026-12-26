@@ -15,6 +15,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { AuditTrailDrawer } from '@/components/financeiro/AuditTrailDrawer';
 import { parsePostgresFinanceiroError } from '@/lib/financeiro/error-handler';
+import { avisoMesesPulados, mensagemDeFechamento } from '@/lib/financeiro/mes-fechado';
 import { useNavigate, Link } from 'react-router-dom';
 import { useIcMatches } from '@/hooks/useIcMatches';
 import { estadoDeLeitura, naoConsegui } from '@/lib/leitura/estado-de-leitura';
@@ -94,9 +95,10 @@ const FinanceiroFechamento = () => {
     setActing(true);
     try {
       // First recalculate DRE for this month
-      await triggerFinanceiroSync('calcular_dre', [co], { ano, meses: [mes] });
+      const aviso = avisoMesesPulados(await triggerFinanceiroSync('calcular_dre', [co], { ano, meses: [mes] }));
       await criarFechamento(co, ano, mes);
       toast.success(`Fechamento ${mesesNome[mes - 1]}/${ano} criado para ${COMPANIES[co].shortName}`);
+      if (aviso) toast.warning('O DRE deste mês não foi recalculado', { description: aviso });
       await load();
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Erro desconhecido';
@@ -128,8 +130,7 @@ const FinanceiroFechamento = () => {
       if (parsed.kind === 'mapping_incomplete') {
         setMappingPendentes(parsed.pendentes);
       } else {
-        const message = e instanceof Error ? e.message : 'Erro desconhecido';
-        toast.error('Erro', { description: message });
+        toast.error('Erro', { description: mensagemDeFechamento(e) });
       }
     } finally {
       setActing(false);
@@ -254,7 +255,7 @@ const FinanceiroFechamento = () => {
                             <p className="text-[10px] text-muted-foreground">v{fech.versao}</p>
                           )}
                           <div className="flex flex-col gap-1">
-                            {fech.status === 'aberto' && (
+                            {(fech.status === 'aberto' || fech.status === 'reaberto') && (
                               <Button size="sm" variant="outline" className="text-[10px] h-6"
                                 onClick={() => handleAcao(fech.id, 'revisar')} disabled={acting}>
                                 <Eye className="w-3 h-3 mr-1" /> Revisar

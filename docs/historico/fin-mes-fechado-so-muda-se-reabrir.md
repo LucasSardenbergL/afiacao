@@ -1,0 +1,33 @@
+# Mês fechado: o resultado só muda se alguém reabrir (2026-12-26)
+
+**Decisão do founder:** depois de fechado, o resultado do mês só muda se alguém reabrir o mês. Migration `20261226200000`, edge
+`omie-financeiro` v1.36. Em produção `fin_fechamentos` tinha 0 linhas: a brecha era latente, fechada antes do primeiro fechamento.
+
+## O que estava aberto
+
+- `calcularDRE` regravava `fin_dre_snapshots` sem consultar o fechamento, e a trava geral isenta `service_role`, que é quem grava. O
+  fechamento guarda só o **id** do snapshot — a mesma linha, sobrescrita. O recálculo diário mudaria qualquer mês fechado.
+- **Reabrir um mês do meio não destravava nada:** a trava olhava só o último mês fechado da empresa.
+- **Mês reaberto ficava sem botão** para revisar e fechar de novo, e refechar herdaria `aprovado_em` da rodada anterior (travaria sem
+  aprovação e pularia o gate do mapeamento).
+- A trava do evento recorrente olhava só `inicio`: barrava até encerrar o evento, e o INSERT era livre.
+
+## Como ficou
+
+- **Uma definição:** `fin_mes_travado_por(empresa, ano, mes)` — o próprio mês fechado **e aprovado**; senão, aberto se foi reaberto;
+  senão, o último fechado depois dele. Leem dela a trava geral, a do DRE, a do recorrente e a edge.
+- **DRE:** gatilho sem isenção de servidor, sem bypass e **sem override** — o override de emergência continua valendo para lançamento,
+  mas não muda o resultado: para isso, reabra. Trava consultiva por empresa (exclusiva em quem fecha, compartilhada em quem recalcula)
+  resolve a corrida. A edge pula o mês e devolve `meses_pulados`; não derruba o lote.
+- **Aprovar exige o DRE nos dois regimes.** Depois de travado, o que falta não entra mais; ausente não é zero.
+- **Mapeamento de categoria é livre** e vale para os meses abertos.
+- **Recorrente:** compara as OCORRÊNCIAS antes × depois (mesma regra de dia de `fin-cashflow-engine/recorrente.ts` — mudou lá, mude em
+  `fin_recorrente_ocorrencias`). Trocar o valor: encerrar no último mês fechado, criar outro no primeiro aberto.
+
+## O que ainda lê o mapeamento AO VIVO para mês fechado
+
+O detalhe por categoria do Orçamento (`drillLinha`) e a nota de `fin_calcular_confiabilidade`. Nenhum altera o resultado: o detalhe
+soma as categorias de hoje contra o DRE congelado e mostra a diferença como resíduo.
+
+Migration futura que regrave `fin_dre_snapshots` em massa será recusada nos meses fechados. É o desejado.
+Prova: `db/test-fin-mes-fechado-resultado.sh`.
