@@ -71,6 +71,7 @@ function cenario(receitas: Linha[], despesas: Linha[]): Linha[] {
     if (r.method === "POST" && tabela === "rpc/fin_cmv_gerencial_mes") {
       return json(rpcCmvGerencial.corpo, rpcCmvGerencial.status);
     }
+    if (r.method === "POST" && tabela === "rpc/fin_mes_travado_por") return json(null); // mês aberto
     if (r.method === "POST" && tabela === "fin_sync_log") return json(objeto ? { id: "log-1" } : [{ id: "log-1" }], 201);
     return json(objeto ? null : []);
   });

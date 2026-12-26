@@ -219,6 +219,7 @@ confere "estado de producao" "$RODADA/antes.txt" "$DRE_ABRE $REC_CRIA $REC_INICI
 
 echo "── migration real, duas vezes (idempotente) ──"
 if [ "${MOSTRA_MD5:-}" = 1 ]; then
+  # shellcheck disable=SC2016
   sed -n '/^CREATE OR REPLACE FUNCTION public.fin_period_lock_trigger/,/^END \$function\$;/p' "$MIG" | P -q >/dev/null
   P -qtA -c "SELECT 'md5 novo: ' || md5(prosrc) FROM pg_proc WHERE oid = 'public.fin_period_lock_trigger()'::regprocedure"; exit 0
 fi
