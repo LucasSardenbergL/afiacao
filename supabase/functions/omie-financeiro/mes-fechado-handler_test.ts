@@ -15,6 +15,7 @@ function banco() {
   const b = {
     fechados: new Set<number>(),
     linha: "cmv",
+    compras: [COMPRA],
     dre: new Map<string, Linha>(),
     trava: null as null | { status: number; corpo: unknown },
     aoGravar: (_l: Linha) => {},
@@ -25,7 +26,7 @@ function banco() {
     const objeto = (r.headers.get("Accept") ?? "").includes("vnd.pgrst.object");
     const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
     if (r.method === "GET") {
-      if (tabela === "fin_contas_pagar") return json(url.searchParams.has("id") ? [] : [COMPRA]);
+      if (tabela === "fin_contas_pagar") return json(url.searchParams.has("id") ? [] : b.compras);
       if (tabela === "fin_categoria_dre_mapping") return json([{ omie_codigo: "2.01.01", dre_linha: b.linha, company: "oben" }]);
       if (tabela === "fin_config_cashflow") return json(objeto ? { dre_tributario: null } : []);
       return json([]);
@@ -87,6 +88,7 @@ Deno.test("handler: categoria mudou — o mês aberto usa a nova, o fechado fica
 Deno.test("handler: calcular_dre_year pula o fechado e calcula os outros", async () => {
   const b = banco();
   b.fechados.add(1);
+  b.compras = []; // aqui importa quais meses foram gravados, não o valor
   const r = await chamar({ action: "calcular_dre_year", ano: 2025 }); // ano encerrado: 12 meses em qualquer dia
   igual(b.dre.size, 22, "11 meses × 2 regimes");
   igual(pulados(r.corpo).length, 2, "janeiro nos dois regimes");
