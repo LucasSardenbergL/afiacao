@@ -26,6 +26,8 @@ Provas PG17 (migration real, `LC_ALL=C` e `pt_BR.UTF-8`, sabotagem uma camada po
 3. Os logs ainda somem por `ON DELETE CASCADE` quando a equipe apaga o pai (`ai_decisions`, `user_tools`).
 4. A classe ampla das "125 tabelas" com histórico reescrevível pela equipe ficou fora do escopo.
 
+Em 26/12 o Codex revisou estas correções e achou dois P1 novos nas RPCs de cancelamento, corrigidos na `20261226040000`: ver [codex-retroativo-6-migrations-2612.md](codex-retroativo-6-migrations-2612.md). As pendências 1 e 2 acima continuam abertas.
+
 ## Lições
 
 - **Timestamp de migration é disputado até o push.** A main ganhou outra `20261226010000` enquanto a prova rodava; as três foram renumeradas para depois da última da main antes de abrir o PR.
