@@ -27,6 +27,7 @@
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { preencherT4PorChave } from "./t4.ts";
 import { classificarSonda, EDGE, EFEITO, erroSondaAmbigua, FONTE, respostaSonda, VERSAO } from "./versao.ts";
+import { atualizarVivas, novaVivasSummary, type PortaVivas, VIVAS_DIAS, type VivasSummary } from "./vivas.ts";
 import { classifyOmieResponse, computeBackoffMs } from "./retry.ts";
 import { cabeEspera, timeoutRequestMs } from "../_shared/omie-deadline.ts";
 import { atenderSondaOptions } from '../_shared/sonda-cron.ts';
@@ -108,6 +109,8 @@ interface EmpresaSummary extends Partial<ContagemModelo> {
   sombra?: SombraSummary;
   /** Revisita da janela larga (revisita.ts). Ausente quando o run não pediu `revisita_dias`. */
   revisita?: RevisitaSummary;
+  /** t4 das notas sem pedido ainda a caminho (vivas.ts, v1.13), a cada rodada. */
+  vivas?: VivasSummary;
   backfill?: BackfillSummary;
 }
 
@@ -592,6 +595,8 @@ function criarPortaPendentes(
   empresa: Empresa,
   fornecedorCodigo: number | undefined,
   t0: number,
+  /** Cada detalhe lido fica aqui: a fase das vivas o reaproveita (consulta repetida é REDUNDANT na Omie). */
+  detalhesLidos: Map<number, unknown>,
 ): PortaPendentes {
   const { app_key, app_secret } = getCredentials(empresa);
   const deadline = t0 + MAIN_LOOP_GUARD_MS;
@@ -617,7 +622,56 @@ function criarPortaPendentes(
       let lidoEm = "";
       const det = (await callOmie(app_key, app_secret, "ConsultarRecebimento", { nIdReceb }, deadline, (t) => { lidoEm = t; })) as OmieConsultarRecebimentoResponse;
       if (!det || det.faultstring) throw new Error(`ConsultarRecebimento faultstring: ${String(det?.faultstring ?? "vazio")}`);
+      detalhesLidos.set(nIdReceb, det);
       return { detalhe: det, lidoEm };
+    },
+  };
+}
+
+/** Porta das notas vivas (vivas.ts, v1.13). Só escreve t4, pelo compare-and-set de t4.ts. */
+function criarPortaVivas(
+  supabase: SupabaseClient,
+  empresa: Empresa,
+  fornecedorCodigo: number | undefined,
+  t0: number,
+): PortaVivas {
+  const { app_key, app_secret } = getCredentials(empresa);
+  const deadline = t0 + MAIN_LOOP_GUARD_MS;
+  const limiteIo = t0 + REVISITA_IO_LIMITE_MS;
+  const sinal = () => AbortSignal.timeout(Math.max(1, Math.min(REVISITA_PRAZO_IO_MS, limiteIo - Date.now())));
+  return {
+    async listar(limite) {
+      // Um dia de folga sobre o horizonte do motor (o corte dele é por data, sem fuso).
+      const desde = new Date(Date.now() - (VIVAS_DIAS + 1) * 86_400_000).toISOString();
+      let q = supabase
+        .from("purchase_orders_tracking")
+        .select("nid_receb, nfe_chave_acesso")
+        .eq("empresa", empresa)
+        .is("numero_pedido", null)
+        .is("t4_data_recebimento", null)
+        .neq("status", "CANCELADO")
+        .not("nid_receb", "is", null)
+        .not("nfe_chave_acesso", "is", null)
+        .gte("t2_data_faturamento", desde);
+      if (fornecedorCodigo) q = q.eq("fornecedor_codigo_omie", fornecedorCodigo);
+      const { data, error } = await q
+        .order("t2_data_faturamento", { ascending: true })
+        .order("id")
+        .limit(limite)
+        .abortSignal(sinal());
+      if (error) throw new Error(`notas vivas: ${error.message}`);
+      if (!Array.isArray(data)) throw new Error("notas vivas: resposta sem lista");
+      return data.map((l) => ({ nid_receb: Number(l.nid_receb), nfe_chave_acesso: String(l.nfe_chave_acesso) }));
+    },
+    async consultar(nIdReceb) {
+      await sleep(RATE_LIMIT_DELAY_MS);
+      const det = (await callOmie(app_key, app_secret, "ConsultarRecebimento", { nIdReceb }, deadline)) as OmieConsultarRecebimentoResponse;
+      if (!det || det.faultstring) throw new Error(`ConsultarRecebimento faultstring: ${String(det?.faultstring ?? "vazio")}`);
+      return det;
+    },
+    preencherT4: (chave, nIdReceb, t4Iso, agoraIso) => {
+      if (Date.now() >= limiteIo) throw new Error("orçamento de I/O das vivas esgotado");
+      return preencherT4PorChave(supabase, empresa, chave, nIdReceb, t4Iso, agoraIso, sinal);
     },
   };
 }
@@ -1313,6 +1367,12 @@ Deno.serve(async (req) => {
     const summary: EmpresaSummary[] = [];
     const filasSombra = new Map<Empresa, { s: EmpresaSummary; fila: ItemFilaSombra[] }>();
     const processadasPorEmpresa = new Map<Empresa, Set<number>>();
+    const detalhesPorEmpresa = new Map<Empresa, Map<number, unknown>>();
+    const detalhesDaEmpresa = (e: Empresa) => {
+      const m = detalhesPorEmpresa.get(e) ?? new Map<number, unknown>();
+      detalhesPorEmpresa.set(e, m);
+      return m;
+    };
     const sombraTemTempo = () => Date.now() - t0 < MAIN_LOOP_GUARD_MS - SOMBRA_FOLGA_MS;
     const aConcluir: Array<{ empLogId: Awaited<ReturnType<typeof logSync>>; s: EmpresaSummary; falha: string | undefined }> = [];
     // O finally conclui TODA empresa que terminou com sucesso, mesmo se algo lançar depois dela (outra empresa, a sombra).
@@ -1427,7 +1487,7 @@ Deno.serve(async (req) => {
         const processadas = processadasPorEmpresa.get(empresa) ?? new Set<number>();
         processadasPorEmpresa.set(empresa, processadas);
         await executarFaseSombra(fila, criarPortaSombra(supabase, empresa), () => lerSkusComEquivalencia(supabase, empresa), sombraTemTempo, r, {
-          empresa, porta: criarPortaPendentes(supabase, empresa, fornecedorCodigo, t0), lidasNoRun: processadas, teto: TETO_PENDENTES_POR_RUN,
+          empresa, porta: criarPortaPendentes(supabase, empresa, fornecedorCodigo, t0, detalhesDaEmpresa(empresa)), lidasNoRun: processadas, teto: TETO_PENDENTES_POR_RUN,
         });
         if (r.pendentes) {
           const p = r.pendentes;
@@ -1439,6 +1499,36 @@ Deno.serve(async (req) => {
       }
     } catch (errSombra) {
       console.error(`[sync-nfes] fase da sombra erro (o vínculo segue): ${mensagemDeErro(errSombra) ?? "erro sem mensagem"}`);
+    }
+
+    // Notas vivas (vivas.ts, v1.13): o recebimento vira t4 na própria rodada, não só na revisita diária. Depois da
+    // sombra, para reaproveitar o detalhe que ela já leu.
+    if (!apenasBackfill) {
+      for (const c of aConcluir) {
+        const v = novaVivasSummary();
+        c.s.vivas = v;
+        try {
+          await atualizarVivas(
+            criarPortaVivas(supabase, c.s.empresa, fornecedorCodigo, t0),
+            processadasPorEmpresa.get(c.s.empresa) ?? new Set<number>(),
+            detalhesDaEmpresa(c.s.empresa),
+            (raw) => mapNFe(raw as OmieConsultarRecebimentoResponse),
+            {
+              agoraIso: () => new Date().toISOString(),
+              temTempo: () => Date.now() - t0 < REVISITA_INICIO_LIMITE_MS,
+              log: (msg) => console.warn(`[sync-nfes] ${c.s.empresa} ${msg}`),
+            },
+            v,
+          );
+          console.log(
+            `[sync-nfes] ${c.s.empresa} vivas: listadas=${v.listadas} no_run=${v.ja_no_run} reaproveitadas=${v.reaproveitadas} ` +
+            `consultadas=${v.consultadas} a_caminho=${v.ainda_a_caminho} t4=${v.t4_preenchidos} tempo=${v.puladas_por_tempo} erros=${v.erros}`,
+          );
+        } catch (errVv) {
+          v.erros++;
+          console.error(`[sync-nfes] ${c.s.empresa} vivas erro (o run segue): ${mensagemDeErro(errVv) ?? "erro sem mensagem"}`);
+        }
+      }
     }
 
     // Revisita da janela larga (revisita.ts): a ÚLTIMA fase, com a sobra do orçamento — o trabalho prioritário

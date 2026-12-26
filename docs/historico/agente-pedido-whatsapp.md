@@ -57,4 +57,37 @@ redundantes com o md5 e ficaram, por não abortarem migration sã.
   antiga de volta ficam vermelhos `E1` (o que sobrou) e `E5` (o contador). A prova exige os dois vermelhos pelo
   valor certo (`B=a,c,d`, `N=1`) e os outros três verdes na mesma base.
 
-**Próxima fatia que não depende do número fixo:** F0.3 (cota de IA para chamador de sistema).
+## F0.3 — cota de IA para chamador de sistema (2026-12-26)
+
+**O que mudou.** `ia_consumir_cota` conta por usuário e recusa usuário nulo; o agente roda por cron e nasceria sem
+ler nenhuma mensagem. Entraram a tabela `ia_uso_evento_sistema`, a RPC `ia_consumir_cota_sistema(chamador, funcao)`
+e o módulo `_shared/ia-cota-sistema.ts` (`consumirCotaSistema`). O consumo é contado por função, somando todos os
+chamadores; `chamador` é só rastro. Limites iniciais: `agente-pedido-extracao` 60 por hora e 400 por dia,
+`agente-pedido-transcricao` 40 e 200, ajustáveis por `UPDATE` em `ia_uso_limite`. A cota por usuário não mudou.
+Migration `20261226020000_ia_cota_chamador_de_sistema.sql`; prova `db/test-ia-cota-sistema.sh` (37 asserts).
+Dormente: nada chama a RPC até a F1.6.
+
+**Onde a entrega diverge do plano, e por quê.**
+
+- **Módulo próprio, não `ia-cota.ts`.** Seis edges importam `ia-cota.ts`; editá-lo mudaria o fingerprint servido
+  das seis e pediria seis deploys manuais sem mudança de comportamento. A F1.6 importa de
+  `_shared/ia-cota-sistema.ts`.
+- **O gate não aceita `consumirCotaSistema(` em qualquer edge.** A cota é uma só para todos: numa edge aberta a
+  JWT, um customer sozinho a esgotaria pelos demais. Só conta com `authorizeCron(` na edge, com a recusa retornada
+  (`if (!x.ok) return`), e sem `auth.getUser` ou `auth.getClaims`.
+- **Purga na própria RPC.** O plano não previa limpeza e a tabela cresceria sem prazo. Cada consumo permitido
+  apaga os eventos da função com mais de 7 dias (mesmo prazo da cota por usuário), sem cron novo.
+
+**Revisão independente (Codex): sem P0, dois P1 corrigidos.** (1) O gate aceitava `authorizeCron` com o retorno
+ignorado. (2) Com as janelas da hora e do dia cheias ao mesmo tempo, a função devolvia só a espera da hora: dizia 10
+minutos quando a vaga abria em 23 h. Agora vale a maior (`C11`). **A cota por usuário (`ia_consumir_cota`) tem o
+mesmo defeito**, de onde ele foi copiado: não vaza orçamento, mas a mensagem ao usuário promete cedo demais. Não foi
+mexida aqui. P2 tratados: a PÓS confere as colunas da tabela, e a purga está documentada como oportunista. P2 não
+tratado: recusar resposta contraditória (`permitido` com motivo de negação), que a RPC não produz.
+
+**Lição de método.** Num Postgres local puro a função nova nasce aberta só a `PUBLIC`; em produção, os default
+privileges do schema a abrem também a `anon` e `authenticated`. Sem reproduzi-los no stub, um `REVOKE` que
+esquecesse `anon` passaria verde.
+
+**Próxima fatia que não depende do número fixo:** F0.4 (tela de venda: condição de pagamento e celular), F0.5
+(LGPD) ou F1.1 (tabelas do agente).

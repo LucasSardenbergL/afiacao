@@ -237,6 +237,8 @@ CV_PREDECESSORAS=(
 #   · 20261226000000 (reposição · pedido em envio no portal conta como a caminho, e as reservas recusam o recomprado) recria
 #     o mesmo motor e a PRE exige o corpo de prod da 20261225220000 (md5 51cd2fe7…), que está FORA (acima). Prova que
 #     cobre: db/test-portal-em-envio-recompra.sh (snapshot + reservas de prod por md5, 10 sabotagens, nos dois locales).
+#   · 20261226010000 (reposição · nota já recebida não conta como a caminho) recria a MESMA função; a PRE exige o corpo da
+#     20261226000000 (md5 d0fb9299…), que está FORA (acima). Prova: db/test-motor-nota-a-caminho.sh, 24 asserts, 17 sabotagens, 2 PÓS.
 CV_FORA=(
   "20261111100000_radar_acompanhamento_pacote_g.sql"
   "20261111134000_radar_posse_pacote_l.sql"
@@ -255,6 +257,7 @@ CV_FORA=(
   "20261224210000_reposicao_motor_soma_saldo_codigo_antigo.sql"
   "20261225220000_reposicao_motor_conta_nota_a_caminho.sql"
   "20261226000000_reposicao_portal_em_envio_conta_a_caminho.sql"
+  "20261226010000_reposicao_motor_nota_recebida_nao_conta.sql"
 )
 _cv_fora() {
   local x
