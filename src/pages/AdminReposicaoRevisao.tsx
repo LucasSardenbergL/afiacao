@@ -114,7 +114,8 @@ export default function AdminReposicaoRevisao() {
         sku={openSku}
         onClose={() => setOpenSku(null)}
         onSaveValues={(values) =>
-          openSku && updateMutation.mutate({ id: openSku.id, values })
+          // Fecha ao salvar: openSku é uma cópia, e reeditar a cópia velha desfaria a meta recém-fixada.
+          openSku && updateMutation.mutate({ id: openSku.id, values }, { onSuccess: () => setOpenSku(null) })
         }
         isSaving={updateMutation.isPending}
       />
