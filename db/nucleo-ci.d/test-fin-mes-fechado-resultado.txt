@@ -1,0 +1,4 @@
+# Mês fechado: o resultado só muda se reabrir (20261226200000). DRE travado inclusive para o servidor, definição única de
+# "fechado", mapeamento livre, recorrente comparado por ocorrência. Corrida aprovar × recalcular em duas conexões, 5 recusas
+# de PRE/PÓS e 23 sabotagens com controle na mesma rodada.
+db/test-fin-mes-fechado-resultado.sh 33
