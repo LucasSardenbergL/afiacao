@@ -12,6 +12,7 @@ import {
 // vez de recomendar sobre catálogo parcial. Detalhe e medições: recommend-leituras.ts.
 import { carregarCluster, carregarInsumos } from "../_shared/recommend-leituras.ts";
 import type { BancoPostgrest } from "../_shared/paginate.ts";
+import { lerCesta, registrarEvento, registrarImpressoes, textoObrigatorio } from "../_shared/recommend-registro.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 import { lerEstoque, semSaldoConhecido } from "../_shared/estoque-desconhecido.ts";
@@ -414,9 +415,7 @@ async function recommend(
     weights: { wA: pA, wP: pP, wS: pS, wC: pC },
   }));
 
-  if (logRows.length > 0) {
-    await db.from("recommendation_log").insert(logRows);
-  }
+  await registrarImpressoes(db, logRows);
 
   // FU4-F/3: a decisão de quem vê número acontece AQUI, no servidor. Antes, `_admin.cost_final` ia
   // para todo staff e o browser apagava depois de receber (useRecommendationEngine.ts) — a resposta
@@ -431,31 +430,6 @@ async function recommend(
       podeCusto,
     ),
   };
-}
-
-// ======== LOG EVENT ========
-
-async function logEvent(
-  db: SupabaseClient,
-  farmerId: string,
-  customerId: string,
-  productId: string,
-  eventType: string,
-  extras: Record<string, unknown> = {}
-) {
-  await db.from("recommendation_log").insert({
-    farmer_id: farmerId,
-    customer_user_id: customerId,
-    product_id: productId,
-    event_type: eventType,
-    ...extras,
-    // Evento (accept/reject) não carrega custo/margem (a impressão carregou) → null EXPLÍCITO e
-    // DEPOIS de ...extras (autoritativo, não clobberável), senão o DEFAULT 0 do schema fabrica R$0
-    // (Codex #4 fabricação + #6 ordem do spread).
-    unit_cost: null,
-    margin: null,
-  });
-  return { logged: true };
 }
 
 // ======== MAIN HANDLER ========
@@ -564,24 +538,32 @@ Deno.serve(async (req) => {
 
     switch (action) {
       case "recommend": {
-        const { customer_id, basket_product_ids = [] } = params;
-        if (!customer_id) throw new Error("customer_id obrigatório");
+        const customerId = textoObrigatorio(params.customer_id, "customer_id");
+        const cesta = lerCesta(params.basket_product_ids);
         // ⚠️ supabaseAuth (JWT do usuário), NÃO supabaseAdmin: pode_ler_custo() resolve por
         // auth.uid(). Com service_role o uid é NULL e a resposta seria `false` — fail-closed.
         const podeCusto = await podeLerCusto(supabaseAuth);
-        result = await recommend(supabaseAdmin, customer_id, basket_product_ids, user.id, podeCusto);
+        result = await recommend(supabaseAdmin, customerId, cesta, user.id, podeCusto);
         break;
       }
       case "log_accept": {
-        const { customer_id, product_id, quantity_accepted, sales_order_id } = params;
-        result = await logEvent(supabaseAdmin, user.id, customer_id, product_id, "accept", {
-          quantity_accepted, sales_order_id,
+        result = await registrarEvento(supabaseAdmin, {
+          farmerId: user.id,
+          customerId: textoObrigatorio(params.customer_id, "customer_id"),
+          productId: textoObrigatorio(params.product_id, "product_id"),
+          eventType: "accept",
+          quantityAccepted: params.quantity_accepted,
+          salesOrderId: params.sales_order_id,
         });
         break;
       }
       case "log_reject": {
-        const { customer_id, product_id } = params;
-        result = await logEvent(supabaseAdmin, user.id, customer_id, product_id, "reject");
+        result = await registrarEvento(supabaseAdmin, {
+          farmerId: user.id,
+          customerId: textoObrigatorio(params.customer_id, "customer_id"),
+          productId: textoObrigatorio(params.product_id, "product_id"),
+          eventType: "reject",
+        });
         break;
       }
       default:
