@@ -84,8 +84,31 @@ let encerrarResponde: () => Response = () => json(true);
 const CLAIM = { disparo_claim_em: "2026-12-01T12:00:00Z" };
 const travado = () => json([{ pedido_id: 501, bloqueado: true, pedidos_novos: [777], skus: ["7614"] }]);
 const livre = () => json([{ pedido_id: 501, bloqueado: false, pedidos_novos: [], skus: [] }]);
-const teste = (nome: string, fn: () => Promise<void> | void) =>
-  Deno.test({ name: `falha recomprada: ${nome}`, fn, sanitizeOps: false, sanitizeResources: false });
+/** O portal fecha de sábado 12h a segunda 6h (SP). Com o relógio da máquina, os testes que chegam a ele reprovavam no fim de semana. */
+const QUARTA = "2026-12-02T13:00:00.000Z"; // 10:00 em SP, portal aberto
+const DOMINGO = "2026-12-06T15:00:00.000Z"; // 12:00 em SP, portal fechado
+const DateReal = Date;
+/** Roda `fn` a partir de `iso`. O relógio ANDA (desloca, não congela): a edge tem esperas com prazo por `Date.now()`. */
+async function comRelogio(iso: string, fn: () => Promise<void> | void) {
+  const desvio = DateReal.parse(iso) - DateReal.now();
+  class DateDeslocado extends DateReal {
+    constructor(...a: unknown[]) {
+      if (a.length === 0) super(DateReal.now() + desvio);
+      else super(...(a as [string]));
+    }
+    static override now() {
+      return DateReal.now() + desvio;
+    }
+  }
+  globalThis.Date = DateDeslocado as DateConstructor;
+  try {
+    await fn();
+  } finally {
+    globalThis.Date = DateReal;
+  }
+}
+const teste = (nome: string, fn: () => Promise<void> | void, quando = QUARTA) =>
+  Deno.test({ name: `falha recomprada: ${nome}`, fn: () => comRelogio(quando, fn), sanitizeOps: false, sanitizeResources: false });
 
 teste("item já em pedido mais novo ⇒ nada é enviado nem escrito", async () => {
   const s = await clicar(travado);
@@ -213,9 +236,9 @@ teste("só consulta sem pedido ⇒ 400, nunca o lote do dia", async () => {
 const ATE_O_FIM: Record<string, unknown> = {
   pedido_compra_item: [{ id: 1, pedido_id: 501, sku_codigo_omie: "7614", sku_descricao: "TINTA", qtde_final: 2, qtde_sugerida: 2, preco_unitario: 50, valor_linha: 100 }],
   fornecedor_omie_cache: [{ omie_codigo_cliente_fornecedor: 9, razao_social_omie: "FORN F", cnpj: null }],
-  "rpc/reposicao_claim_disparo": { claimed: true, desde: new Date().toISOString() },
+  "rpc/reposicao_claim_disparo": { claimed: true, desde: QUARTA },
   "rpc/iniciar_envio_portal_pre_claim": true,
-  sync_state: [{ status: "complete", last_sync_at: new Date().toISOString() }],
+  sync_state: [{ status: "complete", last_sync_at: QUARTA }],
   "/functions/v1/enviar-pedido-portal-sayerlack": { accepted: true },
 };
 const SAYERLACK = { fornecedor_nome: "RENNER SAYERLACK S/A", valor_total: 5000 };
@@ -239,6 +262,11 @@ teste("v1.24 CONTROLE: sem recompra, o run chega ao IncluirPedCompra e ao portal
   const p = await ateOFim(livre, SAYERLACK);
   igual([portal, p.corpo.aguardando_portal_sayerlack, p.omie], [1, 1, []], "enviou ao portal");
 });
+
+teste("portal fechado (domingo): o mesmo run não chama o portal nem abre o pré-claim", async () => {
+  const s = await ateOFim(livre, SAYERLACK);
+  igual([portal, s.escritas.includes("POST rpc/iniciar_envio_portal_pre_claim"), s.omie, s.corpo.portal_fechado], [0, false, [], 1], "nada enviado, e o motivo é o portal fechado");
+}, DOMINGO);
 
 teste("v1.24: recomprado entre o início e o Omie ⇒ nada criado, sem claim", async () => {
   const s = await ateOFim(mudaNa(2, travado));
