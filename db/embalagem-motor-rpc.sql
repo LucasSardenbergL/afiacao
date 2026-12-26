@@ -3,7 +3,8 @@
 --
 -- O guard src/lib/reposicao/__tests__/embalagem-motor-paridade.test.ts exige que este arquivo, do CREATE OR
 -- REPLACE até o FIM, seja IGUAL ao trecho da ÚLTIMA migration que recria a função (a que vence em prod).
--- Desde 2026-12-25 essa migration é a 20261225220000_reposicao_motor_conta_nota_a_caminho.sql (nota emitida e não
+-- Desde 2026-12-26 essa migration é a 20261226000000_reposicao_portal_em_envio_conta_a_caminho.sql (pedido em falha que
+-- está em envio no portal conta como a caminho); antes, a 20261225220000 (nota emitida e não
 -- recebida, sem pedido no Omie, conta como a caminho); antes, a 20261224210000 (soma o saldo
 -- que resta no código substituído); antes, a 20261223210000 (sem data = velho,
 -- seed alto vai ao log, relógio adiantado não vira referência); antes, a 20261222120000 (retrato velho
@@ -168,6 +169,11 @@ BEGIN
            AND pcs2.omie_pedido_compra_numero IS NULL
          ))
         OR (pcs2.status_envio_portal IN ('sucesso_portal','enviado_portal') AND pcs2.portal_protocolo IS NOT NULL AND pcs2.omie_pedido_compra_numero IS NULL AND pcs2.status NOT IN ('cancelado','expirado_sem_aprovacao'))
+        -- [EM ENVIO] 'falha_envio' não conta como a caminho, mas o que está AGORA sendo digitado no portal pode virar
+        -- compra a qualquer segundo (o robô leva até ~5 min). Fora daqui, o motor recomprava o SKU no meio do envio e as
+        -- duas compras valiam. Sem limite de idade porque o estado é passageiro: o watchdog o encerra. Com nº no Omie o
+        -- pedido já está no pendente do Omie. O outro lado (motor antes do envio) é da reserva, envio_portal_claim_ids.
+        OR (pcs2.status = 'falha_envio' AND pcs2.status_envio_portal = 'enviando_portal' AND pcs2.omie_pedido_compra_numero IS NULL)
       )
     GROUP BY pcs2.empresa, pci.sku_codigo_omie
   ),
@@ -1168,3 +1174,16 @@ BEGIN
   RAISE NOTICE 'MOTOR-NOTA-A-CAMINHO-OK';
 END
 $pos_nc$;
+
+-- PÓS (2026-12-26), autocontida: o pedido em falha que está em envio no portal conta como a caminho.
+DO $pos_ev$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF position($c$OR (pcs2.status = 'falha_envio' AND pcs2.status_envio_portal = 'enviando_portal' AND pcs2.omie_pedido_compra_numero IS NULL)$c$ IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-EV1 FALHOU: o pedido em envio no portal não conta como a caminho = compra dupla';
+  END IF;
+  RAISE NOTICE 'MOTOR-EM-ENVIO-OK';
+END
+$pos_ev$;
