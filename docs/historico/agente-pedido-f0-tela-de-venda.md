@@ -112,6 +112,22 @@ tem de tocar em "Enviar pedido" outra vez (`src/pages/UnifiedOrder.tsx:989-991`)
 
   O conserto é tarefa à parte. As duas primeiras causas são fechadas; as duas últimas pedem teste num iPhone.
 
+  **Corrigido em 2026-12-26 (falta o Publish e o teste do founder no iPhone).** Medido na página real com dados
+  falsos, Chromium em modo toque, 375px:
+
+  | Medida | Antes | Depois |
+  |---|---|---|
+  | largura da página (o nome da base a alargava) | 448px | 375px |
+  | fonte dos campos com ponteiro grosso | 12 a 14px | 16px |
+  | nome da base sob preço / "Ajustar" / "Pedir de novo" | 107 / 50 / 114px | 0 |
+  | área de texto do assistente sob o 1º botão | 14px | 0 |
+  | preço no carrinho | valor cortado, total fora do cartão | valor inteiro, na 2ª linha |
+  | janela "bloqueado por crédito" | mais alta que a tela, sem rolar | rola |
+
+  A causa 3 se confirmou no CSS: `text-sm`/`text-xs` do campo venciam a regra anti-zoom, em todos os campos do app.
+  O corte tinha uma segunda causa, que a leitura não viu: o `nowrap` do nome da base alargava a página inteira.
+  O zoom em si só existe no Safari do iPhone e não foi reproduzido aqui.
+
 **Depois do teste:** o founder excluiu o rascunho órfão do A5; a linha `b3c0c62b` não existe mais em `sales_orders`
 (conferido 18:14:45 UTC). As duas vendas seguem com um PV cada. O `pedido_rascunho` `35b0a6b8` e o recibo dele, porém, continuam `aberto` e `aberta`
 depois da exclusão. Não apurei se isso provoca aviso no próximo pedido do mesmo cliente.
