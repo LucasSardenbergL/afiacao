@@ -93,7 +93,7 @@ BEGIN
   EXECUTE p_sql; GET DIAGNOSTICS n = ROW_COUNT;
   RETURN 'gravou:' || n;
 EXCEPTION WHEN SQLSTATE 'P0001' OR SQLSTATE 'P0002' THEN
-  IF SQLERRM ~ '^(PERIOD_LOCKED|DRE_MES_FECHADO|FECHAMENTO_SEM_DRE): ' THEN
+  IF SQLERRM ~ '^(PERIOD_LOCKED|DRE_MES_FECHADO|FECHAMENTO_SEM_DRE|FECHAMENTO_SO_REABRINDO): ' THEN
     RETURN 'recusou ' || split_part(SQLERRM, ':', 1) || ' ' || (regexp_match(SQLERRM, '(\d\d/\d{4}) da empresa (\S+)'))[1]
       || ' ' || (regexp_match(SQLERRM, '(\d\d/\d{4}) da empresa (\S+)'))[2] || COALESCE(' ate ' || (regexp_match(SQLERRM, ' em (\d{4}-\d\d-\d\d)\.'))[1], '');
   ELSIF SQLERRM LIKE 'MAPPING\_INCOMPLETE: %' THEN RETURN 'recusou MAPPING_INCOMPLETE';
@@ -149,6 +149,14 @@ caso fech_aprova_amarra_dre      u - "$APROVA WHERE company='N' AND mes=1; SELEC
 caso fech_aprova_sem_dre         u - "$APROVA WHERE company='N' AND mes=2" "recusou FECHAMENTO_SEM_DRE 02/2026 N"
 caso fech_insere_aprovado_sem_dre s - "INSERT INTO public.fin_fechamentos (company,ano,mes,status,aprovado_em) VALUES ('B',2026,9,'fechado','2026-05-01')" "recusou FECHAMENTO_SEM_DRE 09/2026 B"
 caso fech_reaprova_passa_pelo_mapa u - "$FECHA WHERE company='M'; $APROVA WHERE company='M'" "recusou MAPPING_INCOMPLETE"
+caso fech_aprova_atras_de_fechado s - "INSERT INTO public.fin_fechamentos (company,ano,mes,status,aprovado_em) VALUES ('A',2026,1,'fechado','2026-05-01')" "recusou FECHAMENTO_SEM_DRE 01/2026 A"
+caso fech_sai_sem_reabrir        s - "UPDATE public.fin_fechamentos SET status='em_revisao' WHERE company='A' AND mes=3" "recusou FECHAMENTO_SO_REABRINDO 03/2026 A"
+caso fech_reabre_sem_data        s - "UPDATE public.fin_fechamentos SET status='reaberto' WHERE company='A' AND mes=3" "recusou FECHAMENTO_SO_REABRINDO 03/2026 A"
+caso fech_apaga_aprovacao        s - "UPDATE public.fin_fechamentos SET aprovado_em=NULL WHERE company='A' AND mes=3" "recusou FECHAMENTO_SO_REABRINDO 03/2026 A"
+caso fech_muda_de_mes            s - "UPDATE public.fin_fechamentos SET mes=4 WHERE company='A' AND mes=3" "recusou FECHAMENTO_SO_REABRINDO 03/2026 A"
+caso fech_apaga_aprovado         s - "DELETE FROM public.fin_fechamentos WHERE company='A' AND mes=3" "recusou FECHAMENTO_SO_REABRINDO 03/2026 A"
+caso fech_reabre_e_recalcula     s - "UPDATE public.fin_fechamentos SET status='reaberto', reaberto_em='2026-05-02' WHERE company='A' AND mes=3; $(upsert A 3)" "gravou:1"
+caso fech_apaga_nao_aprovado     s - "DELETE FROM public.fin_fechamentos WHERE company='D'" "gravou:1"
 caso fech_nota_em_aprovado       u - "UPDATE public.fin_fechamentos SET versao=2 WHERE company='F'" "gravou:1"
 # ── 4. mapeamento livre ──
 caso map_altera                  u - "UPDATE public.fin_categoria_dre_mapping SET dre_linha='despesas_operacionais' WHERE id=1" "gravou:1"
@@ -215,7 +223,7 @@ DRE_ABRE="dre_fechado_servidor dre_fechado_bypass dre_anterior_sem_fechamento dr
 REC_CRIA="rec_cria_no_passado rec_cria_clamp_ultimo_dia rec_override_de_outro rec_override_so_de_um_mes"
 REC_INICIO="rec_encerra_no_ultimo_fechado rec_encerra_antes rec_troca_em_duas_etapas rec_muda_valor rec_muda_categoria rec_muda_folha rec_muda_tipo rec_muda_dia rec_desativa rec_muda_empresa rec_muda_descricao rec_estende_encerrado rec_apaga rec_muda_no_reaberto"
 bateria "$RODADA/antes.txt"
-confere "estado de producao" "$RODADA/antes.txt" "$DRE_ABRE $REC_CRIA $REC_INICIO fech_refecha_sem_aprovar fech_aprova_amarra_dre fech_aprova_sem_dre fech_insere_aprovado_sem_dre map_altera map_apaga evt_reaberto_no_meio"
+confere "estado de producao" "$RODADA/antes.txt" "$DRE_ABRE $REC_CRIA $REC_INICIO fech_refecha_sem_aprovar fech_aprova_amarra_dre fech_aprova_sem_dre fech_insere_aprovado_sem_dre fech_aprova_atras_de_fechado fech_sai_sem_reabrir fech_reabre_sem_data fech_apaga_aprovacao fech_muda_de_mes fech_apaga_aprovado map_altera map_apaga evt_reaberto_no_meio"
 
 echo "── migration real, duas vezes (idempotente) ──"
 if [ "${MOSTRA_MD5:-}" = 1 ]; then
@@ -311,7 +319,7 @@ sabota "S6 so o proprio mes trava, o anterior nao" "s/ELSE (SELECT max(m) FROM f
   "dre_anterior_sem_fechamento dre_fechado_apaga"
 sabota "S7 reaberto vence o proprio mes ja reaprovado" "/ AND travado)  THEN make_date/d" "dre_reaberto_e_reaprovado"
 sabota "S8 refechar herda a aprovacao antiga" "/^      NEW.aprovado_em := NULL;\$/d; /^      NEW.aprovado_por := NULL;\$/d" "fech_refecha_sem_aprovar fech_refecha_segue_aberto"
-sabota "S9 aprova sem DRE" "s/IF v_caixa IS NULL OR v_competencia IS NULL THEN/IF false THEN/" "fech_aprova_sem_dre fech_insere_aprovado_sem_dre"
+sabota "S9 aprova sem DRE" "s/IF v_caixa IS NULL OR v_competencia IS NULL THEN/IF false THEN/" "fech_aprova_sem_dre fech_insere_aprovado_sem_dre fech_aprova_atras_de_fechado"
 sabota "S10 aprova com um regime so" "s/IF v_caixa IS NULL OR v_competencia IS NULL THEN/IF v_caixa IS NULL THEN/" "fech_aprova_sem_dre"
 sabota "S11 nao amarra o DRE aprovado" "/^    NEW.snapshot_dre_caixa_id := v_caixa;\$/d" "fech_aprova_amarra_dre"
 sabota "S12 recorrente ignora o que some" "s/^      (SELECT \* FROM fin_recorrente_ocorrencias(v_antes.*/      (SELECT * FROM fin_recorrente_ocorrencias(NULL, v_ate))/" \
@@ -328,6 +336,9 @@ sabota "S19 valor nao conta" "s/(p).valor, (p).tipo/0::numeric, (p).tipo/" "rec_
 sabota "S20 trava geral deixa de ler a definicao" "s/CONTINUE WHEN v_travado_por IS NULL;/CONTINUE;/" "orc_fechado evt_ultimo_dia_fechado est_fechado"
 sabota "S21 trava geral deixa de isentar o servidor" "/^CREATE OR REPLACE FUNCTION public.fin_period_lock_trigger/,/^END/ s/IF auth.role() = 'service_role' THEN RETURN COALESCE(NEW, OLD); END IF;//" "evt_servidor"
 
+sabota "S22 aprovado sai para outro status" "s/IF TG_OP <> 'INSERT' AND OLD.status = 'fechado' AND OLD.aprovado_em IS NOT NULL THEN/IF false THEN/" \
+  "fech_sai_sem_reabrir fech_reabre_sem_data fech_apaga_aprovacao fech_muda_de_mes fech_apaga_aprovado"
+sabota "S23 reabrir sem data" "s/(NEW.status = 'reaberto' AND NEW.reaberto_em IS NOT NULL\$/(NEW.status = 'reaberto'/; s/^                AND NEW.reaberto_em IS DISTINCT FROM OLD.reaberto_em) IS NOT TRUE/                ) IS NOT TRUE/" "fech_reabre_sem_data"
 echo "── SABOTAGENS da corrida ──"
 # shellcheck disable=SC2016
 sed "/^CREATE OR REPLACE FUNCTION public.fin_dre_snapshot_trava/,/^END/ s/PERFORM pg_advisory_xact_lock_shared.*//" "$RODADA/orig.sql" > "$RODADA/sab.sql"

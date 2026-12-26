@@ -20,6 +20,8 @@
   mas não muda o resultado: para isso, reabra. Trava consultiva por empresa (exclusiva em quem fecha, compartilhada em quem recalcula)
   resolve a corrida. A edge pula o mês e devolve `meses_pulados`; não derruba o lote.
 - **Aprovar exige o DRE nos dois regimes.** Depois de travado, o que falta não entra mais; ausente não é zero.
+- **Só sai de "fechado e aprovado" reabrindo**, com `reaberto_em` novo. Outro status, outro mês, apagar a aprovação ou a linha são
+  recusados (`FECHAMENTO_SO_REABRINDO`), inclusive para o servidor: destravariam o mês sem ninguém ter reaberto. Achado da revisão independente.
 - **Mapeamento de categoria é livre** e vale para os meses abertos.
 - **Recorrente:** compara as OCORRÊNCIAS antes × depois (mesma regra de dia de `fin-cashflow-engine/recorrente.ts` — mudou lá, mude em
   `fin_recorrente_ocorrencias`). Trocar o valor: encerrar no último mês fechado, criar outro no primeiro aberto.
@@ -31,3 +33,8 @@ soma as categorias de hoje contra o DRE congelado e mostra a diferença como res
 
 Migration futura que regrave `fin_dre_snapshots` em massa será recusada nos meses fechados. É o desejado.
 Prova: `db/test-fin-mes-fechado-resultado.sh`.
+
+## A trava nasce dormente
+
+Em 2026-12-26 ninguém conseguia fechar mês pela tela: `fin_fechamentos` não tinha policy de INSERT e `fin_permissoes` estava vazia
+(0 fechamentos em produção). A regra só passa a proteger quando alguém puder fechar; quem pode é decisão do founder.

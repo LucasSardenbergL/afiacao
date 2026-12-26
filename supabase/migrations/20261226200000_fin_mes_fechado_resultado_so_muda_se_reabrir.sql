@@ -10,6 +10,7 @@
 --    e sem override: o caminho é reabrir. Uma trava consultiva por empresa serializa aprovar × recalcular.
 -- 3. fin_fechamentos: aprovar exige o DRE calculado nos dois regimes (depois de travado, o que faltar não entra mais, e
 --    ausente não é zero) e amarra os ids; fechar de novo um mês reaberto não herda a aprovação antiga.
+--    Fechado e aprovado só deixa de ser assim reabrindo, com a data (nem outro status, nem outro mês, nem linha apagada).
 -- 4. fin_categoria_dre_mapping deixa de ter trava de mês: mudar categoria é livre e vale para os meses abertos.
 -- 5. fin_eventos_recorrentes: em vez de olhar só `inicio`, compara as OCORRÊNCIAS antes × depois e recusa quando alguma de
 --    mês fechado aparece, some ou muda. Passa a valer no INSERT; gravar `fim` depois da última fechada é permitido.
@@ -173,8 +174,24 @@ AS $function$
 DECLARE
   v_caixa uuid;
   v_competencia uuid;
+  v_travado_por date;
 BEGIN
-  PERFORM pg_advisory_xact_lock(hashtext('fin_fechamentos'), hashtext(NEW.company));
+  PERFORM pg_advisory_xact_lock(hashtext('fin_fechamentos'), hashtext(COALESCE(NEW.company, OLD.company)));
+
+  -- Fechado e aprovado só deixa de ser assim REABRINDO, com a data da reabertura: nem outro status, nem outro mês, nem
+  -- aprovação apagada, nem linha apagada (tudo isso destravaria o mês sem ninguém ter reaberto).
+  IF TG_OP <> 'INSERT' AND OLD.status = 'fechado' AND OLD.aprovado_em IS NOT NULL THEN
+    IF TG_OP = 'DELETE'
+       OR (OLD.company, OLD.ano, OLD.mes) IS DISTINCT FROM (NEW.company, NEW.ano, NEW.mes)
+       OR ((NEW.status = 'fechado' AND NEW.aprovado_em IS NOT NULL) IS NOT TRUE
+           AND (NEW.status = 'reaberto' AND NEW.reaberto_em IS NOT NULL
+                AND NEW.reaberto_em IS DISTINCT FROM OLD.reaberto_em) IS NOT TRUE) THEN
+      RAISE EXCEPTION 'FECHAMENTO_SO_REABRINDO: %/% da empresa % está fechado e aprovado. Para mudar, reabra o mês.',
+        LPAD(OLD.mes::text, 2, '0'), OLD.ano, OLD.company
+        USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
 
   IF TG_OP = 'UPDATE' THEN
     -- Reaberto e fechado de novo: a aprovação da rodada anterior não vale para esta.
@@ -183,8 +200,7 @@ BEGIN
       NEW.aprovado_por := NULL;
     END IF;
     -- Já estava fechado e aprovado neste mesmo mês: nada novo a congelar.
-    IF OLD.status = 'fechado' AND OLD.aprovado_em IS NOT NULL
-       AND (OLD.company, OLD.ano, OLD.mes) IS NOT DISTINCT FROM (NEW.company, NEW.ano, NEW.mes) THEN
+    IF OLD.status = 'fechado' AND OLD.aprovado_em IS NOT NULL THEN
       RETURN NEW;
     END IF;
   END IF;
@@ -195,6 +211,13 @@ BEGIN
     SELECT id INTO v_competencia FROM fin_dre_snapshots
      WHERE company = NEW.company AND ano = NEW.ano AND mes = NEW.mes AND regime = 'competencia';
     IF v_caixa IS NULL OR v_competencia IS NULL THEN
+      -- Mês anterior a um já fechado: calcular também é recusado, então o caminho é reabrir o que trava.
+      v_travado_por := fin_mes_travado_por(NEW.company, NEW.ano, NEW.mes);
+      IF v_travado_por IS NOT NULL THEN
+        RAISE EXCEPTION 'FECHAMENTO_SEM_DRE: o DRE de %/% da empresa % não foi calculado nos dois regimes (caixa e competência) e está travado pelo fechamento de %. Reabra esse mês, calcule o DRE e aprove de novo.',
+          LPAD(NEW.mes::text, 2, '0'), NEW.ano, NEW.company, to_char(v_travado_por, 'MM/YYYY')
+          USING ERRCODE = 'P0001';
+      END IF;
       RAISE EXCEPTION 'FECHAMENTO_SEM_DRE: o DRE de %/% da empresa % ainda não foi calculado nos dois regimes (caixa e competência). Calcule antes de aprovar: depois de fechado ele não entra mais.',
         LPAD(NEW.mes::text, 2, '0'), NEW.ano, NEW.company
         USING ERRCODE = 'P0001';
@@ -206,7 +229,7 @@ BEGIN
   RETURN NEW;
 END $function$;
 
-CREATE OR REPLACE TRIGGER trg_fechamento_congela_dre BEFORE INSERT OR UPDATE ON public.fin_fechamentos
+CREATE OR REPLACE TRIGGER trg_fechamento_congela_dre BEFORE INSERT OR DELETE OR UPDATE ON public.fin_fechamentos
   FOR EACH ROW EXECUTE FUNCTION public.fin_fechamento_congela_dre();
 
 -- ── 4. Mapeamento de categoria: livre (quem protege o passado é a trava do DRE) ──
@@ -329,7 +352,7 @@ BEGIN
   -- Cada tabela com o SEU gatilho, por linha, antes, ligado e nas operações certas (tgtype: 1 linha, 2 antes, 4 insert, 8 delete, 16 update).
   SELECT string_agg(v.t, ', ') INTO v_faltam
     FROM (VALUES
-      ('fin_dre_snapshots',       'fin_dre_snapshot_trava_mes_fechado', 31), ('fin_fechamentos',       'fin_fechamento_congela_dre', 23),
+      ('fin_dre_snapshots',       'fin_dre_snapshot_trava_mes_fechado', 31), ('fin_fechamentos',       'fin_fechamento_congela_dre', 31),
       ('fin_eventos_recorrentes', 'fin_recorrente_trava_mes_fechado',   31), ('fin_eventos_eventuais', 'fin_period_lock_trigger',    31),
       ('fin_estoque_valor',       'fin_period_lock_trigger',            31), ('fin_orcamento',         'fin_period_lock_trigger',    31),
       ('fin_contas_receber',      'fin_period_lock_trigger',            31), ('fin_contas_pagar',      'fin_period_lock_trigger',    31),

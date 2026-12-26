@@ -41,7 +41,8 @@ export function mensagemEventoEmMesFechado(
   if (e.kind !== 'period_locked') return null;
   const base = `${e.periodo} já está fechado para ${nome(e.empresa)}, e este evento mudaria esse mês.`;
   const reabrir = 'Para corrigir o passado, reabra o mês em Fechamento.';
-  if (tipo === 'eventuais') return `${base} ${reabrir}`;
+  // Pode travar um fechamento POSTERIOR ao mês do evento: é esse que precisa ser reaberto.
+  if (tipo === 'eventuais') return `${base} Para corrigir o passado, reabra ${br(e.lastClosed).slice(3)} em Fechamento.`;
   const fim = br(e.lastClosed);
   const inicio = br(diaSeguinte(e.lastClosed));
   if (acao === 'criar') return `${base} Cadastre com início a partir de ${inicio}. ${reabrir}`;
@@ -51,5 +52,5 @@ export function mensagemEventoEmMesFechado(
 
 /** Erro das ações de fechamento, sem o código interno na frente. */
 export function mensagemDeFechamento(err: unknown): string {
-  return (mensagemDeErro(err) ?? 'Erro desconhecido').replace(/^FECHAMENTO_SEM_DRE: o/, 'O');
+  return (mensagemDeErro(err) ?? 'Erro desconhecido').replace(/^FECHAMENTO_SEM_DRE: o/, 'O').replace(/^FECHAMENTO_SO_REABRINDO: /, '');
 }

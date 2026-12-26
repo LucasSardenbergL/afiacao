@@ -28,9 +28,9 @@ describe('mensagemEventoEmMesFechado', () => {
     expect(mensagemEventoEmMesFechado(erro, 'recorrentes', 'criar')).toContain('Cadastre com início a partir de 01/01/2027.');
     expect(mensagemEventoEmMesFechado(erro, 'recorrentes', 'remover')).toContain('preencha o fim com 31/12/2026.');
   });
-  it('eventual não recebe a orientação do recorrente', () => {
+  it('eventual não recebe a orientação do recorrente e diz qual mês reabrir, que pode ser posterior', () => {
     expect(mensagemEventoEmMesFechado(erro, 'eventuais', 'alterar')).toBe(
-      '11/2026 já está fechado para Oben, e este evento mudaria esse mês. Para corrigir o passado, reabra o mês em Fechamento.');
+      '11/2026 já está fechado para Oben, e este evento mudaria esse mês. Para corrigir o passado, reabra 12/2026 em Fechamento.');
   });
   it('outro erro não é mês fechado', () => {
     expect(mensagemEventoEmMesFechado({ code: '42501', message: 'permission denied' }, 'recorrentes', 'criar')).toBeNull();
@@ -41,6 +41,8 @@ describe('mensagemDeFechamento', () => {
   it('lê a mensagem do erro do banco (objeto, não Error) e tira o código interno', () => {
     expect(mensagemDeFechamento({ code: 'P0001', message: 'FECHAMENTO_SEM_DRE: o DRE de 02/2026 ainda não foi calculado.' }))
       .toBe('O DRE de 02/2026 ainda não foi calculado.');
+    expect(mensagemDeFechamento({ code: 'P0001', message: 'FECHAMENTO_SO_REABRINDO: 03/2026 está fechado e aprovado.' }))
+      .toBe('03/2026 está fechado e aprovado.');
     expect(mensagemDeFechamento({})).toBe('Erro desconhecido');
   });
 });
