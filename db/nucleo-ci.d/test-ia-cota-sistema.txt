@@ -1,0 +1,5 @@
+# Agente de pedido, fatia F0.3 (20261226020000): cota de IA por função para chamador de sistema. Fail-closed sem
+# limite, chamadores somados, janelas deslizantes de 1 h e 24 h, EXECUTE só de service_role (com os default
+# privileges de prod), duas sessões no último crédito com barreira observada, purga de 7 dias e cota por usuário
+# intacta. 27 controles + 10 de falsificação inline com o valor vermelho exato, C e pt_BR.UTF-8.
+db/test-ia-cota-sistema.sh 37

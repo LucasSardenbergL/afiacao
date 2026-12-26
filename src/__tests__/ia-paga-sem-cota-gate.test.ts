@@ -57,7 +57,22 @@ const DIR_EDGES = 'supabase/functions';
 // não importa mais o SDK no próprio `index.ts` — sem este termo ela SAIRIA da população em silêncio.
 const PROVEDOR_PAGO =
   /api\.elevenlabs\.io|api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis|ai\.gateway\.lovable\.dev|@anthropic-ai\/sdk|\bcriarClienteAnthropic\s*\(/;
-const CONSOME_COTA = /\bconsumirCota\s*\(/;
+const COTA_DE_USUARIO = /\bconsumirCota\s*\(/;
+// Cota de SISTEMA (`ia_consumir_cota_sistema`): uma só para todos os chamadores da função. Serve a edge de cron,
+// que não tem usuário. Numa edge que identifica o principal pelo JWT ela NÃO vale: um customer sozinho esgotaria
+// a cota de todos. Por isso só conta com `authorizeCron(` na edge e sem leitura de JWT de usuário. O helper
+// DEVOLVE a recusa, não lança: chamá-lo e ignorar o retorno não barra ninguém, então o gate exige o
+// `if (!x.ok) return` do mesmo resultado.
+const COTA_DE_SISTEMA = /\bconsumirCotaSistema\s*\(/;
+const GATE_DE_CRON =
+  /\b(\w+)\s*=\s*authorizeCron\s*\([^)]*\)[\s\S]*?\bif\s*\(\s*!\s*\1\.ok\s*\)\s*\{?\s*return\b/;
+const IDENTIFICA_POR_JWT = /\.auth\s*\.\s*(?:getUser|getClaims)\s*\(/;
+
+/** `fonte` já sem comentários. */
+function consomeCotaValida(fonte: string): boolean {
+  if (COTA_DE_USUARIO.test(fonte)) return true;
+  return COTA_DE_SISTEMA.test(fonte) && GATE_DE_CRON.test(fonte) && !IDENTIFICA_POR_JWT.test(fonte);
+}
 
 interface Edge {
   nome: string;
@@ -82,7 +97,7 @@ function edgesDeIaPaga(): Edge[] {
     achados.push({
       nome,
       gateDominante: temAuthzDominante(fonte),
-      consomeCota: CONSOME_COTA.test(fonte),
+      consomeCota: consomeCotaValida(fonte),
     });
   }
   return achados.sort((a, b) => a.nome.localeCompare(b.nome));
@@ -102,6 +117,7 @@ describe('gate: IA paga aberta a qualquer JWT precisa de cota', () => {
         `${descobertas.join(', ')}. Cadastro em /auth é público, então "JWT válido" ` +
         `inclui customer não aprovado. Porte o par de identify-tool: ` +
         `consumirCota(cliente, userId, '<slug>', '<rótulo>') + headersDeCota. ` +
+        `(consumirCotaSistema só vale em edge de cron: authorizeCron e nenhum JWT de usuário.) ` +
         `E SEMEIE ia_uso_limite ANTES do deploy — sem a linha, a RPC devolve 503.`,
     ).toEqual([]);
   });
@@ -158,6 +174,22 @@ describe('gate: IA paga aberta a qualquer JWT precisa de cota', () => {
       inline!.gateDominante,
       'analyze-unified-order deixou de ser vista como gateada — a checagem inline de user_roles sumiu do detector',
     ).toBe(true);
+  });
+
+  it('cota de sistema só vale em edge de cron, nunca em edge aberta a JWT', () => {
+    const sistema = `const c = await consumirCotaSistema(db, 'x', 'f', 'r');`;
+    const cron = `const a = authorizeCron(req); if (!a.ok) return a.response;`;
+    expect(consomeCotaValida(`${cron} ${sistema}`)).toBe(true);
+    expect(consomeCotaValida(sistema), 'sem gate de cron').toBe(false);
+    expect(consomeCotaValida(`const a = authorizeCron(req); ${sistema}`), 'recusa ignorada').toBe(false);
+    expect(
+      consomeCotaValida(`const a = authorizeCron(req); if (!b.ok) return b.response; ${sistema}`),
+      'checa outro resultado',
+    ).toBe(false);
+    expect(consomeCotaValida(`${cron} await db.auth.getUser(t); ${sistema}`), 'JWT por getUser').toBe(false);
+    expect(consomeCotaValida(`${cron} await db.auth.getClaims(t); ${sistema}`), 'JWT por getClaims').toBe(false);
+    expect(consomeCotaValida(cron), 'gate de cron não é cota').toBe(false);
+    expect(consomeCotaValida(`await db.auth.getUser(t); await consumirCota(db, u, 'f', 'r');`)).toBe(true);
   });
 
   it('a população medida não colapsou', () => {
