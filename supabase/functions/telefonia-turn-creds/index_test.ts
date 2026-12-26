@@ -1,5 +1,5 @@
 // Teste do HANDLER `telefonia-turn-creds`: gate canônico (casos padrão do harness, inclusive a sonda
-// por cron) + só staff COM ramal recebe credencial; sem secret → 503 sem chamar a Cloudflare.
+// por cron) + só staff COM ramal recebe credencial; sem secret → 200 `ok:false` sem chamar a Cloudflare.
 // Roda com: deno test --no-remote --allow-read=supabase/functions supabase/functions/telefonia-turn-creds/
 import { ENV_TESTE, igual, instalarHarness, registrarCasosDeGate } from "../_shared/harness-handler_test.ts";
 import { VERSAO } from "./versao.ts";
@@ -86,13 +86,16 @@ Deno.test("turn: leitura do ramal falhou → 500, nunca credencial", async () =>
   igual(chamouCloudflare(), false, "não chamou a Cloudflare");
 });
 
-Deno.test("turn: com ramal e sem secret → 503 turn_nao_configurado (dormente)", async () => {
+Deno.test("turn: com ramal e sem secret → 200 ok:false turn_nao_configurado (dormente não é falha HTTP)", async () => {
   comSecrets(false);
   simular({ comRamal: ["u-employee"] });
   h.limpar();
   const r = await h.handler()(post({ Authorization: "Bearer jwt-employee" }));
-  igual(r.status, 503, "status");
-  igual((await r.json()).codigo, "turn_nao_configurado", "codigo");
+  igual(r.status, 200, "status");
+  const corpo = await r.json();
+  igual(corpo.ok, false, "ok");
+  igual(corpo.codigo, "turn_nao_configurado", "codigo");
+  igual("iceServers" in corpo, false, "sem credencial no corpo");
   igual(chamouCloudflare(), false, "não chamou a Cloudflare");
 });
 
