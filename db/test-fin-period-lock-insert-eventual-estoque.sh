@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prova PG17 da migration 20261226010000_fin_period_lock_insert_eventual_e_estoque.sql (P2-A da revisão retroativa de 25/12).
+# Prova PG17 da migration 20261226030000_fin_period_lock_insert_eventual_e_estoque.sql (P2-A da revisão retroativa de 25/12).
 #   bash db/test-fin-period-lock-insert-eventual-estoque.sh > log 2>&1; rc=$?         (LC_ALL=C)
 #   LOCALE_TESTE=pt_BR.UTF-8 PORT_TESTE=5485 bash db/test-fin-period-lock-insert-eventual-estoque.sh
 #
@@ -20,7 +20,7 @@ trap cleanup EXIT
 "$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp" -l "$RODADA/pg.log" -w start >/dev/null
 "$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres prove
 P()  { "$PGBIN/psql" -X -p "$PORT" -h /tmp -U postgres -d prove -v ON_ERROR_STOP=1 "$@"; }
-MIG="${MIG_TESTE:-$REPO_ROOT/supabase/migrations/20261226010000_fin_period_lock_insert_eventual_e_estoque.sql}"
+MIG="${MIG_TESTE:-$REPO_ROOT/supabase/migrations/20261226030000_fin_period_lock_insert_eventual_e_estoque.sql}"
 ANTERIOR="$REPO_ROOT/supabase/migrations/20261225130000_fin_period_lock_confere_old_e_new.sql"
 ANTES="$REPO_ROOT/db/fixtures/fin-period-lock-prod-antes.sql"
 MD5_PROD=eabcff0d2add45c8a6157f00f81c8292   # md5(prosrc) de public.fin_period_lock_trigger em prod (psql-ro, 2026-12-26)

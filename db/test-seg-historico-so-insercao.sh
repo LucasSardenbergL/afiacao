@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prova PG17 da migration 20261226010200_seg_historico_so_insercao_e_datas_do_servidor.sql (P2-C da revisão retroativa de 25/12).
+# Prova PG17 da migration 20261226030200_seg_historico_so_insercao_e_datas_do_servidor.sql (P2-C da revisão retroativa de 25/12).
 #   bash db/test-seg-historico-so-insercao.sh > log 2>&1; rc=$?         (LC_ALL=C)
 #   LOCALE_TESTE=pt_BR.UTF-8 PORT_TESTE=5483 bash db/test-seg-historico-so-insercao.sh
 #
@@ -20,7 +20,7 @@ trap cleanup EXIT
 "$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp" -l "$RODADA/pg.log" -w start >/dev/null
 "$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres prove
 P()  { "$PGBIN/psql" -X -p "$PORT" -h /tmp -U postgres -d prove -v ON_ERROR_STOP=1 "$@"; }
-MIG="${MIG_TESTE:-$REPO_ROOT/supabase/migrations/20261226010200_seg_historico_so_insercao_e_datas_do_servidor.sql}"
+MIG="${MIG_TESTE:-$REPO_ROOT/supabase/migrations/20261226030200_seg_historico_so_insercao_e_datas_do_servidor.sql}"
 ANT1="$REPO_ROOT/supabase/migrations/20261225131000_historico_forjavel_cancelamento_e_created_at.sql"
 ANT2="$REPO_ROOT/supabase/migrations/20261225230000_seg_updated_at_forjavel_na_criacao.sql"
 ANTES="$REPO_ROOT/db/fixtures/historico-forjavel-prod-antes.sql"
