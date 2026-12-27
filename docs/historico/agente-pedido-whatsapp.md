@@ -155,6 +155,7 @@ Recusado, com motivo:
 - Índices parciais para o expurgo: roda uma vez por dia, e os candidatos agora são lidos uma vez só.
 
 **Achado vizinho, fora deste PR.** A mesma corrida entre retenção legal e expurgo já existia para `whatsapp_messages`.
+Corrigida depois, com a dos eventos do copiloto: [expurgo-corrida-retencao-legal.md](expurgo-corrida-retencao-legal.md).
 
 **Anotado para a F1.2 e a F1.6** (Codex): índice parcial em `whatsapp_messages(created_at, id)` das entradas; unicidade
 por telefone e dia da entrada `antiga`; criar o rascunho antes das linhas; primeira falha mantém `versao = 0`.

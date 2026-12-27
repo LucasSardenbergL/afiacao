@@ -1,0 +1,5 @@
+# Expurgo LGPD × retenção legal (20261227105113): com a retenção em voo (RPC real ou UPDATE direto) o texto das mensagens e
+# dos eventos do copiloto fica; mãe ocupada não é esperada e sai na noite seguinte; sem concorrência, retorno e estado
+# iguais aos do corpo anterior. Duas sessões por cena, com sinal em vez de sleep. H0 reproduz o defeito com o corpo de
+# produção; 9 sabotagens com o retrato exato; PRE e PÓS abortando. MODO=medir (à mão) mede o tempo de trava.
+db/test-expurgo-corrida-legal-hold.sh 22
