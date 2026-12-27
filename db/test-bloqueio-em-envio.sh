@@ -28,7 +28,7 @@ MIG_IMPORTA="$M/20261116130000_sayerlack_cancelado_antes_do_pedido.sql"
 MIG_PILOTO="$M/20261206180000_tint_politica_wp_pre_piloto.sql"
 MIG_NAO0="$M/20261227150000_reposicao_portal_nao_recebeu.sql"
 MIG_NAO="$M/20261227230000_reposicao_nao_recebeu_recusa_aceito.sql"
-TOTAL_ESPERADO=125
+TOTAL_ESPERADO=134
 
 # shellcheck disable=SC1091  # helper versionado ao lado
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -76,6 +76,7 @@ PY
 
 # O banco como está em prod antes desta migration.
 aplica_so "$M/20261119100000_calendario_operacao.sql"
+aplica_so "$M/20261119130000_pedido_portal_ajuste_qtde.sql"
 { sed -n '/^ALTER TABLE public.sku_embalagem_equivalencia/,$p' "$MIG_MOTOR"   # sem a TRAVA e a PRE
   so_funcao "$MIG_RESERVA" envio_portal_claim_ids; so_funcao "$MIG_RESERVA" envio_portal_lock_candidatos
   so_funcao "$MIG_PILOTO" tint_politica_wp_skus_piloto
@@ -210,6 +211,9 @@ caso() {
     N10) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; P -q -c "INSERT INTO public.pedidos_portal_tentativas (pedido_id, iniciado_em, status_resultado, evidence) VALUES (700, now()-interval '1 hour', 'sucesso_portal', '{\"protocolo\":\"777\"}')" >/dev/null; echo "$(declara master) $(estado)"; P -q -c "DELETE FROM public.pedidos_portal_tentativas WHERE pedido_id=700" >/dev/null ;;
     N11) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; echo "$(declara master 'conferi a lista do portal' aceito_portal_sem_protocolo) $(estado)" ;;
     N14) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; P -q -c "INSERT INTO public.pedidos_portal_tentativas (pedido_id, iniciado_em, status_resultado, evidence) VALUES (700, now()-interval '1 hour', 'aceito_portal_sem_protocolo', '{\"protocolo\":null}')" >/dev/null; echo "$(declara master) $(estado)"; P -q -c "DELETE FROM public.pedidos_portal_tentativas WHERE pedido_id=700" >/dev/null ;;
+    N16) cena falha_envio indeterminado_requer_conciliacao $A $A; P -q -c "UPDATE public.pedido_compra_sugerido SET portal_resposta='{\"status\":\"aceito_portal_sem_protocolo\",\"protocolo\":null}' WHERE id=700" >/dev/null; velho; echo "$(declara master) $(estado)" ;;
+    N17) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; P -q -c "INSERT INTO public.pedidos_portal_tentativas (pedido_id, iniciado_em, status_resultado, evidence) VALUES (700, now()-interval '1 hour', 'indeterminado_requer_conciliacao', '{\"envelopeStatus\":\"aceito_portal_sem_protocolo\",\"protocolo\":null}')" >/dev/null; echo "$(declara master) $(estado)"; P -q -c "DELETE FROM public.pedidos_portal_tentativas WHERE pedido_id=700" >/dev/null ;;
+    N18) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; P -q -c "INSERT INTO public.pedido_portal_ajuste_qtde (pedido_id, pedido_item_id, empresa, sku_portal, qtde_omie, qtde_portal_necessaria, qtde_portal_lancada, lote_minimo, status_envio, portal_protocolo) SELECT 700, id, 'OBEN', 'X', 1, 1, 2, 2, 'sucesso_portal', '777' FROM public.pedido_compra_item WHERE pedido_id=700" >/dev/null; echo "$(declara master) $(estado)"; P -q -c "DELETE FROM public.pedido_portal_ajuste_qtde WHERE pedido_id=700" >/dev/null ;;
     N15) cena aprovado_aguardando_disparo indeterminado_requer_conciliacao $A $A; velho; echo "$(declara master) $(roda "$MOTOR")" ;;
     N12) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; P -q -c "UPDATE public.pedido_compra_sugerido SET portal_resposta='{\"protocolo\":null}', atualizado_em=now()-interval '16 minutes' WHERE id=700" >/dev/null; echo "$(declara master) $(estado)" ;;
     N13) cena falha_envio indeterminado_requer_conciliacao $A $A; velho
@@ -300,6 +304,9 @@ eq N9 "protocolo na resposta do robô: não" "$(caso N9)" "o portal confi indete
 eq N10 "protocolo só na tentativa: não" "$(caso N10)" "o portal confi indeterminado_requer_conciliacao"
 eq N11 "estado mudou desde a tela: não" "$(caso N11)" "o resultado do indeterminado_requer_conciliacao"
 eq N14 "aceito só no histórico: não libera" "$(caso N14)" "o portal aceit indeterminado_requer_conciliacao"
+eq N16 "aceite só na resposta do robô: não libera" "$(caso N16)" "o portal aceit indeterminado_requer_conciliacao"
+eq N17 "aceite só no envelope da tentativa: não libera" "$(caso N17)" "o portal aceit indeterminado_requer_conciliacao"
+eq N18 "número só no ajuste de lote: não libera" "$(caso N18)" "o portal confi indeterminado_requer_conciliacao"
 eq N15 "aprovado com resultado incerto (o caso comum): libera e o motor compra" "$(caso N15)" "ok 14"
 eq N12 "protocolo nulo na resposta não é prova" "$(caso N12)" "ok nao_aplicavel"
 eq N13 "protocolo sendo gravado agora: espera e recusa" "$(caso N13)" "o portal confi indeterminado_requer_conciliacao"
@@ -357,7 +364,10 @@ sabota S23 $NR "SELECT p.portal_resposta AS doc" "SELECT NULL::jsonb AS doc" N9 
 sabota S24 $NR "WHERE t.pedido_id = p_pedido_id" "WHERE false" N10 "ok nao_aplicavel" N9 "o portal confi indeterminado_requer_conciliacao"
 sabota S26 $NR "WHERE p.id = p_pedido_id FOR UPDATE" "WHERE p.id = p_pedido_id" N13 "ok nao_aplicavel" N10 "o portal confi indeterminado_requer_conciliacao"
 sabota S25 $NR "     AND p.status_envio_portal = p_estado_visto" "" N11 "ok nao_aplicavel" N4 "o robô mexeu n indeterminado_requer_conciliacao"
-sabota S27 $NR ", 'aceito_portal_sem_protocolo')" ")" N14 "ok nao_aplicavel" N10 "o portal confi indeterminado_requer_conciliacao"
+sabota S29 $NR ", e.doc->>'status'" "" N16 "ok nao_aplicavel" N17 "o portal aceit indeterminado_requer_conciliacao"
+sabota S30 $NR ", e.doc->>'envelopeStatus'" "" N17 "ok nao_aplicavel" N16 "o portal aceit indeterminado_requer_conciliacao"
+sabota S31 $NR "WHERE a.pedido_id = p_pedido_id" "WHERE false" N18 "ok nao_aplicavel" N10 "o portal confi indeterminado_requer_conciliacao"
+sabota S27 $NR ", 'aceito_portal_sem_protocolo']" "]" N14 "ok nao_aplicavel" N10 "o portal confi indeterminado_requer_conciliacao"
 sabota S28 $NR "p.status_envio_portal AS resultado" "NULL::text AS resultado" N2 "só vale para p aceito_portal_sem_protocolo" N14 "o portal aceit indeterminado_requer_conciliacao"
 MIG="$MIG_BLOQ"
 sabota S11 sayerlack_importar_pedido_portal "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:oben'));" "" I1 "700 enviando_portal" I3 "600"

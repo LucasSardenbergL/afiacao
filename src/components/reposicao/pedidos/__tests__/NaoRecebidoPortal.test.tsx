@@ -96,9 +96,9 @@ describe('A fábrica não recebeu', () => {
 
 describe('Conciliar manualmente: recusa da edge', () => {
   it.each([
-    ['409 com motivo', new Response(JSON.stringify({ error: 'Pedido 9 mudou de estado' }), { status: 409 }), 'Pedido 9 mudou de estado'],
-    ['sem corpo legível', undefined, 'sem resposta do servidor'],
-  ])('%s: mostra em português e relê a lista', async (_n, context, texto) => {
+    ['409 com motivo', new Response(JSON.stringify({ error: 'Pedido 9 mudou de estado' }), { status: 409 }), 'Pedido 9 mudou de estado', true],
+    ['sem corpo legível', undefined, 'sem resposta do servidor', false],
+  ])('%s: mostra em português, relê a lista e só fecha se o pedido mudou', async (_n, context, texto, fecha) => {
     const relida = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
     invoke.mockResolvedValue({ data: null, error: Object.assign(new Error('Edge Function returned a non-2xx status code'), { context }) });
     abrir('aceito_portal_sem_protocolo');
@@ -108,7 +108,7 @@ describe('Conciliar manualmente: recusa da edge', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining(texto)));
     expect(toast.error).not.toHaveBeenCalledWith(expect.stringContaining('non-2xx'));
     expect(relida).toHaveBeenCalled();
-    expect(fechou).not.toHaveBeenCalled();
+    expect(fechou.mock.calls.length > 0).toBe(fecha);
     relida.mockRestore();
   });
 });

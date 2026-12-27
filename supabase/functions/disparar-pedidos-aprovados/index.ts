@@ -1397,7 +1397,7 @@ async function processarPedido(
           return result;
         }
         result.status_final = "nao_disparado";
-        result.aviso = "O portal não reservou este pedido: o sistema estava gerando pedidos ou lendo preços no portal, ou o estado dele mudou. Nada foi enviado; confira a linha do pedido e tente de novo em alguns minutos.";
+        result.aviso = "O portal não reservou este pedido: o sistema estava gerando pedidos ou lendo preços no portal, ou o estado dele mudou. Ele não foi enviado; confira a linha do pedido e tente de novo em alguns minutos.";
         return result;
       }
       if (portal.state === "recusa_definitiva") {
@@ -2589,6 +2589,8 @@ Deno.serve(async (req: Request) => {
         nao_disparados: naoDisparados,
         // v1.27: por que não saíram, sem repetir (as partes de um pedido dividido costumam ter o mesmo motivo).
         motivos_nao_disparados: [...new Set(resultados.filter((r) => r.status_final === "nao_disparado").map((r) => r.aviso ?? r.erro).filter((m) => !!m))],
+        // v1.27: o portal pode ter recebido; sem isto a tela dizia "nada a disparar".
+        portal_requer_conciliacao: resultados.filter((r) => r.status_final === "portal_requer_conciliacao").length,
         disparados_sem_registro: semRegistro,
         // v1.19: PO lançado à mão no Omie com o contrato do portal — o disparo NÃO criou outro.
         po_manual_no_omie: poManualNoOmie,

@@ -124,5 +124,6 @@ e sem gravar (gravar renovava o relógio do watchdog). Funciona com a edge do po
 
 `v1.27-disparo-nao-renova-o-relogio` (2026-12-27, revisão do #4870): "Disparar" num pedido com resultado incerto regravava
 `atualizado_em` e reiniciava os 15 min que "a fábrica não recebeu" espera. A linha segue registrando o motivo, sem o carimbo.
-A resposta ganhou `motivos_nao_disparados`, para a tela dizer por que não saiu.
+A resposta ganhou `motivos_nao_disparados`, para a tela dizer por que não saiu, e
+`portal_requer_conciliacao`, que antes aparecia como "nada a disparar".
 ```

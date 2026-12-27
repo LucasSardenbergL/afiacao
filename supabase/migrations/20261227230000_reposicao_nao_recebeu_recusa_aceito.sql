@@ -5,7 +5,7 @@
 -- compra do item, e a fábrica fica com dois pedidos.
 --
 -- O que muda em reposicao_portal_nao_recebeu, e só nela:
---   1. aceito_portal_sem_protocolo é recusado, também quando a aceitação só ficou no histórico de tentativas;
+--   1. aceito_portal_sem_protocolo é recusado, também quando a aceitação só ficou no histórico, na resposta do robô ou no ajuste de lote;
 --   2. a recusa sem número manda procurar o número no portal e conciliar.
 -- Consequência aceita pelo Lucas (2026-12-27): se a fábrica de fato não tiver um pedido aceito, o item segue preso até alguém tratar à mão.
 -- ============================================================================================================
@@ -21,7 +21,7 @@ DO $pre$
 DECLARE
   v_vivo text := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.reposicao_portal_nao_recebeu(bigint,text,text)'));
 BEGIN
-  IF v_vivo IS NULL OR v_vivo NOT IN ('da10528618f02ad222cf2d45e56f0d52', 'e1d5a5bc158c020d80a367cb37039821') THEN
+  IF v_vivo IS NULL OR v_vivo NOT IN ('da10528618f02ad222cf2d45e56f0d52', '77c46f0988006c49a6d4469deb757910') THEN
     RAISE EXCEPTION 'PRE FALHOU: reposicao_portal_nao_recebeu viva (md5 %) não é a revisada nem esta', v_vivo;
   END IF;
 END
@@ -48,14 +48,18 @@ BEGIN
   -- Trava o pedido antes de procurar a prova: a gravação de tentativa (FK) espera, ou termina e é lida abaixo.
   PERFORM 1 FROM public.pedido_compra_sugerido p WHERE p.id = p_pedido_id FOR UPDATE;
 
-  -- Duas provas de que a fábrica recebeu: um número de protocolo, ou o portal ter aceitado sem mostrar o número.
+  -- Duas provas de que a fábrica recebeu: um número de protocolo, ou o portal ter aceitado sem mostrar o número. O robô rebaixa o aceite
+  -- para incerto quando falha o registro do ajuste de lote: o original fica em portal_resposta.status e evidence.envelopeStatus. O número pode
+  -- existir só no ajuste de lote, que é gravado antes do desfecho.
   SELECT true, jsonb_path_query_first(e.doc, '$.**.protocolo ? (@ != null && @ != "")') #>> '{}'
     INTO v_aceito, v_numero
     FROM (SELECT p.portal_resposta AS doc, p.status_envio_portal AS resultado FROM public.pedido_compra_sugerido p WHERE p.id = p_pedido_id
           UNION ALL
-          SELECT t.evidence, t.status_resultado FROM public.pedidos_portal_tentativas t WHERE t.pedido_id = p_pedido_id) e
+          SELECT t.evidence, t.status_resultado FROM public.pedidos_portal_tentativas t WHERE t.pedido_id = p_pedido_id
+          UNION ALL
+          SELECT jsonb_build_object('protocolo', a.portal_protocolo), a.status_envio FROM public.pedido_portal_ajuste_qtde a WHERE a.pedido_id = p_pedido_id) e
    WHERE jsonb_path_exists(e.doc, '$.**.protocolo ? (@ != null && @ != "")')
-      OR e.resultado IN ('sucesso_portal', 'enviado_portal', 'aceito_portal_sem_protocolo')
+      OR ARRAY[e.resultado, e.doc->>'status', e.doc->>'envelopeStatus'] && ARRAY['sucesso_portal', 'enviado_portal', 'aceito_portal_sem_protocolo']
    ORDER BY jsonb_path_exists(e.doc, '$.**.protocolo ? (@ != null && @ != "")') DESC NULLS LAST
    LIMIT 1;
   IF v_numero IS NOT NULL THEN
@@ -116,7 +120,7 @@ DECLARE
   v record;
 BEGIN
   SELECT md5(p.prosrc) AS corpo, p.prosecdef, p.proconfig INTO v FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.reposicao_portal_nao_recebeu(bigint,text,text)');
-  IF v.corpo IS DISTINCT FROM 'e1d5a5bc158c020d80a367cb37039821' OR v.prosecdef OR v.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] THEN
+  IF v.corpo IS DISTINCT FROM '77c46f0988006c49a6d4469deb757910' OR v.prosecdef OR v.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] THEN
     RAISE EXCEPTION 'POS FALHOU: reposicao_portal_nao_recebeu não é a deste arquivo';
   END IF;
   IF has_function_privilege('anon', 'public.reposicao_portal_nao_recebeu(bigint,text,text)', 'EXECUTE')

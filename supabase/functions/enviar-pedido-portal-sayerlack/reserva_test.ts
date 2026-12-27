@@ -101,6 +101,7 @@ teste("CONTROLE: pedido ainda reservado → chama o portal", async () => {
   const s = await ateOPortal(() => json([{ id: 700 }]));
   igual(s.browserless, 1, "chamou o Browserless");
   const f = s.patches[0].filtro;
+  igual(typeof s.patches[0].corpo.atualizado_em, "string", "o watchdog conta do envio");
   igual([f.includes("id=eq.700"), f.includes("status_envio_portal=eq.enviando_portal"), f.includes("status=in.(aprovado_aguardando_disparo,disparado,falha_envio)")], [true, true, true], `a conferência é condicional: ${f}`);
 });
 
@@ -111,5 +112,6 @@ teste("pedido cancelado ou dado como incerto depois da reserva → não chama o 
 
 teste("conferência com erro do banco → não chama o portal e volta à fila", async () => {
   const s = await ateOPortal(() => json({ message: "boom", code: "57014" }, 500));
-  igual([s.browserless, s.patches.at(-1)?.corpo.status_envio_portal], [0, "erro_retentavel"], "nada enviado");
+  const u = s.patches.at(-1)!;
+  igual([s.browserless, u.corpo.status_envio_portal, u.filtro.includes("status_envio_portal=eq.enviando_portal")], [0, "erro_retentavel", true], "nada enviado, e só volta à fila se ainda é deste run");
 });

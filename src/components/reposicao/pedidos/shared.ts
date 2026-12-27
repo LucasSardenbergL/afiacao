@@ -58,6 +58,7 @@ export interface RespostaDisparo {
   nao_disparados?: number | null;
   // Edge v1.27+: por que não saíram. Bundle velho não manda → texto genérico.
   motivos_nao_disparados?: string[] | null;
+  portal_requer_conciliacao?: number | null;
   disparados_sem_registro?: number | null;
   // Edge v1.19+: PO lançado à mão no Omie com o contrato do portal — o disparo NÃO criou outro.
   po_manual_no_omie?: number | null;
@@ -123,14 +124,18 @@ export function interpretarRespostaDisparo(
   // Uma parte do pedido (ou ele inteiro) NÃO saiu nesta tentativa. Vem antes dos sucessos: num pedido dividido, a parte que
   // saiu escondia a que ficou. Recompra e PO manual têm mensagem própria abaixo, com o que fazer.
   const naoSairam = data?.nao_disparados ?? 0;
+  const sairam = ok + aguardandoPortal;
   if (naoSairam > 0 && !data?.recomprado_em_outro_pedido && !data?.po_manual_no_omie) {
-    const sairam = ok + aguardandoPortal;
     const partes = [
-      sairam > 0 ? `${sairam} parte(s) enviada(s) ou em envio, ${naoSairam} não disparada(s) nesta tentativa` : 'não foi disparado nesta tentativa',
+      ...(sairam > 0 ? [`${sairam} parte(s) enviada(s) ou em envio`] : []),
+      sairam > 0 ? `${naoSairam} não disparada(s) nesta tentativa` : 'não foi disparado nesta tentativa',
       ...(fail > 0 ? [`${fail} com falha`] : []),
     ];
     const motivos = data?.motivos_nao_disparados?.length ? data.motivos_nao_disparados : ['Confira a linha do pedido antes de tentar de novo'];
-    return { tone: fail > 0 ? 'error' : 'warning', message: `Pedido #${pedidoId}: ${partes.join(', ')}. ${motivos.join(' ')}` };
+    return { tone: fail > 0 ? 'error' : 'warning', message: `Pedido #${pedidoId}: ${partes.join(', ')}. ${sairam > 0 ? 'Sobre a que ficou: ' : ''}${motivos.join(' ')}` };
+  }
+  if ((data?.portal_requer_conciliacao ?? 0) > 0) {
+    return { tone: 'warning', message: `Pedido #${pedidoId}: o portal pode ter recebido este pedido, então nada foi reenviado. Abra o pedido, confira no portal e concilie` };
   }
   if (ok > 0) {
     return { tone: 'success', message: `Pedido #${pedidoId} disparado e registrado no Omie` };

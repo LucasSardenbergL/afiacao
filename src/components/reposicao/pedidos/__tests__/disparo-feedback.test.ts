@@ -97,6 +97,12 @@ describe('interpretarRespostaDisparo — desfechos da edge v1.18', () => {
     expect(r.message).toContain('Motivo X.');
   });
 
+  it('resultado incerto no portal manda conciliar, não "nada a disparar"', () => {
+    const r = interpretarRespostaDisparo({ portal_requer_conciliacao: 1 }, 43);
+    expect(r.tone).toBe('warning');
+    expect(r.message).toContain('concilie');
+  });
+
   it('não disparado com falha junto é erro; recompra continua com a mensagem dela', () => {
     expect(interpretarRespostaDisparo({ nao_disparados: 1, falhas: 1 }, 43).tone).toBe('error');
     expect(interpretarRespostaDisparo({ nao_disparados: 1, recomprado_em_outro_pedido: 1, pedidos_novos: [777] }, 43).message).toContain('compraria em dobro');

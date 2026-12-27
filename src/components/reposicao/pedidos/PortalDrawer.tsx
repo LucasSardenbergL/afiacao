@@ -116,7 +116,10 @@ export function PortalDrawer({
         body: { pedido_id: pedido.id, protocolo },
       });
       // A recusa da edge (409: o pedido mudou de estado) vem em português no corpo; a mensagem do supabase-js é genérica e em inglês.
-      if (error) throw new Error((await mensagemDoErroEdge(error)) ?? 'sem resposta do servidor. Reabra o pedido e confira antes de repetir');
+      if (error) {
+        const motivo = (await mensagemDoErroEdge(error)) ?? 'sem resposta do servidor. Reabra o pedido e confira antes de repetir';
+        throw Object.assign(new Error(motivo), { mudou: (error as { context?: { status?: number } }).context?.status === 409 });
+      }
       return { data, protocolo };
     },
     onSuccess: (res) => {
@@ -142,10 +145,15 @@ export function PortalDrawer({
       invalidate();
       onOpenChange(false);
     },
-    onError: (e: Error) => {
+    onError: (e: Error & { mudou?: boolean }) => {
       toast.error(`Falha ao conciliar: ${e.message}`);
-      // A recusa costuma ser pedido que mudou: sem reler, a tela segue oferecendo a ação que acabou de ser negada.
       invalidate();
+      // O pedido mudou e esta tela guarda a cópia de quando abriu: fechar evita repetir a ação que acabou de ser negada.
+      if (e.mudou) {
+        setConciliarOpen(false);
+        setConciliarProtocolo('');
+        onOpenChange(false);
+      }
     },
   });
 

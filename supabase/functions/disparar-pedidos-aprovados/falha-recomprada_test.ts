@@ -318,7 +318,7 @@ teste("v1.26: clique em pedido já em envio não renova o relógio do watchdog",
 teste("v1.27: clique em pedido com resultado incerto registra o motivo e não renova o relógio dos 15 min", async () => {
   for (const status_envio_portal of ["indeterminado_requer_conciliacao", "aceito_portal_sem_protocolo"]) {
     const s = await ateOFim(livre, { ...SAYERLACK, status_envio_portal });
-    igual([portal, s.patch.canal_usado, "atualizado_em" in s.patch], [0, "portal_sayerlack", false], status_envio_portal);
+    igual([portal, s.patch.canal_usado, "atualizado_em" in s.patch, s.corpo.portal_requer_conciliacao], [0, "portal_sayerlack", false, 1], status_envio_portal);
   }
 });
 
