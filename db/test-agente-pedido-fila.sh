@@ -249,5 +249,5 @@ sabota "aviso sem o prazo" "WHERE p.created_at < now() - make_interval(mins => C
 SN=$((SN+1)); { sed '/^DO \$pos\$/,$d' "$MIG"; echo "GRANT EXECUTE ON FUNCTION public.agente_pedido_fila(integer) TO anon;"; sed -n '/^DO \$pos\$/,$p' "$MIG"; } > "$DIR/s$SN.sql"; clona base "s$SN"
 case "$(aplicar "s$SN" "$DIR/s$SN.sql")" in *POS_AGENTE_FILA_FALHOU*) ok "S$SN a POS derruba o anon";; *) nok "S$SN a POS deixou o anon";; esac
 
-echo "RESULTADO: $PASS PASS, $FAIL FAIL (controles $CONTROLE, sabotagens $SN)"
+echo "RESULTADO PASS=$PASS FAIL=$FAIL (controles $CONTROLE, sabotagens $SN)"
 [ "$FAIL" = 0 ] && [ "$PASS" = $((CONTROLE + SN)) ]
