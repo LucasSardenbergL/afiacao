@@ -31,6 +31,9 @@ DATA="$(mktemp -d "/tmp/pgtest-${SLUG}.XXXXXX")/data"
 MIG_VIVA="$REPO_ROOT/supabase/migrations/20261101090000_reposicao_compra_suspensa.sql"
 MIG="$REPO_ROOT/supabase/migrations/20261118120000_reposicao_acaminho_relogio_do_sync.sql"
 FIXTURE_VIVA="$REPO_ROOT/db/embalagem-motor-rpc.sql"
+# shellcheck disable=SC1091  # helper versionado ao lado
+. "$REPO_ROOT/db/lib/portal-aberto.sh"
+FIXTURE_VIVA="$(portal_aberto "$FIXTURE_VIVA")" || exit 1   # a Sayerlack é o fornecedor de teste: sem isto, vermelho todo fim de semana
 # md5(prosrc) do motor na PROD (psql-ro, 2026-11-18) — o pré-voo: a viva do repo É a da prod.
 MD5_PROD_VIVA="93b2407ddde45cbb068478f5acf86c85"
 
