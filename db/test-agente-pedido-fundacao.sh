@@ -255,11 +255,10 @@ cen_acesso() {
   eq "F6c anon nem consulta" "$anon" "$(printf '42501 %.0s' 1 2 3 4 5 6 7 8)"
   eq "F6d nem a gestão insere pelo app" "$ins" "$(printf '42501 %.0s' 1 2 3 4 5 6 7 8)"
   # 23502/23514 = passou do privilégio e parou no conteúdo; 42501 = sem privilégio (config, histórico, internos)
-  eq "F6e service_role: configuração, histórico e internos recusados; as demais aceitam" "${srv//235??/grava}" "42501 42501 42501 grava grava grava grava grava "
+  eq "F6e service_role: configuração, histórico, internos e destino recusados; as demais aceitam" "${srv//235??/grava}" "42501 42501 42501 grava 42501 grava grava grava "
   local i; for i in "$(ent $E2 "$K2")" "$(ras $R2 $E2 oben)" "$(lin 1 $R2 produto $PR NULL 1 NULL $E2)" \
-    "INSERT INTO public.agente_pedido_mensagem_destino (message_id, destino) SELECT m.id, 'eco' FROM public.whatsapp_messages m WHERE NOT EXISTS (SELECT 1 FROM public.agente_pedido_mensagem_destino d WHERE d.message_id = m.id) LIMIT 1" \
     "INSERT INTO public.agente_pedido_evento (entrada_id, tipo, ator) VALUES ('$E2', 'aberta', 'triagem')"; do comorole service_role "$i" >/dev/null; done
-  eq "F6h service_role grava de verdade nas cinco" "$(q "SELECT concat_ws('|', (SELECT count(*) FROM public.agente_pedido_entrada WHERE id = '$E2'), (SELECT count(*) FROM public.agente_pedido_rascunho WHERE id = '$R2'), (SELECT count(*) FROM public.agente_pedido_linha WHERE entrada_id = '$E2'), (SELECT count(*) FROM public.agente_pedido_mensagem_destino WHERE destino = 'eco'), (SELECT count(*) FROM public.agente_pedido_evento WHERE entrada_id = '$E2'))")" "1|1|1|1|1"
+  eq "F6h service_role grava de verdade nas quatro" "$(q "SELECT concat_ws('|', (SELECT count(*) FROM public.agente_pedido_entrada WHERE id = '$E2'), (SELECT count(*) FROM public.agente_pedido_rascunho WHERE id = '$R2'), (SELECT count(*) FROM public.agente_pedido_linha WHERE entrada_id = '$E2'), (SELECT count(*) FROM public.agente_pedido_evento WHERE entrada_id = '$E2'))")" "1|1|1|1"
   eq "F6f o registro de eventos só acrescenta" "$(comorole service_role "UPDATE public.agente_pedido_evento SET tipo = 'y'" | cut -c1-5) $(comorole service_role "DELETE FROM public.agente_pedido_evento" | cut -c1-5)" "42501 42501"
   eq "F6g a função com origem é interna" "$(comorole service_role "SELECT * FROM private.whatsapp_cliente_do_telefone_com_origem('$K1')" | cut -c1-5) $(como "$S" "SELECT * FROM private.whatsapp_cliente_do_telefone_com_origem('$K1')" | cut -c1-5)" "42501 42501"
 }
@@ -387,6 +386,8 @@ semk "H8 quantidade nula sem pendência passaria" cen_linha "F4c" agente_pedido_
 semk "H9 linha no rascunho de outra entrada" cen_linha "F5e" agente_pedido_linha apl_rascunho_da_entrada
 sab "H10 policy aberta a qualquer autenticado" cen_acesso "F6a" "ALTER POLICY agente_pedido_linha_equipe_le ON public.agente_pedido_linha USING (true)" \
     "ALTER POLICY agente_pedido_linha_equipe_le ON public.agente_pedido_linha USING ($(q "SELECT qual FROM pg_policies WHERE policyname = 'agente_pedido_linha_equipe_le'"))"
+sab "H11b service_role mexendo no destino" cen_acesso "F6e" "GRANT INSERT ON public.agente_pedido_mensagem_destino TO service_role" \
+    "REVOKE INSERT ON public.agente_pedido_mensagem_destino FROM service_role"
 sab "H11 service_role gravando no histórico" cen_acesso "F6e" "GRANT INSERT ON public.agente_pedido_config_historico TO service_role" "REVOKE INSERT ON public.agente_pedido_config_historico FROM service_role"
 sabf "H12 religar aceita o ligado_em informado" cen_config "F7c|F7e|F7f" "private.agente_pedido_config_carimbar()" "ELSIF NEW.ativo AND NOT OLD.ativo THEN
     NEW.ligado_em := v_agora;" "ELSIF NEW.ativo AND NOT OLD.ativo THEN"

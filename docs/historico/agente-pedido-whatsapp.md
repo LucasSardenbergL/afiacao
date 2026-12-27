@@ -116,6 +116,8 @@ agente: nenhum cron, edge ou RPC nasce aqui. Migration `20261226233915_agente_pe
   mandava o founder gravá-lo; um valor antigo faria a triagem ler o que chegou com o agente desligado.
 - **A entrada guarda a data da escolha da equipe** (`cliente_escolhido_em`), que a fila mostra (spec §6.3).
 - `nao_lida` exige motivo; apagar a configuração ligada entra no histórico como desligamento.
+- **`service_role` só lê o destino da mensagem** (achado da revisão da F1.2): apagar um destino faria a triagem contar a
+  mesma mensagem duas vezes. Quem escreve é a triagem, como dona da tabela.
 
 **Decisão sobre o bruto do webhook** (deixada em aberto na F0.1): continua fora do `legal_hold`. A tabela não tem
 ligação com a conversa, e derivá-la do payload dentro da rotina diária é outra mudança.

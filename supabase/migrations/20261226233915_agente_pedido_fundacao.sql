@@ -313,9 +313,9 @@ BEGIN
   END LOOP;
 END
 $rls$;
--- configuração, histórico e telefones internos: escrita só pelo SQL Editor
-GRANT INSERT, UPDATE, DELETE ON public.agente_pedido_entrada, public.agente_pedido_mensagem_destino,
-  public.agente_pedido_rascunho, public.agente_pedido_linha TO service_role;
+-- configuração, histórico e telefones internos: escrita só pelo SQL Editor. Destino: só a triagem (roda como o dono);
+-- apagar um destino a faria contar a mesma mensagem duas vezes.
+GRANT INSERT, UPDATE, DELETE ON public.agente_pedido_entrada, public.agente_pedido_rascunho, public.agente_pedido_linha TO service_role;
 GRANT INSERT ON public.agente_pedido_evento TO service_role;  -- registro: só acrescenta
 REVOKE ALL ON SEQUENCE public.agente_pedido_config_historico_id_seq, public.agente_pedido_evento_id_seq
   FROM PUBLIC, anon, authenticated, service_role;
@@ -513,7 +513,7 @@ DECLARE
   v_tabelas constant text[] := ARRAY['agente_pedido_config', 'agente_pedido_config_historico',
     'agente_pedido_telefone_interno', 'agente_pedido_entrada', 'agente_pedido_mensagem_destino',
     'agente_pedido_rascunho', 'agente_pedido_linha', 'agente_pedido_evento'];
-  v_so_leitura constant text[] := v_tabelas[1:3];
+  v_so_leitura constant text[] := v_tabelas[1:3] || 'agente_pedido_mensagem_destino'::text;
   v_escrita text;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
