@@ -53,7 +53,7 @@ const entrada = z.object({
   sem_empresa: z.array(linhaSemEmpresa),
 });
 
-export const filaAgentePedidoSchema = z.object({
+const filaAgentePedidoSchema = z.object({
   config: z.object({ ativo: z.boolean(), modo: z.string() }),
   total: z.number().int(),
   entradas: z.array(entrada),
