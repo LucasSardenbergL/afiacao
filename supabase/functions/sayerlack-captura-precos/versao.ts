@@ -46,8 +46,11 @@ export const respostaSonda = criarRespostaSonda("sayerlack-captura-precos");
  * `v1.8-segura-worker`: a captura completa passa dos 150s do gateway; o waitUntil mantém o worker vivo até gravar.
  *
  * `v1.9-avisa-embalagem`: avisa por e-mail quando embalagem inativa no Omie volta ao portal mais barata que a comprada.
+ *
+ * `v2.0-item-sem-preco`: modo 'sem_preco' busca o item sem preço de pedido sugerido e leva o preço a ele; toda leitura
+ * registra a condição de pagamento da tela; modo desconhecido é recusado em vez de virar captura completa.
  */
-export const VERSAO = "v1.9-avisa-embalagem";
+export const VERSAO = "v2.0-item-sem-preco";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { logger } from '@/lib/logger';
 import { PedidoSugerido, PedidoItem, CondicaoPagamento } from './types';
 import { aprovarEDisparar } from './aprovar-disparar';
+import { buscarPrecoNoPortal, lerPrecosDoPedido, precosQueChegaram, temItemParaBuscar } from './preco-portal';
 import { podeEditarPrecoPedido, precoEditValido } from './preco-edit';
 import { removerItensDoPedido, type ResultadoRemocao } from './remover-itens-pedido';
 import { AjusteRecusado, montarAjustes, salvarAjustesDoPedido, semOsGravados } from './salvar-ajustes-pedido';
@@ -216,6 +217,28 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
     },
   });
 
+  const buscarPrecoMutation = useMutation({
+    mutationFn: async () => {
+      if (!pedido) throw new Error(PEDIDO_SUMIU);
+      return buscarPrecoNoPortal(pedido.id);
+    },
+    onSuccess: ({ comPreco, semPreco, leituraFalhou }) => {
+      if (leituraFalhou) toast.error('A leitura do portal falhou. O motivo está na linha do item.');
+      if (comPreco > 0) toast.success(comPreco === 1 ? '1 item recebeu o preço do portal' : `${comPreco} itens receberam o preço do portal`);
+      if (semPreco > 0 && !leituraFalhou) toast.warning(`${semPreco === 1 ? '1 item continua' : `${semPreco} itens continuam`} sem preço. O motivo está na linha.`);
+      if (comPreco === 0 && semPreco === 0 && !leituraFalhou) toast.info('Nenhum item sem preço para buscar.');
+    },
+    onError: (e: Error) => {
+      logger.error('Erro ao buscar preço no portal', { error: e });
+      toast.error(`Preço não buscado: ${e.message}`);
+    },
+    // Também no erro: se a conexão cair, a leitura continua no servidor e pode já ter gravado.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['pedido-itens', pedido?.id] });
+      queryClient.invalidateQueries({ queryKey: ['pedidos-ciclo'] });
+    },
+  });
+
   const condicaoSelecionada = useMemo(
     () => condicoes.find((c) => c.codigo === condicaoCodigo) ?? null,
     [condicoes, condicaoCodigo],
@@ -266,6 +289,12 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
       if (!pedido) return;
       // Mesma regra do botão, reforçada aqui: aprova-se o que se conferiu (itens LIDOS).
       if (motivoBloqueioAprov) throw new Error(motivoBloqueioAprov);
+      // O preço do portal chega sozinho: item que a tela mostra sem preço pode já ter um, que ninguém conferiu.
+      const semPrecoNaTela = (itens ?? []).some((i) => i.preco_unitario == null && precoEdits[i.id] === undefined);
+      if (semPrecoNaTela && precosQueChegaram(itens ?? [], precoEdits, await lerPrecosDoPedido(pedido.id)).length > 0) {
+        queryClient.invalidateQueries({ queryKey: ['pedido-itens', pedido.id] });
+        throw new Error('O preço do portal chegou agora em item deste pedido. Confira o valor e aprove de novo.');
+      }
       // Salvar ajustes primeiro se houver — de QUANTIDADE ou de PREÇO. Só olhar `edits` descartava
       // a edição só-de-preço no "Aprovar e disparar", e o disparo lia o preço velho do banco (M-03).
       if (Object.keys(edits).length > 0 || Object.keys(precoEdits).length > 0) {
@@ -485,6 +514,8 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
   const podeEditarPreco = podeEscrever && podeEditarPrecoPedido(pedido?.status);
 
   return {
+    buscarPrecoMutation,
+    podeBuscarPreco: podeEditar && temItemParaBuscar(pedido, itens ?? []),
     condicoes,
     itens,
     isLoading,

@@ -11,6 +11,8 @@ import {
   decidirExecucaoRun,
   resumirRun,
   montarInsertPreco,
+  exigirCondicao,
+  condicaoLida,
   podePersistirRun,
   escolherGrupoSpike,
   diaSaoPaulo,
@@ -339,7 +341,16 @@ describe('montarInsertPreco', () => {
       run_id: 'run-123',
       observacao: null,
       criado_por: 'edge:sayerlack-captura-precos',
+      sku_portal: 'WP01.3900QT',
+      condicao_portal: null,
     });
+  });
+
+  it('item avulso não grava com status ok (o motor o leria como preço de embalagem) nem com conta não provada', () => {
+    const l: LeituraEmbalagem = { sku_portal: 'A.1', resultado: 'ok', preco: 10, fonte: 'portal_capturado_ok', detalhe: null };
+    expect(montarInsertPreco(l, { ...ctx, modo: 'sem_preco' })?.status).toBe('item_avulso');
+    expect(montarInsertPreco({ ...l, fonte: 'portal_capturado_parcial' }, { ...ctx, modo: 'sem_preco' })).toBeNull();
+    expect(montarInsertPreco(l, { ...ctx, modo: 'full' })?.status).toBe('ok');
   });
 
   it('leitura parcial → observacao carrega o detalhe', () => {
@@ -385,5 +396,42 @@ describe('constantes', () => {
   });
   it('janela do lock de run ativo é 20 min', () => {
     expect(RUN_ATIVO_JANELA_MIN).toBe(20);
+  });
+});
+
+describe('item de pedido sem preço (modo sem_preco)', () => {
+  it('condição: campo vazio ou no "Selecione" é ausência, nunca texto', () => {
+    expect(condicaoLida(null)).toBeNull();
+    expect(condicaoLida('   ')).toBeNull();
+    expect(condicaoLida('Selecione uma opção')).toBeNull();
+    expect(condicaoLida('  28 /\n 35 dias ')).toBe('28 / 35 dias');
+  });
+
+  const AGORA_SP = '2026-12-11T12:00:00.000Z';
+  const cedo = '2026-12-11T10:00:00.000Z';
+  const ok: LeituraEmbalagem = { sku_portal: 'fla.1.00l5 ', resultado: 'ok', preco: 10, fonte: 'portal_capturado_ok', detalhe: null };
+
+  it('rodada de item avulso não conta como a mensal (nem o ok, nem a falha)', () => {
+    for (const status of ['ok', 'falha'] as const) {
+      expect(decidirExecucaoRun([{ status, iniciado_em: cedo, modo: 'sem_preco' }], AGORA_SP, 'cron', 'full')).toEqual({ executa: true });
+    }
+    expect(decidirExecucaoRun([{ status: 'ok', iniciado_em: cedo, modo: 'full' }], AGORA_SP, 'cron', 'full'))
+      .toEqual({ executa: false, motivo: 'ja_ok_no_mes' });
+  });
+  it('a mensal feita não barra o item avulso, mas uma rodada aberta barra', () => {
+    expect(decidirExecucaoRun([{ status: 'ok', iniciado_em: cedo, modo: 'full' }], AGORA_SP, 'cron', 'sem_preco')).toEqual({ executa: true });
+    expect(decidirExecucaoRun([{ status: 'running', iniciado_em: '2026-12-11T11:55:00.000Z', modo: 'full' }], AGORA_SP, 'cron', 'sem_preco'))
+      .toEqual({ executa: false, motivo: 'run_ativo' });
+  });
+  it('sem condição legível a leitura vira falha sem preço', () => {
+    for (const c of ['', '  ', null, undefined, 'Selecione uma condição']) {
+      expect(exigirCondicao(ok, c)).toMatchObject({ resultado: 'falha', preco: null, fonte: null });
+    }
+    expect(exigirCondicao(ok, '000 - TESTE')).toBe(ok);
+  });
+  it('o preço grava a condição e o código do portal junto', () => {
+    expect(montarInsertPreco(ok, { empresa: 'OBEN', skuCodigoOmie: '1', runId: 'r', condicao: ' 000 -  TESTE ' }))
+      .toMatchObject({ sku_portal: 'FLA.1.00L5', condicao_portal: '000 - TESTE' });
+    expect(montarInsertPreco(ok, { empresa: 'OBEN', skuCodigoOmie: '1', runId: 'r' })?.condicao_portal).toBeNull();
   });
 });

@@ -55,6 +55,9 @@ export interface CapturaItemBruto {
   preco_venda_raw?: string | null; // "Preço Venda" = R$/embalagem LÍQUIDO (o número-alvo)
   preco_un_raw?: string | null; // "Preço UN" = R$/embalagem tabela (contraprova)
   desconto_raw?: string | null; // "% Desconto" por embalagem (contraprova)
+  // Condição de pagamento selecionada na tela quando a linha foi lida. A captura só LÊ: é a que o portal traz ao abrir
+  // o pedido. O preço de tabela muda com ela, por isso viaja junto do preço.
+  condicao_raw?: string | null;
 }
 
 type ResultadoLeitura = 'ok' | 'nao_encontrado' | 'falha';
@@ -152,9 +155,12 @@ export function mesSaoPaulo(iso: string): string {
   return dia ? dia.slice(0, 7) : '';
 }
 
+export type ModoCaptura = 'spike' | 'full' | 'sem_preco';
+
 export interface RunResumo {
   status: 'running' | 'ok' | 'parcial' | 'falha';
   iniciado_em: string;
+  modo?: ModoCaptura | null; // ausente = tratado como da captura mensal
 }
 
 export type DecisaoRun =
@@ -165,11 +171,15 @@ export type DecisaoRun =
 // - lock: run 'running' recente barra QUALQUER disparo (running órfão > janela não barra);
 // - cron: run 'ok' no mês (SP) → saída-cedo idempotente; run 'parcial' NÃO barra (auto-retry 11/12);
 // - cron/reajuste: run 'falha' no mesmo dia (SP) → circuit-breaker (não re-martelar o portal hoje);
-// - manual: staff decide — só o lock barra.
+// - manual: staff decide — só o lock barra;
+// - 'sem_preco' (item de pedido sem preço): só o lock barra. A espera entre tentativas é por ITEM, no banco
+//   (reposicao_sem_preco_portal_skus). E a rodada dele nunca conta como a mensal: senão um item avulso lido no dia 5
+//   cancelaria a captura do mês inteiro.
 export function decidirExecucaoRun(
   runs: RunResumo[],
   agoraIso: string,
   disparo: 'cron' | 'manual' | 'reajuste',
+  modo: ModoCaptura = 'full',
 ): DecisaoRun {
   const agoraMs = Date.parse(agoraIso);
   const janelaMs = RUN_ATIVO_JANELA_MIN * 60_000;
@@ -178,15 +188,16 @@ export function decidirExecucaoRun(
     const ini = Date.parse(r.iniciado_em);
     if (Number.isFinite(ini) && agoraMs - ini < janelaMs) return { executa: false, motivo: 'run_ativo' };
   }
-  if (disparo === 'manual') return { executa: true };
+  if (disparo === 'manual' || modo === 'sem_preco') return { executa: true };
+  const daMensal = runs.filter((r) => r.modo !== 'sem_preco');
   if (disparo === 'cron') {
     const mesAgora = mesSaoPaulo(agoraIso);
-    if (mesAgora && runs.some((r) => r.status === 'ok' && mesSaoPaulo(r.iniciado_em) === mesAgora)) {
+    if (mesAgora && daMensal.some((r) => r.status === 'ok' && mesSaoPaulo(r.iniciado_em) === mesAgora)) {
       return { executa: false, motivo: 'ja_ok_no_mes' };
     }
   }
   const diaAgora = diaSaoPaulo(agoraIso);
-  if (diaAgora && runs.some((r) => r.status === 'falha' && diaSaoPaulo(r.iniciado_em) === diaAgora)) {
+  if (diaAgora && daMensal.some((r) => r.status === 'falha' && diaSaoPaulo(r.iniciado_em) === diaAgora)) {
     return { executa: false, motivo: 'circuit_breaker_dia' };
   }
   return { executa: true };
@@ -236,6 +247,8 @@ export interface InsertPreco {
   run_id: string;
   observacao: string | null;
   criado_por: string;
+  sku_portal: string;
+  condicao_portal: string | null;
 }
 
 // Linha p/ sku_preco_fornecedor_capturado — ou null (linha sem preço NÃO existe
@@ -243,9 +256,11 @@ export interface InsertPreco {
 // PrecoEmbalagemDialog (o leitor useEmbalagemConsulta é o mesmo).
 export function montarInsertPreco(
   l: LeituraEmbalagem,
-  ctx: { empresa: string; skuCodigoOmie: string; runId: string },
+  ctx: { empresa: string; skuCodigoOmie: string; runId: string; condicao?: string | null; modo?: ModoCaptura },
 ): InsertPreco | null {
   if (l.resultado !== 'ok' || l.fonte == null) return null;
+  // Item avulso só recebe preço com a conta provada, e o status próprio o deixa fora da troca de embalagem do motor.
+  if (ctx.modo === 'sem_preco' && l.fonte !== 'portal_capturado_ok') return null;
   if (!(typeof l.preco === 'number' && Number.isFinite(l.preco) && l.preco > 0)) return null;
   return {
     // case-trap: esta tabela usa 'oben' minúsculo (≠ sku_fornecedor_externo 'OBEN')
@@ -256,10 +271,30 @@ export function montarInsertPreco(
     moeda: 'BRL',
     preco_tipo: 'liquido',
     fonte: l.fonte,
-    status: 'ok',
+    status: ctx.modo === 'sem_preco' ? 'item_avulso' : 'ok',
     run_id: ctx.runId,
     observacao: l.detalhe,
     criado_por: 'edge:sayerlack-captura-precos',
+    sku_portal: l.sku_portal.trim().toUpperCase(),
+    condicao_portal: condicaoLida(ctx.condicao),
+  };
+}
+
+// Condição legível, ou null. "Selecione" é o texto do campo vazio.
+export function condicaoLida(raw: string | null | undefined): string | null {
+  const t = (raw ?? '').replace(/\s+/g, ' ').trim();
+  return t && !/^selecione/i.test(t) ? t.substring(0, 120) : null;
+}
+
+// Preço que vai para item de pedido precisa dizer em que condição foi lido: sem ela, a leitura vira falha.
+export function exigirCondicao(l: LeituraEmbalagem, condicao: string | null | undefined): LeituraEmbalagem {
+  if (l.resultado !== 'ok' || condicaoLida(condicao)) return l;
+  return {
+    sku_portal: l.sku_portal,
+    resultado: 'falha',
+    preco: null,
+    fonte: null,
+    detalhe: 'condição de pagamento ilegível no portal — preço não gravado',
   };
 }
 

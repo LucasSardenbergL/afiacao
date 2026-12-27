@@ -828,4 +828,14 @@ export const AUTHZ_FUNCOES_FECHADAS: Record<string, FuncaoFechada> = {
     permitido: PORTA_FECHADA,
     motivo: 'escreve order_items.desconto_valor a partir do plano já conciliado; SECDEF, chamada só pela edge omie-desconto-backfill sob authorizeCronOrStaff',
   },
+  'public.reposicao_aplicar_preco_portal': {
+    fechadaPor: '20261226233000_preco_portal_item_sem_preco.sql',
+    permitido: PORTA_FECHADA,
+    motivo: 'grava no item sem preço o preço lido no portal; SECDEF, só a edge sayerlack-captura-precos (service_role), o gatilho do item e o cron',
+  },
+  'public.reposicao_captura_portal_reservar': {
+    fechadaPor: '20261226233000_preco_portal_item_sem_preco.sql',
+    permitido: PORTA_FECHADA,
+    motivo: 'reserva o rascunho do portal para uma leitura; SECDEF, só a edge sayerlack-captura-precos (service_role)',
+  },
 };
