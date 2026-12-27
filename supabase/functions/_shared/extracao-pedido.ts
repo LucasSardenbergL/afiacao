@@ -7,6 +7,10 @@
 // A política `tela` é o comportamento que o vendedor já usa, e está FOTOGRAFADA em
 // `analyze-unified-order/caracterizacao_test.ts` (corpo, consultas ao banco e argumentos do modelo).
 //
+// A política `agente` (F1.4) lê a mensagem do CLIENTE, sem ninguém na frente: não procura cliente, não escolhe
+// empresa, não assume quantidade e marca o que for incerto (`montarRespostaAgente`). Os dois caminhos dividem as
+// leituras, o ranking e a chamada à IA; separam-se no prompt, na ferramenta e na saída.
+//
 // Sem import remoto, nem para tipo: a suíte de edge roda `--no-remote`. Banco e IA entram por forma.
 import {
   avisoImagensRejeitadas,
@@ -20,12 +24,15 @@ import {
   emConflito,
   extrairToolUseUnico,
   MOTIVO_CONFLITO_DE_QUANTIDADE,
+  montarRespostaAgente,
   montarRespostaAnalise,
   quantidadeEcoaProduto,
   sanitizarClienteIA,
   sanitizarListaIA,
+  type RespostaAgente,
   type RespostaAnalise,
   type TipoDeLista,
+  TOOL_AGENTE,
 } from "./extracao-pedido-saida-ia.ts";
 import { razaoSemCpf } from "./razao-fiscal.ts";
 import { rotuloEstoqueCurto, rotuloEstoquePrompt } from "./estoque-desconhecido.ts";
@@ -54,7 +61,10 @@ import {
   criarAcumuladorCache,
   MIN_CHARS_BLOCO_ESTAVEL,
   montarBlocoDinamico,
+  montarDadosAgente,
+  montarMensagemAgente,
   montarSystemBlocks,
+  montarSystemBlocksAgente,
   pagaEscritaSemNuncaLer,
   resumirUsoCache,
 } from "./extracao-pedido-prompt-sistema.ts";
@@ -93,6 +103,7 @@ import {
 
 export type PoliticaExtracao = "tela" | "agente";
 
+/** A política `agente` ignora `ferramentasDoCliente`, `buscarCliente` e `excluirDosCandidatos`: o cliente vem do telefone. */
 export interface EntradaExtracao {
   texto: string;
   /** Até 5 — o corte é do chamador. */
@@ -186,6 +197,7 @@ export interface FalhaExtracao {
 }
 
 export type ResultadoExtracao = { ok: true; resposta: RespostaAnalise } | FalhaExtracao;
+export type ResultadoExtracaoAgente = { ok: true; resposta: RespostaAgente } | FalhaExtracao;
 
 function falhaDaExtracao(motivo: FalhaExtracao["falha"], status: number, corpo: unknown): FalhaExtracao {
   return { ok: false, status, corpo, falha: motivo };
@@ -383,13 +395,17 @@ function textoDoHistorico(itens: ItemHistorico[]): string {
   return historico;
 }
 
+export function extrairPedido(entrada: EntradaExtracao, deps: DepsExtracao, politica: "tela"): Promise<ResultadoExtracao>;
+export function extrairPedido(entrada: EntradaExtracao, deps: DepsExtracao, politica: "agente"): Promise<ResultadoExtracaoAgente>;
 export async function extrairPedido(
   entrada: EntradaExtracao,
   deps: DepsExtracao,
   politica: PoliticaExtracao,
-): Promise<ResultadoExtracao> {
-  if (politica === "agente") throw new Error("politica agente: F1.4");
-  const { texto: text, imagensBase64: allImages, clienteUserId: customerUserId, buscarCliente: searchCustomer } = entrada;
+): Promise<ResultadoExtracao | ResultadoExtracaoAgente> {
+  const agente = politica === "agente";
+  const { texto: text, imagensBase64: allImages, clienteUserId: customerUserId } = entrada;
+  // O cliente do agente vem do telefone, nunca da leitura: nem perfis nem Omie são consultados.
+  const searchCustomer = agente ? false : entrada.buscarCliente;
   const loggedInUserId = entrada.excluirDosCandidatos ?? "";
   // Relógio e cancelamento da análise (extracao-pedido-prazo-ia.ts): o orçamento vale para a requisição INTEIRA.
   const inicioAnalise = deps.iniciadoEm ?? Date.now();
@@ -510,7 +526,7 @@ export async function extrairPedido(
       .filter((t: string) => t.length >= 3);
 
   // O tipo entra na LEITURA do resultado, não em `.from<T>(…)`: os gates estruturais casam `.from("tabela")`.
-  type LinhaServico = { omie_codigo_servico: number; descricao: string | null };
+  type LinhaServico = { id?: string; omie_codigo_servico: number; descricao: string | null };
   type LinhaPerfil = { user_id: string; name: string | null; document: string | null };
   const buscarPerfisPorTermo = async (term: string): Promise<LinhaPerfil[]> => {
     try {
@@ -535,7 +551,7 @@ export async function extrairPedido(
     try {
       return textoDoHistorico(await deps.carregarHistorico(db, customerUserId));
     } catch (e) {
-      console.error("Error fetching purchase history:", e);
+      console.error("Error fetching purchase history:", agente ? erroSemDado(e) : e);
       return "";
     }
   };
@@ -544,10 +560,10 @@ export async function extrairPedido(
   const { buscarClientesOmie } = deps;
 
   const inicioLeituras = Date.now();
-  const [{ data: servicos }, catalogoDoTexto, perfisPorTermo, buscaOmie, historicoCompras] = await Promise.all([
+  const [{ data: servicos, error: erroServicos }, catalogoDoTexto, perfisPorTermo, buscaOmie, historicoCompras] = await Promise.all([
     db
       .from("omie_servicos")
-      .select("omie_codigo_servico, descricao")
+      .select(agente ? "id, omie_codigo_servico, descricao" : "omie_codigo_servico, descricao")
       .eq("inativo", false),
     // Modo texto: o catálogo ativo INTEIRO (keyset, fail-closed — falha é 500, nunca lista vazia).
     catalogoRanqueado === null ? carregarCatalogoAtivo(db) : Promise.resolve(null),
@@ -562,6 +578,10 @@ export async function extrairPedido(
     carregarHistorico(),
   ]);
   const msLeituras = Date.now() - inicioLeituras;
+  // Na tela o vendedor percebe a falta; no agente, serviço pedido viraria "não encontrado" em silêncio.
+  if (agente && erroServicos) {
+    throw new Error(`leitura de omie_servicos falhou (${(erroServicos as { code?: string }).code || "sem código"})`);
+  }
 
   if (buscaCliente) {
     const candidateIds = new Set<string>();
@@ -663,7 +683,10 @@ export async function extrairPedido(
       `omie: ${buscaOmie === null ? "—" : buscaOmie.consultado === null ? "incompleto" : String(buscaOmie.consultado)}`,
   );
 
-  const produtosLista = prodList.map((p) =>
+  const produtosLista = prodList.map((p) => agente
+    // Sem estoque (é a pista que faria o modelo escolher a empresa) e sem empresa padrão.
+    ? `- ID:${p.id} | Código:${p.codigo} | ${p.descricao} | Empresa:${p.account ?? "não informada"}`
+    :
     // Sem `Preço:` — a IA não precifica. Era a ÚNICA fonte de preço do modelo (a TABELA), e ele
     // a ecoava no `unit_price` do item e na prosa da `message` como se fosse o preço do cliente.
     `- ID:${p.id} | Código:${p.codigo} | ${p.descricao} | Conta:${p.account || 'oben'} | ${rotuloEstoquePrompt(p.estoque)}`
@@ -685,15 +708,17 @@ export async function extrairPedido(
   // `!!`: na tela o `searchCustomer` chega do corpo como a STRING do termo de busca (o handler já o
   // normaliza). Aqui é cinto e suspensório — os bytes do prefixo cacheado dependem desta variante
   // (pinado em extracao-pedido-prompt-sistema_test.ts).
-  const blocosSistema = montarSystemBlocks(!!searchCustomer);
+  const blocosSistema = agente ? montarSystemBlocksAgente() : montarSystemBlocks(!!searchCustomer);
   const blocoEstavel = blocosSistema[0];
-  const textoDosDados = montarBlocoDinamico(!!searchCustomer, {
-    produtosLista,
-    ferramentasLista,
-    servicosLista,
-    historicoCompras,
-    customerSection,
-  });
+  const textoDosDados = agente
+    ? montarDadosAgente({ produtosLista, servicosLista, historicoCompras })
+    : montarBlocoDinamico(!!searchCustomer, {
+      produtosLista,
+      ferramentasLista,
+      servicosLista,
+      historicoCompras,
+      customerSection,
+    });
 
   // Piso de erosão: enxugar as regras abaixo do mínimo do modelo faz a API
   // parar de cachear em SILÊNCIO (sem erro, `cache_creation_input_tokens: 0`).
@@ -733,11 +758,11 @@ export async function extrairPedido(
 
     conteudoUsuario.push({
       type: "text",
-      text: text || "Identifique os produtos, ferramentas e cliente nestas imagens e sugira os itens para o pedido:",
+      text: agente ? montarMensagemAgente(text) : text || "Identifique os produtos, ferramentas e cliente nestas imagens e sugira os itens para o pedido:",
     });
     conteudoUsuario.push(...preparadas.blocos);
   } else if (text) {
-    conteudoUsuario.push({ type: "text", text });
+    conteudoUsuario.push({ type: "text", text: agente ? montarMensagemAgente(text) : text });
   } else {
     // INALCANÇÁVEL, e o ramo existe para o TS ENXERGAR isso — não para tratar um caso real.
     // `allImages` vazio só chega aqui se o guard "texto ou imagem é obrigatório"
@@ -849,7 +874,7 @@ export async function extrairPedido(
       // tool entra no MESMO prefixo cacheado, de graça.
       system: blocosSistema,
       tools: [
-        {
+        agente ? TOOL_AGENTE : {
           name: "identify_order_items",
           description: "Retorna produtos, serviços e cliente identificados no pedido",
           input_schema: {
@@ -885,7 +910,7 @@ export async function extrairPedido(
   // contadores não dá para saber se o `cache_control` pegou — hit rate se mede,
   // não se acredita. Campo que a API não mandou sai como "—" e NÃO conta como
   // zero (ausente ≠ zero).
-  const variante = searchCustomer ? "com-cliente" : "sem-cliente";
+  const variante = agente ? "agente" : searchCustomer ? "com-cliente" : "sem-cliente";
   const usoCache = resumirUsoCache(resposta.usage);
   const acc = acumularUsoCache(
     acumuladoresCache.get(variante) ?? criarAcumuladorCache(),
@@ -955,6 +980,17 @@ export async function extrairPedido(
       imagens_rejeitadas: imagensRejeitadas,
       message: avisoSemTool ? `${baseSemTool} ⚠️ ${avisoSemTool}` : baseSemTool,
     });
+  }
+
+  // O agente sai aqui: nada do que segue (resgate, troca de conta por estoque, quantidade 1, cliente) é dele.
+  if (agente) {
+    const respostaAgente = montarRespostaAgente(extraido.input, {
+      mostrados: prodList,
+      catalogo: catalogoCompleto,
+      servicos: (servicos ?? []) as LinhaServico[],
+      leituraParcial: imagensRejeitadas.length > 0,
+    });
+    return { ok: true, resposta: respostaAgente };
   }
 
   // Forced tool-use garante que a ferramenta foi USADA — não que os tipos do

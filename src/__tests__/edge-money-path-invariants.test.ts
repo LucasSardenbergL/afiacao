@@ -118,7 +118,13 @@ describe('guardrail money-path: analyze-unified-order NÃO precifica (a IA só i
     expect(codigo, 'o núcleo não devolve o retorno da fronteira').toMatch(
       /const corpoResposta = montarRespostaAnalise\(\{[\s\S]*?\}\);\s*return \{ ok: true, resposta: corpoResposta \}/,
     );
-    expect(codigo.match(/ok: true,/g), 'nasceu um 2º caminho de sucesso — ele também tem de sair pela fronteira').toHaveLength(1);
+    // O 2º caminho é o da política `agente` (F1.4), com a fronteira dela: `montarRespostaAgente`, lista fechada sem
+    // empresa nem preço. Um 3º caminho tem de nascer com a sua.
+    expect(vereditoFronteira(codigo, 'montarRespostaAgente')).toBe('ok');
+    expect(codigo, 'a política agente não devolve o retorno da fronteira dela').toMatch(
+      /if \(agente\) \{\s*const respostaAgente = montarRespostaAgente\([\s\S]*?\}\);\s*return \{ ok: true, resposta: respostaAgente \}/,
+    );
+    expect(codigo.match(/ok: true,/g), 'nasceu mais um caminho de sucesso — ele também tem de sair por uma fronteira').toHaveLength(2);
     // A outra metade do elo: o handler serve o que o núcleo devolveu, sem remontar.
     expect(handler, 'a Response do fluxo real não serializa o retorno do núcleo').toMatch(
       /const resultado = await extrairPedido\([\s\S]*?"tela",\s*\);\s*return new Response\(JSON\.stringify\(resultado\.ok \? resultado\.resposta : resultado\.corpo\)/,
