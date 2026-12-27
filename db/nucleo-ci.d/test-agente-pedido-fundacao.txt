@@ -1,0 +1,5 @@
+# Agente de pedido, fatia F1.1 (20261226233915): 8 tabelas dormentes com RLS, configuração desligada e o
+# histórico dela, cliente do telefone com a origem (igual ao corpo de antes em cada estado) e expurgo LGPD do trecho e do
+# nome do contato, com retenção legal pelas duas conversas da linha. 26 sabotagens no conjunto exato de vermelhos + PRE e
+# PÓS abortando com o arquivo sabotado. O F1 (prova da escolha na linha inteira) roda à mão: MODO=linha.
+db/test-agente-pedido-fundacao.sh 168
