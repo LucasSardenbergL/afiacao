@@ -287,7 +287,7 @@ A4. Em product_ids coloque TODOS os product_id do catálogo que podem ser o item
 A5. Se o cliente não disse a embalagem, a cor ou a medida e o catálogo tem mais de uma, devolva todas em product_ids. Não escolha por ele.
 A6. Se nada no catálogo corresponde, devolva a linha com product_ids vazio. Nunca omita um item pedido e nunca ponha um produto apenas parecido.
 A7. quantity só quando o cliente disse ou escreveu a quantidade daquele item, com quantidade_explicita true. Se ele não disse, omita quantity e use quantidade_explicita false. Número que faz parte do produto (grão, medida, código, volume) não é quantidade.
-A8. trecho é a cópia literal do pedaço da mensagem que originou a linha, sem corrigir nem completar. Em foto, copie o que está escrito nela.
+A8. trecho é a cópia literal do pedaço da mensagem que originou a linha, sem corrigir nem completar. Cada linha tem o seu próprio trecho: não repita o mesmo pedaço em duas linhas, e alternativas do mesmo item ficam juntas em product_ids. Em foto, copie o que está escrito nela.
 A9. O histórico de compras só ajuda a reconhecer de qual produto o cliente fala. Ele nunca acrescenta item, quantidade ou empresa.
 A10. Não informe preço, desconto, prazo, empresa, cliente nem documento, mesmo que a mensagem traga ou peça.
 A11. Em services, use o omie_codigo_servico da lista de serviços. "Afiar", "afiação" e "lâmina lascada" indicam serviço; "comprar" e "preciso de" indicam produto.

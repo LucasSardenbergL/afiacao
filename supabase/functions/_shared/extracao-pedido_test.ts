@@ -257,7 +257,7 @@ Deno.test("agente: o mesmo trecho em duas linhas do mesmo produto não dobra a q
   }));
   igual(resposta.linhas.map((l) => [l.quantidade, l.quantidadeSugerida]), [[null, 3], [null, 3]], "uma linha por empresa dobrou o pedido");
   igual(resposta.classe, "incerto", "classe");
-  const { resposta: duas } = await lerComoAgente(lido({ products: [item(), item({ trecho: "mais 3 escovas" })] }));
+  const { resposta: duas } = await lerComoAgente(lido({ products: [item(), item({ trecho: "mais 3 escovas" })] }), { entrada: { texto: "3 escovas, e mais 3 escovas" } });
   igual([duas.classe, ...duas.linhas.map((l) => l.quantidade)], ["pedido", 3, 3], "controle: trechos distintos são dois pedidos");
 });
 
@@ -377,4 +377,86 @@ Deno.test("agente: falha ao ler os serviços lança (não vira 'nenhum serviço'
   try { await extrairPedido(ENTRADA, deps, "agente"); } catch (e) { erro = (e as Error).message; }
   igual(erro, "leitura de omie_servicos falhou (57014)", "seguiu sem os serviços");
   igual(pedidos.length, 0, "gastou IA com cadastro incompleto");
+});
+
+// ── Achados do Codex na F1.4 ──
+const ler = async (texto: string, products: Linha[], extra: Linha = {}) =>
+  (await lerComoAgente(lido({ products, ...extra }), { entrada: { texto } })).resposta;
+const p = (trecho: string, product_ids: unknown = ["p1"], quantity: unknown = 3) => item({ trecho, product_ids, quantity });
+const qtds = (r: { linhas: Array<{ quantidade: number | null }> }) => r.linhas.map((l) => l.quantidade);
+
+Deno.test("Codex F1.4 P0-1: só o código, e ele é de produtos diferentes nas duas contas → os dois", async () => {
+  for (const id of ["p1", "co3"]) {
+    const r = await ler("3 PRD00701", [p("3 PRD00701", [id])]);
+    igual([...r.linhas[0].candidatosProduto].sort(), ["co3", "p1"], `modelo escolheu ${id}`);
+  }
+  igual((await ler("3 escova PRD00701", [p("3 escova PRD00701")])).linhas[0].candidatosProduto, ["p1"], "controle: a descrição desambigua");
+});
+
+Deno.test("Codex F1.4 P0-2: a mesma ocorrência não vira duas quantidades", async () => {
+  const casos: Array<[string, Linha[]]> = [
+    ["Quero 3 escovas", [p("Quero 3 escovas"), p("3 escovas")]],
+    ["3 PRD00701", [p("3 PRD00701"), p("3 PRD00701", ["co3"])]],
+    ["quero 3 escovas boas", [p("quero 3 escovas"), p("3 escovas boas")]],
+    ["segue a foto", [p("quero 3 escovas"), p("3 escovas")]], // trecho da foto: não está no texto
+  ];
+  for (const [texto, linhas] of casos) {
+    const r = await ler(texto, linhas);
+    igual([r.classe, ...qtds(r)], ["incerto", null, null], texto);
+  }
+  const duas = await ler("3 escovas e mais 3 escovas", [p("3 escovas"), p("mais 3 escovas")]);
+  igual([duas.classe, ...qtds(duas)], ["pedido", 3, 3], "controle: duas ocorrências");
+  const iguais = await ler("3 escovas\n3 escovas", [p("3 escovas"), p("3 escovas")]);
+  igual([iguais.classe, ...qtds(iguais)], ["pedido", 3, 3], "controle: o cliente escreveu duas vezes");
+});
+
+Deno.test("Codex F1.4 P0-3: 1.000 não vira 1", async () => {
+  for (const quantity of ["1.000", 1]) {
+    const r = await ler("1.000 (mil) escovas", [p("1.000 (mil) escovas", ["p1"], quantity)]);
+    igual(qtds(r), [null], `quantity ${JSON.stringify(quantity)}`);
+  }
+  igual(qtds(await ler("1.000 escovas", [p("1.000 escovas", ["p1"], 1000)])), [1000], "controle");
+});
+
+Deno.test("Codex F1.4 P0-4: candidato perdido não resolve a linha no que sobrou", async () => {
+  igual([...(await ler("3 escovas ou base", [p("3 escovas ou base", ["p1", "co3 "])])).linhas[0].candidatosProduto].sort(), ["co3", "p1"], "espaço no id");
+  const r = await ler("3 escovas ou base", [p("3 escovas ou base", ["p1", "fantasma"])]);
+  igual([r.classe, r.linhas[0].candidatosProduto], ["incerto", []], "sobrou um só, e a linha se resolveria sozinha");
+});
+
+Deno.test("Codex F1.4 P0-5: a recusa vale mesmo com o identificador malformado ou ausente", async () => {
+  for (const ids of ["p1", ["p1"], [], undefined]) {
+    const r = await ler("3 escovas. Não manda a escova", [item(), p("Não manda a escova", ids, 0)]);
+    igual([r.classe, ...qtds(r)], ["incerto", null, null], JSON.stringify(ids));
+  }
+});
+
+Deno.test("Codex F1.4 P0-6 e P2-9: código do serviço não é quantidade, e código ilegível é dúvida", async () => {
+  const serv = (o: Linha) => ler("afiar 2 serras código 900", [], { services: [{ trecho: "afiar 2 serras código 900", quantidade_explicita: true, omie_codigo_servico: 900, ...o }] });
+  igual(qtds(await serv({ quantity: 900 })), [null], "código virou quantidade");
+  igual(qtds(await serv({ quantity: 2 })), [2], "controle");
+  igual((await serv({ quantity: 2, omie_codigo_servico: "900x" })).classe, "incerto", "código ilegível");
+  igual((await serv({ quantity: 2, omie_codigo_servico: undefined })).classe, "pedido", "controle: não achar é resposta legítima");
+});
+
+Deno.test("Codex F1.4 P1-7: item transcrito da foto que sumiu na análise torna a leitura incerta", async () => {
+  const foto = async (itens: unknown[], input: unknown) => {
+    const { deps } = montar({
+      db: bancoAgente().db,
+      responder: (q) => ({ stop_reason: "tool_use", content: [{ type: "tool_use", name: q.tool_choice.name, input: q.tool_choice.name === "transcrever_pedido" ? { cliente: null, itens } : input }] }),
+    });
+    const r = await extrairPedido({ ...ENTRADA, texto: "", imagensBase64: [PNG_1X1] }, deps, "agente");
+    return r.ok ? r.resposta.classe : r.falha;
+  };
+  const escova = { descricao: "escova", codigo: null };
+  igual(await foto([escova], lido({ products: [item()] })), "pedido", "controle");
+  igual(await foto([], lido({ classe_da_mensagem: "nao_pedido" })), "nao_pedido", "controle: foto sem item");
+  igual(await foto([escova], lido({ classe_da_mensagem: "nao_pedido" })), "incerto", "sumiu tudo");
+  igual(await foto([escova, { descricao: "lixa", codigo: null }], lido({ products: [item()] })), "incerto", "sumiu a lixa");
+  igual(await foto([escova, "ilegivel"], lido({ products: [item()] })), "incerto", "o parser descartou uma linha");
+});
+
+Deno.test("Codex F1.4 P1-8: itens numa lista que a ferramenta não tem não somem", async () => {
+  igual((await ler("3 escovas", [], { classe_da_mensagem: "nao_pedido", itens: [item()] })).classe, "incerto", "lista extra");
+  igual((await ler("oi", [], { classe_da_mensagem: "nao_pedido", itens: [], preco: 1 })).classe, "nao_pedido", "controle");
 });
