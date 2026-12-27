@@ -8,7 +8,7 @@
 # por vez. Cada rodada compara o CONJUNTO de casos que divergem do esperado com o conjunto que DEVIA divergir: o mesmo
 # confere prova o dente (os vermelhos) e o controle (o resto verde).
 # Os casos legado_recancelado_por_rpc e rpc_master_corrige registram o comportamento DESTA migration (justificativa nova sob
-# autor antigo; dois autores na correção pós-disparo). A 20261226200000 corrige os dois nas RPCs — prova própria em
+# autor antigo; dois autores na correção pós-disparo). A 20261226205000 corrige os dois nas RPCs — prova própria em
 # db/test-pedido-sugerido-cancelamento-um-acontecimento.sh, que confere justificativa, os dois autores e a trilha.
 # Fora da prova: os outros 8 gatilhos da tabela (portal, analytics, incidente) — nenhum lê nem grava cancelado_por/cancelado_em.
 set -euo pipefail

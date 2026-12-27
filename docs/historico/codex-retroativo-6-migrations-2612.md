@@ -4,7 +4,7 @@ Seis migrations de segurança e money-path foram aplicadas em produção em 25 e
 
 ## Os 2 P1: reais, corrigidos, sem dano em produção
 
-| P1 | O que acontecia | Medido em produção (psql-ro, 26/12) | Correção (`20261226200000`) |
+| P1 | O que acontecia | Medido em produção (psql-ro, 26/12) | Correção (`20261226205000`) |
 |---|---|---|---|
 | 1. Recancelamento mistura dois acontecimentos | `cancelar_pedido_sugerido` aceitava pedido em `cancelado`. Desde o gatilho de carimbo (`20261226030100`), o pedido virava `cancelado_humano` com autor e data do primeiro cancelamento e a justificativa do segundo | 17 pedidos em `cancelado`; nenhum recancelado depois do gatilho; a tela não oferece cancelar nesse status | Todo status `cancelad%` é tratado como já cancelado: nada é gravado e a RPC devolve quem cancelou e quando |
 | 2. Correção pós-disparo com dois autores | `corrigir_cancelamento_pos_disparo` gravava o texto do navegador em `cancelamento_pos_disparo_por` e na trilha, enquanto o gatilho gravava o e-mail real em `cancelado_por`; a trilha guardava o nome informado ao lado do uid real | 2 correções, as duas do servidor (sem usuário), com os três autores iguais; nenhuma tela chama a RPC; só master passa no gate | O autor é resolvido uma vez no servidor (e-mail de quem está logado; sem e-mail, o id) e usado nos três lugares. Sem usuário, vale o rótulo do sistema, como antes |

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prova PG17 da migration 20261226200000_pedido_sugerido_cancelamento_um_acontecimento.sql (P1 1 e 2 do Codex retroativo de 26/12).
+# Prova PG17 da migration 20261226205000_pedido_sugerido_cancelamento_um_acontecimento.sql (P1 1 e 2 do Codex retroativo de 26/12).
 #   bash db/test-pedido-sugerido-cancelamento-um-acontecimento.sh > log 2>&1; rc=$?         (LC_ALL=C)
 #   LOCALE_TESTE=pt_BR.UTF-8 PORT_TESTE=5632 bash db/test-pedido-sugerido-cancelamento-um-acontecimento.sh
 #
@@ -20,7 +20,7 @@ trap cleanup EXIT
 "$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp" -l "$RODADA/pg.log" -w start >/dev/null
 "$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres prove
 P()  { "$PGBIN/psql" -X -p "$PORT" -h /tmp -U postgres -d prove -v ON_ERROR_STOP=1 "$@"; }
-MIG="$REPO_ROOT/supabase/migrations/20261226200000_pedido_sugerido_cancelamento_um_acontecimento.sql"
+MIG="$REPO_ROOT/supabase/migrations/20261226205000_pedido_sugerido_cancelamento_um_acontecimento.sql"
 MIG_GATILHO="$REPO_ROOT/supabase/migrations/20261226030100_pedido_sugerido_carimbo_do_cancelamento.sql"
 ANTES="$REPO_ROOT/db/fixtures/pedido-sugerido-cancelamento-prod-antes.sql"
 
