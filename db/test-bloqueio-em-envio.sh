@@ -89,6 +89,8 @@ REVOKE ALL ON FUNCTION public.sayerlack_importar_pedido_portal(text,date,numeric
 REVOKE ALL ON FUNCTION public.gerar_pedidos_oportunidade_ciclo(text,date,text[]), public.reposicao_falha_recomprada(bigint[]) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.gerar_pedidos_oportunidade_ciclo(text,date,text[]), public.reposicao_falha_recomprada(bigint[]) TO authenticated;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO service_role;
+-- como em prod (2026-12-27): sem isto a PÓS passou aqui e reprovou no ensaio de produção
+GRANT EXECUTE ON FUNCTION public.gerar_pedidos_oportunidade_ciclo(text,date,text[]), public.gerar_pedidos_sugeridos_ciclo(text,date) TO anon;
 CREATE TABLE public.oferta_teste AS SELECT * FROM public.v_oportunidade_economica_hoje LIMIT 0;
 DROP VIEW public.v_oportunidade_economica_hoje CASCADE;
 CREATE VIEW public.v_oportunidade_economica_hoje AS SELECT * FROM public.oferta_teste;

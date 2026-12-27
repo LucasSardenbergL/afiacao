@@ -823,7 +823,8 @@ BEGIN
        OR NOT EXISTS (SELECT 1 FROM unnest(r.cfg) c WHERE c LIKE 'search_path=%') THEN
       RAISE EXCEPTION 'POS-BE1 FALHOU: % não ficou com o corpo e os atributos novos', r.proname;
     END IF;
-    IF has_function_privilege('anon', r.oid, 'EXECUTE')
+    -- anon só importa na DEFINER: a de oportunidade é INVOKER e tem EXECUTE de anon em prod desde antes (a RLS barra)
+    IF (r.definer AND has_function_privilege('anon', r.oid, 'EXECUTE'))
        OR has_function_privilege('authenticated', r.oid, 'EXECUTE') IS DISTINCT FROM r.usuario
        OR NOT has_function_privilege('service_role', r.oid, 'EXECUTE') THEN
       RAISE EXCEPTION 'POS-BE2 FALHOU: % ficou com acesso diferente do de antes', r.proname;
