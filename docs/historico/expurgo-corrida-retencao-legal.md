@@ -1,7 +1,8 @@
 # Expurgo diário × retenção legal: a corrida que apagava o texto (2026-12-27)
 
-**Estado.** Migration `20261227105113_expurgo_trava_retencao_legal.sql` escrita e provada, **não aplicada** em produção
-(espera o OK do founder). Sem edge, sem Publish. Até o apply, vale o corpo antigo (`74fe49d4…`).
+**Estado.** Migration `20261227105113_expurgo_trava_retencao_legal.sql` provada e **aplicada** em produção em
+2026-12-27 com o OK do founder (`db:aplicar`, recibo #2206), depois de um ensaio com ROLLBACK. Conferida por `psql-ro`:
+md5 `17f2ef55…` (antes `74fe49d4…`), EXECUTE negado a `anon`/`authenticated`/`service_role`, cron 205 ativo. Sem edge, sem Publish.
 
 **O defeito.** `private.expurgar_conteudo_conversas` (cron `lgpd-expurgo-conversas-diario`, 04:40 UTC) lia o `legal_hold`
 da conversa sem travá-la. Se `public.definir_legal_hold` ainda não tinha confirmado, o expurgo via falso, apagava o texto
