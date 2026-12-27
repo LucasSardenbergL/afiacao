@@ -31,10 +31,6 @@ COMMENT ON COLUMN public.sku_preco_fornecedor_capturado.sku_portal IS 'Código d
 
 ALTER TABLE public.sku_preco_captura_run_item ADD COLUMN IF NOT EXISTS condicao_portal text;
 
-ALTER TABLE public.sku_preco_captura_run ADD COLUMN IF NOT EXISTS residuo_skus_portal text[];
-COMMENT ON COLUMN public.sku_preco_captura_run.residuo_skus_portal IS
-  'Código da linha que ESTA rodada abriu no portal e não provou ter removido. Só ela pode ser limpa pela rodada seguinte: qualquer outra linha é de uma pessoa.';
-
 ALTER TABLE public.sku_preco_fornecedor_capturado DROP CONSTRAINT IF EXISTS sku_preco_fornecedor_capturado_status_check;
 ALTER TABLE public.sku_preco_fornecedor_capturado
   ADD CONSTRAINT sku_preco_fornecedor_capturado_status_check
@@ -253,7 +249,7 @@ CREATE TRIGGER trg_item_novo_preco_portal
 -- ── Reserva do portal: leitura de preço e envio de pedido nunca ao mesmo tempo ──────────────────────────────────
 -- O rascunho do portal é do USUÁRIO: linha aberta para ler preço entraria na compra que o envio está montando. As duas
 -- reservas passam pela MESMA trava, então quem chega depois enxerga quem chegou antes.
-CREATE OR REPLACE FUNCTION public.reposicao_captura_portal_reservar(p_disparo text, p_total int, p_criado_por text)
+CREATE OR REPLACE FUNCTION public.reposicao_captura_portal_reservar(p_modo text, p_disparo text, p_total int, p_criado_por text, p_empresa text DEFAULT 'oben')
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -267,11 +263,11 @@ BEGIN
     RETURN jsonb_build_object('motivo', 'envio_em_curso');
   END IF;
   IF EXISTS (SELECT 1 FROM public.sku_preco_captura_run
-              WHERE empresa = 'oben' AND status = 'running' AND iniciado_em > now() - interval '20 minutes') THEN
+              WHERE status = 'running' AND iniciado_em > now() - interval '20 minutes') THEN
     RETURN jsonb_build_object('motivo', 'run_ativo');
   END IF;
   INSERT INTO public.sku_preco_captura_run (empresa, disparo, modo, status, total_alvo, criado_por)
-  VALUES ('oben', p_disparo, 'sem_preco', 'running', p_total, p_criado_por) RETURNING id INTO v_id;
+  VALUES (p_empresa, p_disparo, p_modo, 'running', p_total, p_criado_por) RETURNING id INTO v_id;
   RETURN jsonb_build_object('run_id', v_id);
 END;
 $function$;
@@ -287,7 +283,7 @@ AS $function$
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('sayerlack:rascunho_portal'));
   IF EXISTS (SELECT 1 FROM public.sku_preco_captura_run
-              WHERE empresa = 'oben' AND status = 'running' AND iniciado_em > now() - interval '8 minutes') THEN
+              WHERE status = 'running' AND iniciado_em > now() - interval '8 minutes') THEN
     RETURN NULL;
   END IF;
   RETURN NEW;
@@ -451,9 +447,9 @@ REVOKE ALL ON FUNCTION public.reposicao_preco_portal_valido(text, text) FROM PUB
 REVOKE ALL ON FUNCTION public.reposicao_sem_preco_portal_skus(boolean,bigint[]) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.reposicao_aplicar_preco_portal(bigint[]) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.reposicao__item_novo_preco_portal() FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.reposicao_captura_portal_reservar(text, int, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.reposicao_captura_portal_reservar(text, text, int, text, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.reposicao__envio_espera_leitura_portal() FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.reposicao_captura_portal_reservar(text, int, text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.reposicao_captura_portal_reservar(text, text, int, text, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.reposicao_sem_preco_portal_alvo(bigint[]) TO service_role;
 GRANT EXECUTE ON FUNCTION public.reposicao_preco_portal_valido(text, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.reposicao_sem_preco_portal_skus(boolean,bigint[]) TO service_role;
@@ -486,7 +482,7 @@ DECLARE
 BEGIN
   FOREACH f IN ARRAY ARRAY['public.reposicao_sem_preco_portal_alvo(bigint[])', 'public.reposicao_preco_portal_valido(text,text)',
                            'public.reposicao_sem_preco_portal_skus(boolean,bigint[])', 'public.reposicao_aplicar_preco_portal(bigint[])',
-                           'public.reposicao__item_novo_preco_portal()', 'public.reposicao_captura_portal_reservar(text,int,text)',
+                           'public.reposicao__item_novo_preco_portal()', 'public.reposicao_captura_portal_reservar(text,text,int,text,text)',
                            'public.reposicao__envio_espera_leitura_portal()'] LOOP
     IF has_function_privilege('anon', f, 'EXECUTE') OR has_function_privilege('authenticated', f, 'EXECUTE') THEN
       RAISE EXCEPTION 'POS FALHOU: % executavel por usuario', f;

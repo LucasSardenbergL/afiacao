@@ -12,7 +12,6 @@ import {
   resumirRun,
   montarInsertPreco,
   exigirCondicao,
-  skusComResiduo,
   podePersistirRun,
   escolherGrupoSpike,
   diaSaoPaulo,
@@ -426,16 +425,5 @@ describe('item de pedido sem preço (modo sem_preco)', () => {
     expect(montarInsertPreco(ok, { empresa: 'OBEN', skuCodigoOmie: '1', runId: 'r', condicao: ' 000 -  TESTE ' }))
       .toMatchObject({ sku_portal: 'FLA.1.00L5', condicao_portal: '000 - TESTE' });
     expect(montarInsertPreco(ok, { empresa: 'OBEN', skuCodigoOmie: '1', runId: 'r' })?.condicao_portal).toBeNull();
-  });
-});
-
-describe('skusComResiduo', () => {
-  const run = (dia: number, linhas: number | null, residuo: string[] | null) =>
-    ({ iniciado_em: `2026-12-${dia}T10:00:00Z`, linhas_finais_portal: linhas, residuo_skus_portal: residuo });
-  it('junta o que as rodadas deixaram até a última que viu o rascunho vazio', () => {
-    expect(skusComResiduo([run(10, 1, ['ANTIGO']), run(12, 1, ['B.2']), run(11, 0, null), run(13, null, ['a.1', 'A.1', ''])])).toEqual(['A.1', 'B.2']);
-  });
-  it('rodada que parou no rascunho de uma pessoa não vira dona dele', () => {
-    expect(skusComResiduo([run(12, null, null)])).toEqual([]);
   });
 });

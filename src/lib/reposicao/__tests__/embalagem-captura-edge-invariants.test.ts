@@ -48,14 +48,13 @@ describe('edge sayerlack-captura-precos: condição de pagamento e item de pedid
     expect(reserva).toBeGreaterThan(0);
     expect(reserva).toBeLessThan(codigo.indexOf('https://chrome.browserless.io'));
     expect(codigo).toMatch(/if \(reservaErr\) return jsonResponse\(500/);
-    expect(codigo).toMatch(/if \(!r\.run_id\) return jsonResponse\(200, \{ ok: false/);
+    expect(codigo).toMatch(/if \(!reserva\.run_id\) return jsonResponse\(200, \{ ok: false/);
   });
-  it('no item avulso, linha achada no rascunho só é limpa com autoria provada', () => {
-    expect(codigo).toContain('...(modo === "sem_preco" ? [] : alvo.filter(');
-    expect(codigo.match(/linhaAberta = item\.sku_portal;/g)).toHaveLength(1);
-    // Todo cancelamento provado dentro do laço encerra a autoria.
-    expect(codigo.match(/await exigirCancelamento\(i, '[a-z0-9_]+'\);\s*linhaAberta = null;/g)).toHaveLength(3);
-    expect(codigo.match(/await exigirCancelamento\(i, /g)).toHaveLength(3);
+  it('nenhum modo cria a rodada por fora da reserva', () => {
+    expect(codigo).not.toMatch(/from\("sku_preco_captura_run"\)\s*\.insert/);
+  });
+  it('a busca de item avulso nunca limpa o rascunho do portal', () => {
+    expect(codigo).toMatch(/const todosSkusPortal = modo === "sem_preco"\s*\? \[\]/);
   });
   it('modo desconhecido é recusado, nunca vira captura completa', () => {
     expect(codigo).toMatch(/body\.modo !== "sem_preco"\) \{\s*return jsonResponse\(400/);

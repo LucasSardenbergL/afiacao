@@ -281,7 +281,7 @@ P2="$(P -c "$GERA" | head -1)"
 eq A_FORA_DO_MOTOR "10|NULL" "$(preco 1 "$P2")|$(preco 2 "$P2")"
 
 echo "== 4e. leitura de preço e envio de pedido se excluem =="
-reserva() { P -c "SELECT COALESCE(r->>'motivo', 'reservado') FROM reposicao_captura_portal_reservar('manual', 1, 'teste') r"; }
+reserva() { P -c "SELECT COALESCE(r->>'motivo', 'reservado') FROM reposicao_captura_portal_reservar('sem_preco', 'manual', 1, 'teste') r"; }
 envia() { P -c "WITH u AS (UPDATE pedido_compra_sugerido SET status_envio_portal='enviando_portal' WHERE id=$1 AND status_envio_portal='pendente_envio_portal' RETURNING id) SELECT count(*) FROM u"; }
 P -c "TRUNCATE sku_preco_captura_run"
 P -c "UPDATE pedido_compra_sugerido SET status_envio_portal='pendente_envio_portal' WHERE id=$P2"
@@ -313,7 +313,7 @@ corrida() { # <sql da 1ª> <função da 2ª> [arg]  → resultado da 2ª em $ROD
 }
 P -c "UPDATE pedido_compra_sugerido SET status_envio_portal='pendente_envio_portal' WHERE id=$P2"
 P -c "TRUNCATE sku_preco_captura_run"
-corrida "SELECT reposicao_captura_portal_reservar('manual', 1, 'a')" envia "$P2"
+corrida "SELECT reposicao_captura_portal_reservar('full', 'manual', 1, 'a')" envia "$P2"
 eq A_TRAVA_ENVIO 0 "$(cat "$RODADA/segunda")"
 P -c "TRUNCATE sku_preco_captura_run"
 P -c "UPDATE pedido_compra_sugerido SET status_envio_portal='pendente_envio_portal' WHERE id=$P2"

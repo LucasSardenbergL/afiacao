@@ -298,27 +298,6 @@ export function exigirCondicao(l: LeituraEmbalagem, condicao: string | null | un
   };
 }
 
-export interface RunComResiduo {
-  iniciado_em: string;
-  linhas_finais_portal: number | null;
-  residuo_skus_portal: string[] | null;
-}
-
-// Linhas que rodadas nossas abriram e não provaram ter removido. A rodada mais nova que viu o rascunho vazio encerra a
-// conta: dali para trás nada nosso sobrou, e um item daqueles no rascunho é de outra pessoa.
-export function skusComResiduo(runs: RunComResiduo[]): string[] {
-  const saida = new Set<string>();
-  const doMaisNovo = [...runs].sort((a, b) => Date.parse(b.iniciado_em) - Date.parse(a.iniciado_em));
-  for (const r of doMaisNovo) {
-    if (r.linhas_finais_portal === 0) break;
-    for (const s of r.residuo_skus_portal ?? []) {
-      const t = String(s ?? '').trim().toUpperCase();
-      if (t) saida.add(t);
-    }
-  }
-  return [...saida];
-}
-
 // Gate duro de persistência (Codex P0): o preço OFICIAL só entra com o portal
 // comprovadamente limpo — todo item processado cancelou a linha (prova
 // positiva) E o browser reportou 0 linhas restantes no rascunho. Sem prova →
