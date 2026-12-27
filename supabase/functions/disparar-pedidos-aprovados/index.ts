@@ -1397,7 +1397,7 @@ async function processarPedido(
           return result;
         }
         result.status_final = "nao_disparado";
-        result.aviso = "O portal não reservou este pedido: o sistema estava gerando pedidos agora ou o estado dele mudou. Nada foi enviado; confira a linha do pedido e tente de novo em um minuto.";
+        result.aviso = "O portal não reservou este pedido: o sistema estava gerando pedidos ou lendo preços no portal, ou o estado dele mudou. Nada foi enviado; confira a linha do pedido e tente de novo em alguns minutos.";
         return result;
       }
       if (portal.state === "recusa_definitiva") {

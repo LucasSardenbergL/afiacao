@@ -111,10 +111,10 @@ async function contarPorArquivo(re: RegExp): Promise<Map<string, number>> {
 // ZERO (qualquer entrada nova de src/ aqui é reintrodução). O que resta são as ~93 edges
 // Deno, que precisam de um `_shared/erro-mensagem.ts` próprio — fase 2, com chip.
 const A_DIVIDA: ReadonlyMap<string, number> = new Map([
+  ['supabase/functions/_shared/extracao-pedido.ts', 1], // veio de analyze-unified-order/index.ts
   ['supabase/functions/_shared/omie-falha.ts', 1],
   ['supabase/functions/ai-ops-agent/index.ts', 1],
   ['supabase/functions/algorithm-a-audit/index.ts', 1],
-  ['supabase/functions/analyze-unified-order/index.ts', 1],
   ['supabase/functions/calculate-scores/index.ts', 5],
   ['supabase/functions/carteira-positivacao-snapshot/index.ts', 1],
   ['supabase/functions/cep-geo-resolver/index.ts', 2],

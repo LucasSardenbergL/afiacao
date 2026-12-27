@@ -1,5 +1,5 @@
-// Testa o CÓDIGO REAL de variantes.ts no runtime real (Deno).
-// Roda com: deno test --no-remote supabase/functions/analyze-unified-order/
+// Testa o CÓDIGO REAL de extracao-pedido-variantes.ts no runtime real (Deno).
+// Roda com: deno test --no-remote supabase/functions/_shared/extracao-pedido-variantes_test.ts
 //
 // Foco (PR 3.1): uma variante por item (o par Oben/Colacor não duplica), ambíguo fica para o
 // vendedor (resgate e embalagem só escolhem com UM candidato) e nada some sem motivo.
@@ -15,7 +15,7 @@ import {
   resolverCandidatos,
   sugestoesDeAmbiguo,
   tudoParaSugestao,
-} from "./variantes.ts";
+} from "./extracao-pedido-variantes.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) {

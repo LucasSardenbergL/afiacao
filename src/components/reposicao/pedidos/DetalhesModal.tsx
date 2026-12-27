@@ -70,6 +70,8 @@ export function DetalhesModal({
     confirmarRemocaoLote,
     setConfirmarRemocaoLote,
     removerLoteMutation,
+    buscarPrecoMutation,
+    podeBuscarPreco,
   } = useDetalhesModal({ pedido, open, onOpenChange, onApproved });
 
   if (!pedido) return null;
@@ -171,6 +173,19 @@ export function DetalhesModal({
                 >
                   <Trash2 className="w-4 h-4 mr-1" />
                   Remover selecionados
+                </Button>
+              </div>
+            )}
+            {podeBuscarPreco && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
+                <span>
+                  {buscarPrecoMutation.isPending
+                    ? 'Lendo o portal. Leva perto de 1 minuto e continua mesmo se você fechar esta janela.'
+                    : 'Há item sem preço neste pedido.'}
+                </span>
+                <Button size="sm" variant="outline" onClick={() => buscarPrecoMutation.mutate()} disabled={buscarPrecoMutation.isPending}>
+                  {buscarPrecoMutation.isPending && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}
+                  Buscar preço no portal
                 </Button>
               </div>
             )}

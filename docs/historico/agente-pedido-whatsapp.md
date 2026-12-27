@@ -91,3 +91,153 @@ esquecesse `anon` passaria verde.
 
 **Próxima fatia que não depende do número fixo:** F0.4 (tela de venda: condição de pagamento e celular), F0.5
 (LGPD) ou F1.1 (tabelas do agente).
+
+## F1.1 — tabelas, configuração dormente, cliente com origem e expurgo dos campos novos (2026-12-26)
+
+**Estado.** Em produção desde 2026-12-27, com o OK do founder: `db:aplicar`, recibo 2180, sha256 `a5eba3f7…`, depois de
+um ensaio com rollback. Validada por `psql-ro`: os três corpos pelo md5, 8 tabelas com RLS e uma policy de leitura cada,
+configuração desligada em `sombra`, zero linhas e nenhum cron do agente. O expurgo diário das 04:40 segue ativo.
+
+**O que mudou.** Oito tabelas `agente_pedido_*` (configuração e o histórico dela, telefones internos, entrada, destino
+da mensagem, rascunho, linha e evento), todas com RLS, leitura só para a equipe e nenhuma escrita pelo app. A
+configuração nasce com uma linha, desligada, em modo `sombra`. `whatsapp_cliente_do_telefone` devolve o mesmo cliente
+de antes, lendo `private.whatsapp_cliente_do_telefone_com_origem`, que diz também se ele veio de titular único ou de
+escolha da equipe. O expurgo de 90 dias passa a anular `linha.trecho_original` e `entrada.contato_nome`. Nada liga o
+agente: nenhum cron, edge ou RPC nasce aqui. Migration `20261226233915_agente_pedido_fundacao.sql`; prova `db/test-agente-pedido-fundacao.sh`.
+
+**Onde a entrega vai além do plano, e por quê.**
+
+- **Retenção legal pela linha, não só pela conversa da entrada.** A entrada junta as mensagens do mesmo celular com e
+  sem o 9, que são duas conversas. Olhar só `entrada.conversation_id` apagaria o trecho vindo da conversa irmã em
+  `legal_hold`. Basta uma delas em retenção para preservar.
+- **O `CHECK` do plano era cego a nulo.** `(rascunho_id IS NULL) = (pendencia IN (…))` dá nulo quando a pendência é
+  nula, e `CHECK` nulo passa: entraria linha sem rascunho e sem pendência, invisível para a fila.
+- **Linha não cai no rascunho de outra entrada** (chave composta `rascunho_id, entrada_id`); item só existe com
+  rascunho e é do tipo da linha; no rascunho, quantidade nula é sempre a pendência `quantidade`, e só ela.
+- **`ligado_em` é escrito só pelo gatilho**, com a hora da ativação, inclusive se a linha for apagada e recriada. O plano
+  mandava o founder gravá-lo; um valor antigo faria a triagem ler o que chegou com o agente desligado.
+- **A entrada guarda a data da escolha da equipe** (`cliente_escolhido_em`), que a fila mostra (spec §6.3).
+- `nao_lida` exige motivo; apagar a configuração ligada entra no histórico como desligamento.
+- **`service_role` só lê o destino da mensagem** (achado da revisão da F1.2): apagar um destino faria a triagem contar a
+  mesma mensagem duas vezes. Quem escreve é a triagem, como dona da tabela.
+
+**Decisão sobre o bruto do webhook** (deixada em aberto na F0.1): continua fora do `legal_hold`. A tabela não tem
+ligação com a conversa, e derivá-la do payload dentro da rotina diária é outra mudança.
+
+**Para a F1.2 e a F1.6.** O corpo que decide o cliente mora agora na função com origem: quem mudar a regra muda lá, e
+os md5 fixados em migrations de WhatsApp anteriores (`a04f2692…`) deixam de valer para a função pública. Reaplicar esta
+migration com o agente ligado aborta na pós-condição, sem efeito.
+
+**Revisão independente (Codex).** Desenho reprovado na primeira passada (0 P0, 4 P1, 3 P2), tudo corrigido antes do PR:
+
+- O evento exigia entrada, mas eco, telefone interno e abertura da fila não têm uma: agora aponta a mensagem.
+- A chave da entrada seria a menor variante do 9. Na série 6 isso junta o celular de um cliente com o fixo de outro; a
+  chave passa a sair de `private.whatsapp_linha_provada`.
+- `ligado_em` retroativo e a data da escolha (os dois itens acima).
+- O expurgo podia apagar conteúdo de uma conversa cuja retenção legal estava sendo ativada naquele instante. Agora ele
+  trava as conversas antes de apagar, e a prova usa duas sessões (F9a).
+
+O código também foi reprovado na primeira passada (4 P0, 8 P1, 3 P2). Corrigido:
+
+- O expurgo só apaga a entrada cujas conversas conseguiu travar, sem esperar; a ocupada fica para a noite seguinte. Esperar
+  podia travá-lo contra o registro de mensagens, e apagar além do que travou reabria a corrida (F9a, F9b).
+- O evento tem um alvo só: com entrada e mensagem, apagar a mensagem levaria o histórico da entrada. O rascunho dele é da
+  mesma entrada.
+- A pós-condição compara a definição das restrições e das policies, não só o nome, e aborta se um papel inesperado escreve.
+- A prova ganhou os casos que faltavam: data da escolha que não vale mais ou é de outra linha, gravação real pelo serviço,
+  cada direção do `CHECK` do rascunho e o exit do `psql`.
+
+Recusado, com motivo:
+
+- Tirar a leitura dos papéis `sandbox_exec*`: em produção o default deles é só leitura, igual ao das demais tabelas do
+  WhatsApp.
+- Impor `telefone_chave` por gatilho: só a triagem escreve, e a F1.2 a prova (T6b, T6c).
+- Índices parciais para o expurgo: roda uma vez por dia, e os candidatos agora são lidos uma vez só.
+
+**Achado vizinho, fora deste PR.** A mesma corrida entre retenção legal e expurgo já existia para `whatsapp_messages`.
+
+**Anotado para a F1.2 e a F1.6** (Codex): índice parcial em `whatsapp_messages(created_at, id)` das entradas; unicidade
+por telefone e dia da entrada `antiga`; criar o rascunho antes das linhas; primeira falha mantém `versao = 0`.
+
+## F1.3 — o núcleo da extração sai da edge da tela e vira função compartilhada (2026-12-26)
+
+**O que mudou.** O miolo da `analyze-unified-order` foi para `supabase/functions/_shared/extracao-pedido.ts`
+(`extrairPedido(entrada, deps, politica)`), e nove módulos auxiliares para `_shared/extracao-pedido-*.ts`. A edge
+ficou com CORS, autenticação, sonda, canária, montagem das imagens, histórico e tradução para `Response`. A
+resposta da tela é a mesma de antes. `politica: "agente"` lança erro: é a F1.4.
+[PR 4871](https://github.com/LucasSardenbergL/afiacao/pull/4871), `VERSAO` `v1.27-nucleo-compartilhado`.
+
+**Prova.** `caracterizacao_test.ts` (92 casos: status, headers, corpo, HTTP em ordem, argumentos da IA, log) foi
+commitada antes da extração. Depois só mudou nela o marcador `contrato` da canária (`v3` → `v4`), exigido pelo
+`canaria:bump` porque as funções medidas mudaram de arquivo. Oito sabotagens ficaram vermelhas, com controle verde.
+
+**Desvios do plano (valem para a F1.4).**
+
+| Ponto | Como ficou, e por quê |
+|---|---|
+| Lugar da caracterização | arquivo próprio, não `index_test.ts`, que precisava trocar imports |
+| `buscarClientesOmie` | devolve `{clientes, consultado, falhas}`: `consultado: null` é o que avisa que o Omie não respondeu. O agente passa `null` na dependência |
+| `ItemHistorico` | união produto/serviço; `produto: null` é produto que saiu do cadastro |
+| IA sem chamar a ferramenta | `ok: false` com status **200**, como já era. Erro inesperado LANÇA |
+| `deps.iniciadoEm` (novo, opcional) | o orçamento de tempo conta desde a chegada da requisição |
+| Sabotagem `\|\| 1` → `\|\| 2` do plano | inócua: a saneadora já preenche a quantidade antes. A que pega é na saneadora |
+
+**O que a caracterização não viu e o Codex viu.** `db`, IA e credenciais do Omie têm de ser lidos sob demanda (os
+`get` do handler): antecipar troca 400 e 429 por 500 quando a configuração falha. O relógio também tinha passado a
+contar mais tarde, e histórico malformado derrubava o de serviços. Corrigido, com teste. Diferença aceita: o
+cliente da IA agora é criado antes do cliente do banco, sem efeito em resposta nem em chamada externa.
+
+**Duas armadilhas ao mover código para `_shared/`.** (1) `.from<T>("tabela")` fica invisível para os gates que casam
+`.from("tabela")`: o tipo vai na leitura do resultado. (2) O `canaria:bump` resolve função por NOME, e a primeira em
+ordem alfabética vence: um `texto` ou `falha` novo em `_shared/` sombreia o de outra edge e acusa a canária dela.
+
+## F1.2 — a triagem das mensagens, em SQL e agendada no banco (2026-12-26)
+
+**O que entrou.** `private.agente_pedido_triar()` dá destino a cada mensagem recebida (`eco`, `interno`, entrada
+`antiga` ou entrada para leitura) e move a entrada pelos estados da tabela de transições do plano que são da triagem:
+lease vencido, tentativas esgotadas, prazo de leitura, silêncio, agente desligado e expiração do rascunho. O cron
+`agente-pedido-triagem` chama a função a cada minuto; é SQL local, sem edge e sem `net.http_post`.
+Migration `20261226235900_agente_pedido_triagem.sql`; prova `db/test-agente-pedido-triagem.sh` (59 casos sob três fusos
+de sessão, mais 28 sabotagens). Dormente: mensagem que chega com o agente desligado nunca recebe destino.
+
+**Regras que o plano deixava em aberto, e como ficaram.**
+
+- **O dia da entrada `antiga` é o de chegada, não o de origem.** Pelo horário de origem, meses de histórico trazidos na
+  ativação virariam uma entrada por dia de histórico.
+- **Leases antes das mensagens, prazo depois.** A mensagem que espera na mesma rodada do terceiro lease vencido reabre a
+  entrada com três tentativas novas. O prazo roda por último, para a falha ficar à vista até a próxima mensagem.
+- **Desistir encerra a rodada.** `rodada_desde` é anulada; com a data velha, a mensagem seguinte venceria na hora.
+- **Reabrir não apaga `resultado` nem `motivo`.** Só uma leitura nova os troca (F1.6).
+- **O rascunho expira mesmo com o agente desligado.** A tabela de transições não condiciona, e sem isso ele ficaria
+  pendente para sempre.
+- **1.000 mensagens por rodada**, na ordem de chegada. A transação segura as conversas que toca, e o webhook espera por
+  elas; o histórico da ativação não pode travá-lo.
+
+- **Religar não perde a mensagem do período ligado.** O plano fala em `config.ligado_em`, que muda ao religar. A
+  consulta `private.agente_pedido_mensagem_pendente` usa `agente_pedido_config_historico`: destina o que chegou em
+  qualquer intervalo ligado, mesmo que o agente já esteja desligado, e nada do que chegou desligado.
+- **Entrada processada não fecha com mensagem dela por destinar** (fora do lote, ou confirmada durante a rodada).
+- **Mensagem que chega durante a leitura põe `tentativas` em -1.** Se o lease vencer, a soma dá 0: ela não herda
+  tentativas que não a incluíram. O plano não previa isso.
+- **Conversa travada por outra sessão fica para o próximo minuto** (`SKIP LOCKED`), sem deadlock com a vinculação de
+  cliente e sem gravar a escolha que está sendo trocada.
+
+**Revisão independente (Codex, gpt-6.3-astra, max): reprovado, 1 P0, 9 P1 e 4 P2.** Corrigidos o P0 e os P1 2, 3, 5, 6
+e 7, e os P2 11, 13 e 14 (o T15 agora conta o caso do lote e entra nas sabotagens). Cada correção tem caso e sabotagem,
+sem nova rodada do Codex. Fora desta fatia ou recusados:
+
+- 4 (F1.6): ver a nota abaixo. 8 (F1.1): `service_role` escreve direto em `agente_pedido_mensagem_destino`; corrigido lá.
+- 3, em parte: mensagem cuja transação ainda não confirmou quando a entrada fecha abre outra. Fechar isso pede barreira
+  no webhook; a janela é a duração da transação dele.
+- 9 (isolar mensagem que quebre um CHECK futuro): recusado. Nenhuma mensagem de hoje quebra; pular calado seria pior que
+  o cron falhar à vista.
+- 10 (custo com histórico grande): adiado. O canal tem zero mensagens em produção; medir quando houver volume.
+- 12 (relógio lido uma vez perto da meia-noite): recusado. A espera que o tornava relevante saiu com o `SKIP LOCKED`.
+
+**Para as próximas fatias.**
+
+- F1.6: antes de aceitar uma leitura, confira também `private.agente_pedido_mensagem_pendente` para a linha da entrada.
+  `mensagens_seq` só conta mensagem já triada: a que chegou há segundos ainda não o mudou.
+- F1.6: trave a configuração antes da entrada, se precisar das duas. `private.agente_pedido_desistir` já aplica a regra
+  "falha depois de uma leitura boa mantém o resultado".
+- F1.6: reação e aviso técnico chegam como `system` sem texto nem mídia e hoje abrem entrada como qualquer mensagem.

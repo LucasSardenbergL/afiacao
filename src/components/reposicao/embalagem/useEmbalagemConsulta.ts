@@ -69,6 +69,7 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
         .select('sku_codigo_omie, preco, capturado_em, status')
         .eq('empresa', emp)
         .in('sku_codigo_omie', skusGrupo)
+        .neq('status', 'item_avulso') // leitura para preço de item, não para comparar embalagem
         .order('capturado_em', { ascending: false });
       if (precoResp.error) throw precoResp.error;
       const precoRows = (precoResp.data ?? []);

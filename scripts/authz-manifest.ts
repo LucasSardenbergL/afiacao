@@ -765,6 +765,12 @@ export const ACKNOWLEDGED_SENSITIVE = new Set<string>([
   // db/test-reposicao-ruptura-sensor.sh; medido em prod 2026-10-31 (psql-ro): anon/authenticated/
   // service_role/public = false, owner postgres. Se um dia ganhar GRANT, PRECISA de gate.
   'public._reposicao_ruptura_saldo_oben',
+  // Preço do portal para item sem preço: só a edge `sayerlack-captura-precos` (service_role), o gatilho do INSERT do item
+  // e o cron (owner) chamam. Sem GRANT a anon/authenticated: a postcondição da migration aborta se houver, e
+  // db/test-preco-portal-item-sem-preco.sh prova a recusa 42501. Fecho: 20261226233000_preco_portal_item_sem_preco.sql.
+  'public.reposicao_aplicar_preco_portal',
+  // Reserva do rascunho do portal: só a mesma edge, com o mesmo fecho.
+  'public.reposicao_captura_portal_reservar',
 ]);
 
 /**

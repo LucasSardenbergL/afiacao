@@ -45,7 +45,7 @@ describe('embalagem inativa que voltou a compensar', () => {
 
   it('a edge só avisa depois de gravar preço, e a falha do aviso não reprova a captura', () => {
     const edge = readFileSync(resolve(process.cwd(), 'supabase/functions/sayerlack-captura-precos/index.ts'), 'utf8');
-    const bloco = edge.split('if (precosGravados > 0) {')[1]?.split('// Observabilidade de falha')[0] ?? '';
+    const bloco = edge.split('if (precosGravados > 0 && modo !== "sem_preco") {')[1]?.split('// Observabilidade de falha')[0] ?? '';
     expect(bloco).toContain('await avisarEmbalagemQueCompensa(');
     expect(bloco).toContain('aviso de embalagem falhou');
     expect(bloco).not.toContain('status: "falha"');

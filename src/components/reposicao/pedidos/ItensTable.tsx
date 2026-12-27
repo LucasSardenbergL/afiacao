@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils';
 import { getEstoqueZoneClass, formatBRL } from './shared';
 import { type Linha } from './useDetalhesModal';
 import { precoEditavelDaLinha } from './preco-edit';
+import { notaPrecoPortal } from './preco-portal';
 import { ORDEM_ITENS_PADRAO, ordenarItens, type OrdemItens } from './ordenar-itens';
 
 // Nº de embalagens do portal que a quantidade representa (40 L × 0,2 = 8 BB). round6 mata a poeira
@@ -139,6 +140,8 @@ export function ItensTable({
                 (temComprometido ? ` − ${qtdEstoque(Number(comprometido))} vendido` : '') +
                 (temCodigoAntigo ? ` + ${qtdEstoque(Number(codigoAntigo))} do código antigo` : '')
               : null;
+            // A nota fala do preço GRAVADO: com outro valor digitado e ainda não salvo, ela atribuiria ao portal o que a pessoa pôs.
+            const notaPreco = l.preco_unitario == null || l._preco === Number(l.preco_unitario) ? notaPrecoPortal(l) : null;
             return (
             <TableRow key={l.id} data-state={selecionados.has(l.id) ? 'selected' : undefined}>
               {podeEditar && (
@@ -259,6 +262,16 @@ export function ItensTable({
                   />
                 ) : (
                   <span className="tabular-nums">{formatBRL(l._preco)}</span>
+                )}
+                {notaPreco && (
+                  <div
+                    className={cn(
+                      'mt-0.5 ml-auto max-w-[180px] whitespace-normal text-[10px] font-normal leading-tight',
+                      notaPreco.tipo === 'motivo' ? 'text-status-warning' : 'text-muted-foreground',
+                    )}
+                  >
+                    {notaPreco.texto}
+                  </div>
                 )}
               </TableCell>
               <TableCell className="text-right tabular-nums font-medium">{formatBRL(l._valor)}</TableCell>

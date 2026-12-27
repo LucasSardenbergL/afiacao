@@ -3,8 +3,9 @@
 Tarefa F0.5 do plano `docs/superpowers/plans/2026-12-25-agente-pedido-whatsapp-f0-f1.md`. Autoridade: §7 da spec
 `docs/superpowers/specs/2026-12-24-agente-pedido-venda-whatsapp-design.md`. Levantado em **2026-12-26**.
 
-**Situação em 2026-12-26: operadores e base legal confirmados pelo founder (§8). Falta conferir se o treino da
-ElevenLabs está desligado na conta. Enquanto isso estiver pendente, a F1.10 (ligar a Sombra) não liga.**
+**Situação em 2026-12-27: operadores e base legal confirmados pelo founder, e treino da ElevenLabs desligado na conta
+dele (§8). Antes da F1.10 (ligar a Sombra) falta provar que a chave de API do app é dessa conta: o indício é forte,
+mas não é prova.**
 
 - A base legal foi **proposta** aqui e aprovada pelo founder, sem parecer jurídico registrado. Este documento não
   é parecer jurídico.
@@ -119,8 +120,9 @@ ele não tem ligação com a conversa. O caso que perde conteúdo é a mensagem 
 | Aviso de incidente | Até 48 horas [A6] | "Sem demora", sem número [E1] |
 
 Nosso código não fixa a região na Anthropic nem pede retenção zero à ElevenLabs: não há `inference_geo` nem
-`enable_logging` em `supabase/`, `src/` ou `docs/` [código]. **O repositório não diz qual é o plano da conta na
-ElevenLabs nem como está a chave de treino**; só quem entra na conta vê.
+`enable_logging` em `supabase/`, `src/` ou `docs/` [código]. O repositório não diz qual é o plano da conta na
+ElevenLabs nem como está a chave de treino. Visto na conta do founder em 2026-12-27: plano **Free**, com o treino
+ligado até ser desligado nesse dia (§8).
 
 ## 5. Fontes oficiais, consultadas em 2026-12-26
 
@@ -171,7 +173,7 @@ Cenário: híbrido, base em produção com funcionalidade nova. Prioridade suger
 
 | # | Lacuna | Norma | O que fecha | Quando |
 |---|---|---|---|---|
-| **L1** | Treino da ElevenLabs com a voz do cliente ligado por padrão; estado da nossa conta desconhecido | arts. 6º, I e III, e 39 | O founder abre a conta: *Terms and privacy* → *Data use* → desliga *Improve the models for everyone*, e registra a data. Vale só para o que for enviado depois | **Antes da F1.10.** Vale já hoje para os áudios que o app manda |
+| **L1** | Treino da ElevenLabs com a voz do cliente. Estava **ligado**; desligado em 2026-12-27. O que foi enviado antes pode ter sido usado | arts. 6º, I e III, e 39 | **Desligado** (§8). Resta provar que a chave do app é dessa conta: transcrever um áudio de teste no app e ver a chamada em *MCP e API* → *Monitoramento*. Se não aparecer, desligar também na conta certa | A prova, **antes da F1.10** |
 | **L2** | Transcrição sem prazo de saída na ElevenLabs: o nosso "90 dias" não alcança a cópia deles | arts. 15 e 16 | Apagar pela API logo após a leitura, na F1.5, ou contratar o Enterprise. Falta conferir se apagar a transcrição apaga também o áudio | Decidir antes da F1.10 |
 | **L3** | Telefone e nome da conversa sem prazo. Depois do expurgo, a entrada do agente ainda chega ao nome por ela | arts. 6º, III, 15 e 16 | O founder define o prazo; uma fatia própria aplica nas conversas e na entrada | Não impede a Sombra |
 | **L4** | Pedido de parada sem prazo nem justificativa escrita | arts. 15, 16 e 18, § 2º | Proposta: guardar enquanto o canal existir, como prova da oposição, e escrever isso | Não impede a Sombra |
@@ -199,9 +201,10 @@ Respondido pelo founder no chat da sessão da F0.5.
 |---|---|---|
 | Aprova Anthropic e ElevenLabs como operadores deste fluxo? | **Sim, as duas** | 2026-12-26 |
 | Aprova a base legal proposta na §6? | **Sim** | 2026-12-26 |
-| O treino da ElevenLabs está desligado na conta? | **PENDENTE**: o founder não sabe como está | perguntado em 2026-12-26 |
+| O treino da ElevenLabs está desligado na conta? | **Sim, desde 2026-12-27.** Estava ligado; desligado com autorização do founder e conferido depois de recarregar a página | 2026-12-27 |
 | Mantém registro de operadores, contrato ou aviso de privacidade fora do repositório? | **Não** | 2026-12-26 |
 
-**A F1.10 confere esta tabela.** Enquanto a linha do treino estiver pendente, não liga. Para fechá-la: entrar na
-conta da ElevenLabs que é dona da chave usada pelo app, abrir *Terms and privacy* → *Data use*, deixar *Improve the
-models for everyone* desligado e registrar aqui a data. Se a conta for Enterprise, registrar isso no lugar.
+**A F1.10 confere esta tabela e a prova da L1.** O treino foi desligado na conta em que o founder entrou, em *Termos e
+privacidade* → *Uso de dados* → *Melhore os modelos para todos*. Indício de que é a conta do app: ela mostra uma única
+chave de API, criada em 7/02, e a função de transcrição entrou no repositório em 2026-02-07. A chave não foi comparada
+com a que está guardada no Supabase. Se a chave do app trocar de conta, conferir o treino de novo na conta nova.

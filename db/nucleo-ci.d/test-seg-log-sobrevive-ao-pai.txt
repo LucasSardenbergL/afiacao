@@ -1,0 +1,3 @@
+# P2 do revisor do #4858 (20261226210100): apagar ai_decisions/user_tools não apaga mais o log ligado a eles (FK passa de
+# CASCADE a SET NULL). Recusas de PRE/PÓS e sabotagens com controle na mesma rodada.
+db/test-seg-log-sobrevive-ao-pai.sh 9

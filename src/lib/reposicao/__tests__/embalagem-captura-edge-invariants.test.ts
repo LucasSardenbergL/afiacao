@@ -33,3 +33,33 @@ describe('edge sayerlack-captura-precos: worker vivo até gravar', () => {
     expect(fim).toMatch(/return await trabalho;\s*\}\);\s*$/);
   });
 });
+
+// A condição do preço é a que o portal traz: a captura lê o campo e nunca escolhe outra.
+describe('edge sayerlack-captura-precos: condição de pagamento e item de pedido', () => {
+  const codigo = readFileSync(EDGE, 'utf8');
+
+  it('o campo da condição aparece UMA vez, na leitura da linha', () => {
+    expect(codigo.split('#condicoes_pagamento')).toHaveLength(2);
+    expect(codigo).toContain("var selCond = document.querySelector('#condicoes_pagamento');");
+    expect(codigo).not.toMatch(/selCond\.(value|selectedIndex|dispatchEvent|click)/);
+  });
+  it('reserva o portal no banco antes de abrir, e sem reserva não abre', () => {
+    const reserva = codigo.indexOf('rpc("reposicao_captura_portal_reservar"');
+    expect(reserva).toBeGreaterThan(0);
+    expect(reserva).toBeLessThan(codigo.indexOf('https://chrome.browserless.io'));
+    expect(codigo).toMatch(/if \(reservaErr\) return jsonResponse\(500/);
+    expect(codigo).toMatch(/if \(!reserva\.run_id\) return jsonResponse\(200, \{ ok: false/);
+  });
+  it('nenhum modo cria a rodada por fora da reserva', () => {
+    expect(codigo).not.toMatch(/from\("sku_preco_captura_run"\)\s*\.insert/);
+  });
+  it('a busca de item avulso nunca limpa o rascunho do portal', () => {
+    expect(codigo).toMatch(/const todosSkusPortal = modo === "sem_preco"\s*\? \[\]/);
+  });
+  it('modo desconhecido é recusado, nunca vira captura completa', () => {
+    expect(codigo).toMatch(/body\.modo !== "sem_preco"\) \{\s*return jsonResponse\(400/);
+  });
+  it('no modo sem_preco a condição é exigida antes de gravar', () => {
+    expect(codigo).toContain('if (modo === "sem_preco") leitura = exigirCondicao(leitura, bruto.condicao_raw);');
+  });
+});

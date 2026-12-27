@@ -11,7 +11,8 @@ import { classificarCanaria } from "../canaria-preco";
 // (`montarRespostaAnalise`) roda sobre 1 produto + 1 sugestão que TRAZEM preço, e o verde
 // exige 0 preços na saída E os 2 itens na saída.
 
-const VERDE = { canary: true, contrato: "ia-nao-precifica-v3", precos_na_saida: 0, itens_na_saida: 2, ok: true };
+// v4 (F1.3 do agente de pedido): mesma medição, agora no núcleo compartilhado (`_shared/`).
+const VERDE = { canary: true, contrato: "ia-nao-precifica-v4", precos_na_saida: 0, itens_na_saida: 2, ok: true };
 
 describe("classificarCanaria", () => {
   it("ok: nenhum preço saiu e os 2 itens saíram, com o contrato da fatia", () => {
@@ -36,7 +37,7 @@ describe("classificarCanaria", () => {
   });
 
   it("falha: campos ausentes não viram 0 (ausente ≠ zero) — `ok:true` sozinho não é verde", () => {
-    const r = classificarCanaria({ canary: true, contrato: "ia-nao-precifica-v3", ok: true }, null);
+    const r = classificarCanaria({ canary: true, contrato: "ia-nao-precifica-v4", ok: true }, null);
     expect(r.status).toBe("falha");
     expect(r.detalhe).toContain("precos_na_saida=ausente");
   });
@@ -72,13 +73,13 @@ describe("classificarCanaria", () => {
     );
     expect(r.status).toBe("falha");
     expect(r.detalhe).toContain("ainda PRECIFICA");
-    expect(r.detalhe).toContain("ia-nao-precifica-v3");
+    expect(r.detalhe).toContain("ia-nao-precifica-v4");
   });
 
   it("contrato de OUTRA fatia = deploy que não é o desta, não verde (a mentira que o marcador existe para pegar)", () => {
     const r = classificarCanaria({ ...VERDE, contrato: "fatia-qualquer-v0" }, null);
     expect(r.status).toBe("falha");
-    expect(r.detalhe).toContain("ia-nao-precifica-v3");
+    expect(r.detalhe).toContain("ia-nao-precifica-v4");
     expect(r.detalhe).toContain("fatia-qualquer-v0");
   });
 

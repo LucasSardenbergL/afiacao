@@ -9,7 +9,7 @@ import {
   rotuloEstoquePrompt,
   semSaldoConhecido,
 } from "./estoque-desconhecido.ts";
-import { escolherContaPorQuantidade } from "../analyze-unified-order/escolha-conta.ts";
+import { escolherContaPorQuantidade } from "./extracao-pedido-escolha-conta.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) {
@@ -105,7 +105,7 @@ Deno.test("escolha por quantidade — quantidade ausente/inválida degrada para 
 });
 
 Deno.test("call-site — analyze-unified-order escolhe a conta passando a quantidade pedida", async () => {
-  const fonte = await Deno.readTextFile(new URL("../analyze-unified-order/index.ts", import.meta.url));
+  const fonte = await Deno.readTextFile(new URL("./extracao-pedido.ts", import.meta.url));
   assertEquals(
     fonte.includes("escolherContaPorQuantidade(prod.estoque, equivalent.estoque, vp.quantity)"),
     true,
@@ -114,7 +114,7 @@ Deno.test("call-site — analyze-unified-order escolhe a conta passando a quanti
 });
 
 // ── Call-sites: as edges leitoras não podem voltar a fabricar 0 de `estoque` ──
-const LEITORES = ["../recommend/index.ts", "../analyze-unified-order/index.ts"];
+const LEITORES = ["../recommend/index.ts", "./extracao-pedido.ts"];
 // `?? 0` / `|| 0` e as coerções que fazem o mesmo em silêncio (`Number(null) === 0`, Codex P2).
 const FABRICA_ZERO = /\bestoque\s*(\?\?|\|\|)\s*0\b|\b(Number|parseFloat|parseInt)\(\s*[\w.?]*estoque\b/;
 
@@ -123,7 +123,7 @@ Deno.test("call-sites — recommend e analyze-unified-order não convertem estoq
     const fonte = await Deno.readTextFile(new URL(rel, import.meta.url));
     const linha = fonte.split("\n").find((l) => FABRICA_ZERO.test(l));
     assertEquals(linha ?? null, null, `${rel} ainda fabrica 0 a partir de estoque: ${linha}`);
-    assertEquals(fonte.includes('from "../_shared/estoque-desconhecido.ts"'), true, `${rel} não usa o helper`);
+    assertEquals(/from "(\.\.\/_shared|\.)\/estoque-desconhecido\.ts"/.test(fonte), true, `${rel} não usa o helper`);
   }
 });
 
