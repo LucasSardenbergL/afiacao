@@ -201,7 +201,13 @@ export async function getFechamentoLog(fechamentoId: string): Promise<Fechamento
   }));
 }
 
-export async function criarFechamento(company: Company, ano: number, mes: number): Promise<Fechamento> {
+/** Grava no histórico do fechamento. `false` = a ação valeu, mas o registro não entrou: quem chama avisa, não cala. */
+async function registrarNoHistorico(log: FinFechamentoLogInsert): Promise<boolean> {
+  const { error } = await supabase.from("fin_fechamento_log").insert(log);
+  return !error;
+}
+
+export async function criarFechamento(company: Company, ano: number, mes: number): Promise<{ historicoGravado: boolean }> {
   // Check if already exists
   const { data: existing } = await supabase
     .from("fin_fechamentos")
@@ -237,9 +243,7 @@ export async function criarFechamento(company: Company, ano: number, mes: number
     usuario_id: (await supabase.auth.getUser()).data.user?.id ?? null,
     detalhes: { versao: nextVersao },
   };
-  await supabase.from("fin_fechamento_log").insert(logPayload);
-
-  return rowToFechamento(data);
+  return { historicoGravado: await registrarNoHistorico(logPayload) };
 }
 
 export async function atualizarFechamento(
@@ -252,7 +256,7 @@ export async function atualizarFechamento(
     snapshot_dre_caixa_id?: string;
     snapshot_dre_competencia_id?: string;
   }
-): Promise<void> {
+): Promise<{ historicoGravado: boolean }> {
   const statusMap: Record<typeof acao, FechamentoStatus> = {
     revisar: 'em_revisao',
     fechar: 'fechado',
@@ -334,7 +338,7 @@ export async function atualizarFechamento(
     usuario_id: userId,
     detalhes: (detalhes ?? {}) as Json,
   };
-  await supabase.from("fin_fechamento_log").insert(logPayload);
+  return { historicoGravado: await registrarNoHistorico(logPayload) };
 }
 
 // ═══════════════ 3. ELIMINAÇÕES INTERCOMPANY ═══════════════

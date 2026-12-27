@@ -8,10 +8,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
  * ficava sem botão nenhum); iniciar um mês que o banco não recalculou não passa calado; aprovar sem DRE diz o motivo.
  */
 const m = vi.hoisted(() => ({
-  fechamentos: [] as unknown[], sync: vi.fn(), criar: vi.fn(), atualizar: vi.fn(),
+  master: true, fechamentos: [] as unknown[], sync: vi.fn(), criar: vi.fn(), atualizar: vi.fn(),
   toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
 }));
 vi.mock('sonner', () => ({ toast: m.toast }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isMaster: m.master }) }));
 // Toda consulta direta da tela (inclusive a de matches intercompany) responde lista vazia, em qualquer encadeamento.
 vi.mock('@/integrations/supabase/client', () => {
   const consulta: unknown = new Proxy({}, {
@@ -35,6 +36,9 @@ describe('FinanceiroFechamento — só muda se reabrir', () => {
   beforeEach(() => {
     vi.useFakeTimers({ now: new Date('2026-02-15T12:00:00Z'), toFake: ['Date'] });
     vi.clearAllMocks();
+    m.master = true;
+    m.criar.mockResolvedValue({ historicoGravado: true });
+    m.atualizar.mockResolvedValue({ historicoGravado: true });
   });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -68,5 +72,24 @@ describe('FinanceiroFechamento — só muda se reabrir', () => {
     expect(await screen.findAllByText('Aguardando aprovação')).toHaveLength(1);
     expect(screen.getAllByText('Fechado')).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: /Aprovar/ })).toHaveLength(1);
+  });
+
+  it('quem não é master vê a situação dos meses, sem nenhum botão que mude o fechamento', async () => {
+    m.master = false;
+    m.fechamentos = [fech({}), fech({ id: 'f2', mes: 2, status: 'fechado', aprovado_em: '2026-02-10' }), fech({ id: 'f3', company: 'colacor', status: 'em_revisao' }),
+      fech({ id: 'f4', company: 'colacor', mes: 2, status: 'fechado' })];
+    montar();
+    expect(await screen.findByText('Fechado')).toBeInTheDocument();
+    expect(screen.getByText(/Só o master pode/)).toBeInTheDocument();
+    expect(screen.getAllByText('Não iniciado')).toHaveLength(2);
+    expect(screen.queryAllByRole('button', { name: /Iniciar|Revisar|^\s*Fechar|Aprovar|Reabrir/ })).toHaveLength(0);
+  });
+
+  it('ação feita sem registro no histórico avisa', async () => {
+    m.fechamentos = [fech({})];
+    m.atualizar.mockResolvedValue({ historicoGravado: false });
+    montar();
+    fireEvent.click(await screen.findByRole('button', { name: /Revisar/ }));
+    await waitFor(() => expect(m.toast.warning).toHaveBeenCalledWith('A ação foi feita, mas não entrou no histórico', expect.anything()));
   });
 });
