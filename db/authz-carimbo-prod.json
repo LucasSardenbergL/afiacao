@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-25T23:27:59.360Z",
-  "sourceHead": "78167de266adc2f626610b46b1d2518454e7fb73",
+  "medidoEm": "2026-12-27T14:01:49.011Z",
+  "sourceHead": "1738e6cd0f457c4d7de2c2d743c8d6ff65c6141e",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -12,9 +12,9 @@
     "funcoes": {
       "script": "authz:funcoes:prod",
       "exit": 0,
-      "resumo": "✅ o EXECUTE de prod bate com o contrato nas 106 função(ões) da allowlist. ⚠️ 2 delas têm o fecho FORA do repo (fechadaPor=null) e portanto NÃO são vigiadas pelo CI: public.consolidar_demanda_sku, public.aplicar_sql.",
-      "denominador": "🔎 authz:funcoes:prod — 108 definição(ões) lida(s) para 106 chave(s) da allowlist.",
-      "contratoFingerprint": "ea6947c6410b858e60b14544e7a2364bf360d5e531f013838353bae29903e400",
+      "resumo": "✅ o EXECUTE de prod bate com o contrato nas 108 função(ões) da allowlist. ⚠️ 2 delas têm o fecho FORA do repo (fechadaPor=null) e portanto NÃO são vigiadas pelo CI: public.consolidar_demanda_sku, public.aplicar_sql.",
+      "denominador": "🔎 authz:funcoes:prod — 110 definição(ões) lida(s) para 108 chave(s) da allowlist.",
+      "contratoFingerprint": "e67ea1ee0cf940bab8c851530c8b9e58c3c0d40f5d429853938d1905947abd1e",
       "auditorFingerprint": "8971003ee5ae2343ff6129fe9569b7afb3b5cfd5bab5abed86c6e27520c8358f",
       "achados": []
     },
@@ -48,7 +48,7 @@
     "rls": {
       "script": "authz:rls:prod",
       "exit": 0,
-      "resumo": "✅ audit-rls — 573 tabela(s) em public com RLS ligada (0 desligada); 30 tabela(s) curada(s), 78 policy(ies) e 15 funcao(oes)-predicado batem com o contrato (fecho transitivo, profundidade 1; 0 alcancada(s) so por outra funcao); 5 grupo(s) de lacuna conferido(s) — 97 tabela(s) distinta(s) no grafo, 8 ",
+      "resumo": "✅ audit-rls — 582 tabela(s) em public com RLS ligada (0 desligada); 30 tabela(s) curada(s), 78 policy(ies) e 15 funcao(oes)-predicado batem com o contrato (fecho transitivo, profundidade 1; 0 alcancada(s) so por outra funcao); 5 grupo(s) de lacuna conferido(s) — 97 tabela(s) distinta(s) no grafo, 8 ",
       "denominador": null,
       "contratoFingerprint": "26f2cad4cc8700a0bd843606ce6bbb6420a9952aab840a08c40e50d740584605",
       "auditorFingerprint": "a4ea65f8adfba4cc6e1589c97961807a3781e4b15bfcdae90fab8cd17a865d0f",
@@ -56,12 +56,19 @@
     },
     "corpo": {
       "script": "deriva:corpo:prod",
-      "exit": 0,
-      "resumo": "✅ deriva-corpo — 814 identidade(s) batem com o repo (741 em dia, 59 só cosméticas, 13 aceitas na baseline) e 41 aposentada(s) estão ausentes",
-      "denominador": "🔎 deriva-corpo — 814 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@cfe35e0e0 (fetch ok) · prod 2026-12-25 23:28:33.28778Z",
+      "exit": 1,
+      "resumo": "deriva-corpo — 1 divergência(s) em prod (1 SEM_PAR) — ver as linhas ❌",
+      "denominador": "🔎 deriva-corpo — 816 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@13faf2317 (fetch ok) · prod 2026-12-27 14:02:42.302586Z",
       "contratoFingerprint": "bcc45f8609da8d2e88d5c0e5afdce2c848a8d43e016a54d6e71ed657c6508ff5",
       "auditorFingerprint": "97a4c7b0b831b8171f3e55868b5368c48fd3fdb5174a054402537b73b977ea50",
-      "achados": []
+      "achados": [
+        {
+          "id": "853f910a08f5203c",
+          "linha": "❌ [SEM_PAR] aplicar_promocoes_no_ciclo(text,date): corpo que nenhuma das 5 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261001023000_hoje_sp_familia_data_ciclo.sql (xmin 20737881)",
+          "primeiraVez": "2026-12-27",
+          "ultimaVez": "2026-12-27"
+        }
+      ]
     }
   }
 }
