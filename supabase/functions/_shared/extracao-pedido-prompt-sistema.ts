@@ -1,6 +1,6 @@
 // PR 3.1 ("IA honesta", v1.16): a tarefa 1 deixou de pedir "TODAS as variantes (oben E colacor)" —
-// era a origem do item duplicado no "adicionar tudo"; a empresa sai da edge (`escolha-conta.ts`).
-// A regra 1 pede `quantidade_explicita` (a marca de quantidade inferida, `saida-ia.ts`), e a regra 27
+// era a origem do item duplicado no "adicionar tudo"; a empresa sai da edge (`extracao-pedido-escolha-conta.ts`).
+// A regra 1 pede `quantidade_explicita` (a marca de quantidade inferida, `extracao-pedido-saida-ia.ts`), e a regra 27
 // deixou de mandar assumir a lata (LT) quando o pedido não diz a embalagem: ambíguo é do vendedor.
 //
 // Montagem do prompt — puro, sem import remoto (roda sob `deno test --no-remote`, o
@@ -46,7 +46,7 @@
 // direcionais e seguem verbatim. Um cabeçalho de dados fecha o bloco estável
 // dizendo explicitamente onde os dados estão.
 
-import { criarBlocosDeDado } from "../_shared/bloco-de-dado.ts";
+import { criarBlocosDeDado } from "./bloco-de-dado.ts";
 
 /** O bloco de dado da mensagem do usuário (um só nome: o texto não consegue fechá-lo). */
 const BLOCOS_CONSULTA = criarBlocosDeDado(["dados_desta_consulta"] as const);

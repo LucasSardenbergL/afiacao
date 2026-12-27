@@ -105,7 +105,7 @@ describe('retorno-consumido: as edges REAIS de hoje passam (controle da varredur
     ['supabase/functions/omie-sync-sku-items/recebimento.ts', 'motivoDaTentativa'],
     ['supabase/functions/omie-sync-sku-items/recebimento.ts', 'classificarItem'],
     ['supabase/functions/omie-sync-sku-items/recebimento.ts', 'donoDoRecebimento'],
-    ['supabase/functions/analyze-unified-order/index.ts', 'acumularUsoCache'],
+    ['supabase/functions/_shared/extracao-pedido.ts', 'acumularUsoCache'],
   ];
 
   for (const [arquivo, nome] of REAIS) {

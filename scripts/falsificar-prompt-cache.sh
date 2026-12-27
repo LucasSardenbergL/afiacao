@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Falsificação dos asserts de prompt-sistema_test.ts.
+# Falsificação dos asserts de extracao-pedido-prompt-sistema_test.ts.
 #
 # Um teste verde só prova que o código passa nele — não que ele PEGARIA o bug.
 # Este script sabota o módulo de propósito, uma sabotagem por vez, e exige que o
@@ -21,10 +21,10 @@ set -uo pipefail
 RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$RAIZ" || exit 1
 
-ALVO="supabase/functions/analyze-unified-order/prompt-sistema.ts"
-# Lote 7 do scanner (v1.11): a fronteira system × mensagem também mora no `index.ts` (o handler é
+ALVO="supabase/functions/_shared/extracao-pedido-prompt-sistema.ts"
+# Lote 7 do scanner (v1.11): a fronteira system × mensagem também mora no núcleo (o handler que o chama é
 # EXECUTADO por index_test.ts, na mesma suíte). Sabotagem com 5º argumento `index` mira este arquivo.
-ALVO_INDEX="supabase/functions/analyze-unified-order/index.ts"
+ALVO_INDEX="supabase/functions/_shared/extracao-pedido.ts"
 BACKUP="$(mktemp -t prompt-sistema.orig)"
 BACKUP_INDEX="$(mktemp -t unified-index.orig)"
 LOGDIR="logs/prompt-cache"
@@ -40,7 +40,7 @@ FALHAS_SCRIPT=0
 # NO_COLOR: sem isto o resumo vem com escape ANSI e todo parsing falha calado.
 rodar() {
   NO_COLOR=1 deno test --no-remote --allow-read=supabase/functions \
-    supabase/functions/analyze-unified-order/ >"$1" 2>&1
+    supabase/functions/analyze-unified-order/ supabase/functions/_shared/extracao-pedido-*_test.ts >"$1" 2>&1
   echo $?
 }
 
@@ -126,13 +126,13 @@ fi
 echo "== falsificacoes (LC_ALL=${LC_ALL:-nao-definido}) =="
 
 falsificar "dado-vaza-no-system" "fora do system" \
-  '        system: blocosSistema,' \
-  '        system: [...blocosSistema, { type: "text" as const, text: textoDosDados }],' \
+  '      system: blocosSistema,' \
+  '      system: [...blocosSistema, { type: "text" as const, text: textoDosDados }],' \
   index
 
 falsificar "dados-depois-do-pedido" "antes do pedido" \
-  '        messages: [{ role: "user", content: conteudoUsuario }],' \
-  '        messages: [{ role: "user", content: [...conteudoUsuario.slice(1), conteudoUsuario[0]] }],' \
+  '      messages: [{ role: "user", content: conteudoUsuario }],' \
+  '      messages: [{ role: "user", content: [...conteudoUsuario.slice(1), conteudoUsuario[0]] }],' \
   index
 
 falsificar "regra-28-aponta-abaixo" "POSICIONAL" \
