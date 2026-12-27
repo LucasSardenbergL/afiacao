@@ -58,8 +58,10 @@ trava nunca via quem chegou depois, e a prova falhava de vez em quando. `pg_lock
 
 ## Prospect sendo vinculado, e os dois impasses (2026-12-27)
 
-**Estado.** Migration `20261227161416_expurgo_trava_prospect.sql` escrita e provada, **não aplicada** (espera o OK do
-founder). Parte do corpo da `20261227105113` (`17f2ef55…`), que já é o vivo em produção; sobre outro corpo, a PRE aborta. Sem edge, sem Publish. **Nenhum caso real:** produção tinha zero prospects.
+**Estado.** Migration `20261227161416_expurgo_trava_prospect.sql` provada e **aplicada** em produção em 2026-12-27 com o OK
+do founder (`db:aplicar`, recibo #2214), depois de um ensaio com ROLLBACK. Conferida por `psql-ro`: md5 `7d217aa4…` (antes
+`17f2ef55…`), EXECUTE negado a `anon`/`authenticated`/`service_role`, cron 205 ativo. Sem edge, sem Publish. **Nenhum caso
+real:** produção tinha zero prospects.
 
 **O defeito, reproduzido em PG17 com a RPC real.** Um prospect de mais de 90 dias, só com ligação antiga, recebe pela
 `telefonia_cadastrar_prospect` o vínculo de uma ligação nova. O `UPDATE` do expurgo espera pela linha, reavalia, mas o
