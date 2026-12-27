@@ -16,6 +16,7 @@ export function RascunhoEmpresa({ rascunho }: { rascunho: RascunhoFila }) {
         {tituloRascunho(rascunho.empresa)}
         {estado && <span className="ml-2 text-xs font-normal text-muted-foreground">{estado}</span>}
       </h3>
+      {rascunho.linhas.length === 0 && !estado && <p className="py-2 text-sm text-status-warning">Sem itens nesta leitura, veja a mensagem</p>}
       {rascunho.linhas.length > 0 && (
         <ul className="divide-y divide-border">
           {rascunho.linhas.map((l) => <LinhaRascunho key={l.id} linha={l} />)}

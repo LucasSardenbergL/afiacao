@@ -2,7 +2,8 @@ import { z } from 'zod';
 
 // Espelho do jsonb de public.agente_pedido_fila (migration *_agente_pedido_fila.sql). Forma inesperada LANÇA: a tela
 // mostra erro, nunca uma fila vazia que pareça "nada a fazer".
-const quantidade = z.number().positive().nullable();
+// O banco garante > 0; aqui só o tipo, para um valor minúsculo não derrubar a fila inteira (textoQuantidade avisa).
+const quantidade = z.number().nullable();
 const pendencia = z.enum(['empresa', 'produto', 'sem_candidato', 'quantidade']).nullable();
 const empresa = z.enum(['oben', 'colacor', 'colacor_sc']);
 
@@ -61,6 +62,7 @@ export const filaAgentePedidoSchema = z.object({
   nao_pedido_de_cliente: z.array(
     z.object({ id: z.string(), cliente: z.string().nullable(), telefone_final: z.string(), em: z.string(), texto: z.string().nullable() }),
   ),
+  nao_pedido_de_cliente_total: z.number().int(),
   nao_pedido_sem_cliente: z.number().int(),
   antigas: z.object({
     total: z.number().int(),

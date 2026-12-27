@@ -21,6 +21,12 @@ describe('rótulos da fila', () => {
     const x = e({ motivo: 'tentativas_esgotadas' });
     expect(situacaoEntrada(x).texto).toBe('Pedido, mas a última mensagem não foi lida');
     expect(passaNoFiltro(x, 'nao_lidas')).toBe(true);
+    for (const resultado of ['incerto', 'nao_pedido'] as const) {
+      const y = e({ resultado, motivo: 'modelo_falhou' });
+      expect(situacaoEntrada(y).texto).toBe('A última mensagem não foi lida');
+      expect(passaNoFiltro(y, 'nao_lidas')).toBe(true);
+    }
+    expect(passaNoFiltro(e({ resultado: 'incerto', motivo: 'midia_parcial' }), 'nao_lidas')).toBe(false);
   });
   it('todo motivo do banco tem texto; o desconhecido não vaza o código', () => {
     for (const c of ['cota_negada', 'transcricao_vazia', 'transcricao_falhou', 'midia_nao_suportada', 'midia_nao_baixada', 'midia_parcial',
@@ -31,6 +37,8 @@ describe('rótulos da fila', () => {
   });
   it('quantidade: a dita, a sugerida e nenhuma', () => {
     expect(textoQuantidade({ quantidade: 1234.5, quantidade_sugerida: null })).toBe('1.234,5');
+    expect(textoQuantidade({ quantidade: 0.0004, quantidade_sugerida: null })).toBe('0,0004');
+    expect(textoQuantidade({ quantidade: 0, quantidade_sugerida: null })).toBe('quantidade ilegível, veja a mensagem');
     expect(textoQuantidade({ quantidade: null, quantidade_sugerida: null })).toBe('sem quantidade');
   });
   it('pendência sem candidatos nas duas contas não inventa a segunda', () => {

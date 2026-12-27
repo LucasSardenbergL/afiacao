@@ -37,6 +37,9 @@ export const TOM_CLASSE: Record<Tom, string> = {
   info: 'text-status-info',
 };
 
+/** Entrada já lida cuja última mensagem ficou sem leitura: o resultado é o de antes dela. `midia_parcial` é de leitura feita. */
+const releituraFalhou = (e: EntradaFila) => !!e.motivo && e.motivo !== 'midia_parcial' && !!e.resultado && e.resultado !== 'nao_lida';
+
 /** O que a equipe lê no topo do cartão. */
 export function situacaoEntrada(e: EntradaFila): { texto: string; tom: Tom; detalhe: string | null } {
   if (e.estado === 'coletando' || e.estado === 'processando') {
@@ -44,13 +47,10 @@ export function situacaoEntrada(e: EntradaFila): { texto: string; tom: Tom; deta
   }
   const motivo = textoMotivo(e.motivo);
   if (e.resultado === 'nao_lida') return { texto: 'Não consegui ler, veja a mensagem', tom: 'error', detalhe: motivo };
-  if (e.resultado === 'incerto') return { texto: 'Veja esta mensagem', tom: 'warning', detalhe: motivo };
-  if (e.resultado === 'pedido') {
-    // motivo num pedido já lido = a releitura falhou e o que está na tela é a leitura anterior
-    return motivo
-      ? { texto: 'Pedido, mas a última mensagem não foi lida', tom: 'warning', detalhe: motivo }
-      : { texto: 'Pedido', tom: 'success', detalhe: null };
+  if (releituraFalhou(e)) {
+    return { texto: `${e.resultado === 'pedido' ? 'Pedido, mas a' : 'A'} última mensagem não foi lida`, tom: 'warning', detalhe: motivo };
   }
+  if (e.resultado === 'pedido') return { texto: 'Pedido', tom: motivo ? 'warning' : 'success', detalhe: motivo };
   return { texto: 'Veja esta mensagem', tom: 'warning', detalhe: motivo };
 }
 
@@ -61,16 +61,19 @@ export function passaNoFiltro(e: EntradaFila, filtro: FiltroFila): boolean {
     case 'veja':
       return e.resultado === 'incerto';
     case 'nao_lidas':
-      return e.resultado === 'nao_lida' || e.estado === 'coletando' || e.estado === 'processando' || (e.resultado === 'pedido' && !!e.motivo);
+      return e.resultado === 'nao_lida' || e.estado === 'coletando' || e.estado === 'processando' || releituraFalhou(e);
     default:
       return true;
   }
 }
 
-const numero = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 });
+const numero = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 10 });
 /** Quantidade não dita é "sem quantidade": nunca 0 nem 1. O palpite do modelo aparece como palpite. */
 export function textoQuantidade(l: Pick<LinhaRascunhoFila, 'quantidade' | 'quantidade_sugerida'>): string {
-  if (l.quantidade !== null) return numero.format(l.quantidade);
+  if (l.quantidade !== null) {
+    const texto = numero.format(l.quantidade);
+    return texto === '0' ? 'quantidade ilegível, veja a mensagem' : texto;
+  }
   return l.quantidade_sugerida !== null ? `sem quantidade (seria ${numero.format(l.quantidade_sugerida)}?)` : 'sem quantidade';
 }
 

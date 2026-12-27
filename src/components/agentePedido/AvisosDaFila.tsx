@@ -36,14 +36,14 @@ export function AvisosDaFila({ fila }: { fila: FilaAgentePedido }) {
 
 /** O que o agente tirou da fila, para a equipe conferir se ele não perdeu pedido. */
 export function ForaDaFila({ fila }: { fila: FilaAgentePedido }) {
-  const { antigas, nao_pedido_de_cliente: naoPedido, nao_pedido_sem_cliente: semCliente } = fila;
-  if (antigas.total === 0 && naoPedido.length === 0 && semCliente === 0) return null;
+  const { antigas, nao_pedido_de_cliente: naoPedido, nao_pedido_de_cliente_total: comCliente, nao_pedido_sem_cliente: semCliente } = fila;
+  if (antigas.total === 0 && comCliente === 0 && semCliente === 0) return null;
   return (
     <section className="space-y-2">
-      {(naoPedido.length > 0 || semCliente > 0) && (
+      {(comCliente > 0 || semCliente > 0) && (
         <details className="rounded-md border border-border px-3 py-2">
           <summary className="cursor-pointer text-sm">
-            O agente achou que não é pedido ({naoPedido.length + semCliente})
+            O agente achou que não é pedido ({comCliente + semCliente})
           </summary>
           <ul className="mt-2 divide-y divide-border">
             {naoPedido.map((n) => (
@@ -53,6 +53,9 @@ export function ForaDaFila({ fila }: { fila: FilaAgentePedido }) {
               </li>
             ))}
           </ul>
+          {comCliente > naoPedido.length && (
+            <p className="mt-2 text-xs text-muted-foreground">Mostrando os {naoPedido.length} mais recentes de {comCliente}.</p>
+          )}
           {semCliente > 0 && (
             <p className="mt-2 text-xs text-muted-foreground">
               {plural(semCliente, 'conversa', 'conversas')} de telefone sem cliente no cadastro. Pode ser cliente novo: confira no WhatsApp.

@@ -23,15 +23,18 @@ const ENTRADA: EntradaFila = {
 };
 const FILA: FilaAgentePedido = {
   config: { ativo: true, modo: 'sombra' }, total: 1, entradas: [ENTRADA], sem_destino: 0, paradas: 0,
-  nao_pedido_de_cliente: [], nao_pedido_sem_cliente: 0, antigas: { total: 0, por_telefone: [] }, nao_lidas_enquanto_desligado: 0,
+  nao_pedido_de_cliente: [], nao_pedido_de_cliente_total: 0, nao_pedido_sem_cliente: 0, antigas: { total: 0, por_telefone: [] }, nao_lidas_enquanto_desligado: 0,
 };
 
-function abrir(resposta: { data: unknown; error: { message: string } | null }, url = '/vendas/pedidos-whatsapp') {
-  rpc.mockImplementation((fn: string) => Promise.resolve(fn === 'agente_pedido_fila' ? resposta : { data: null, error: null }));
+type Resposta = { data: unknown; error: { message: string; code?: string } | null };
+const vistaOk = (): Promise<Resposta> => Promise.resolve({ data: null, error: null });
+
+function abrir(resposta: Resposta, url = '/vendas/pedidos-whatsapp', vista = vistaOk) {
+  rpc.mockImplementation((fn: string) => (fn === 'agente_pedido_fila' ? Promise.resolve(resposta) : vista()));
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  return { qc, ...render(
     <QueryClientProvider client={qc}><MemoryRouter initialEntries={[url]}><PedidosWhatsapp /></MemoryRouter></QueryClientProvider>,
-  );
+  ) };
 }
 const comEntrada = (e: Partial<EntradaFila>) => ({ data: { ...FILA, entradas: [{ ...ENTRADA, ...e }] }, error: null });
 
@@ -71,15 +74,15 @@ describe('fila do agente em modo sombra', () => {
 
   it('erro_da_rpc_mostra_indisponivel, nunca fila vazia', async () => {
     abrir({ data: null, error: { message: 'caiu' } });
-    expect(await screen.findByRole('alert')).toHaveTextContent('Fila indisponível agora');
+    expect(await screen.findByRole('alert', {}, { timeout: 8000 })).toHaveTextContent('Fila indisponível agora');
     expect(screen.queryByText('Nenhuma mensagem na fila')).toBeNull();
-  });
+  }, 12_000);
 
   it('forma_invalida_vira_erro', async () => {
     abrir({ data: { ...FILA, entradas: null }, error: null });
-    expect(await screen.findByRole('alert')).toHaveTextContent('Fila indisponível agora');
+    expect(await screen.findByRole('alert', {}, { timeout: 8000 })).toHaveTextContent('Fila indisponível agora');
     expect(screen.queryByText('Nenhuma mensagem na fila')).toBeNull();
-  });
+  }, 12_000);
 
   it('aviso_de_mensagens_nao_lidas, e nenhum aviso quando está tudo em dia', async () => {
     const { unmount } = abrir({ data: { ...FILA, sem_destino: 3, paradas: 1, nao_lidas_enquanto_desligado: 2, total: 240 }, error: null });
@@ -113,7 +116,34 @@ describe('fila do agente em modo sombra', () => {
     expect(screen.queryByText('Não consegui ler, veja a mensagem')).toBeNull();
   });
 
-  it('registra uma abertura só, e a falha do registro não derruba a tela', async () => {
+  it('perdeu o acesso com a tela aberta: as mensagens saem da tela', async () => {
+    const { qc } = abrir({ data: FILA, error: null });
+    await screen.findByText('manda 5 lixas');
+    rpc.mockResolvedValue({ data: null, error: { message: 'so a equipe', code: '42501' } });
+    await qc.refetchQueries();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Seu acesso não permite ver esta fila.');
+    expect(screen.queryByText('manda 5 lixas')).toBeNull();
+  });
+
+  it('atualização que falha sobre fila vazia não diz que não há mensagem', async () => {
+    const { qc } = abrir({ data: { ...FILA, entradas: [], total: 0 }, error: null });
+    await screen.findByText('Nenhuma mensagem na fila');
+    rpc.mockResolvedValue({ data: { torta: true }, error: null });
+    void qc.refetchQueries();
+    expect(await screen.findByRole('alert', {}, { timeout: 8000 })).toHaveTextContent('Não consegui atualizar');
+    expect(screen.queryByText('Nenhuma mensagem na fila')).toBeNull();
+  }, 12_000);
+
+  it.each([['erro', () => Promise.resolve({ data: null, error: { message: 'x', code: '500' } })], ['rejeição', () => Promise.reject(new Error('rede'))]])(
+    'a falha do registro de abertura (%s) não derruba a tela', async (_n, vista) => {
+      const aviso = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      abrir({ data: FILA, error: null }, undefined, vista);
+      expect(await screen.findByText('Lixa 120')).toBeInTheDocument();
+      await waitFor(() => expect(aviso).toHaveBeenCalledTimes(1));
+      aviso.mockRestore();
+    });
+
+  it('registra uma abertura só', async () => {
     abrir({ data: FILA, error: null });
     await screen.findByText('Lixa 120');
     await waitFor(() => expect(rpc.mock.calls.filter((c) => c[0] === 'agente_pedido_fila_vista')).toHaveLength(1));
@@ -123,12 +153,13 @@ describe('fila do agente em modo sombra', () => {
     abrir({
       data: {
         ...FILA, entradas: [{ ...ENTRADA, rascunhos: [{ ...ENTRADA.rascunhos[0], empresa: 'colacor_sc' }] }],
-        nao_pedido_de_cliente: [{ id: 'n1', cliente: 'Loja Y', telefone_final: '0002', em: '2026-12-27T15:00:00Z', texto: 'obrigado' }],
+        nao_pedido_de_cliente: [{ id: 'n1', cliente: 'Loja Y', telefone_final: '0002', em: '2026-12-27T15:00:00Z', texto: 'obrigado' }], nao_pedido_de_cliente_total: 201,
         nao_pedido_sem_cliente: 2, antigas: { total: 1, por_telefone: [{ telefone_final: '0003', cliente: null, mensagens: 300 }] },
       }, error: null,
     });
     expect(await screen.findByText('Colacor SC — pronto para digitar')).toBeInTheDocument();
-    expect(screen.getByText('O agente achou que não é pedido (3)')).toBeInTheDocument();
+    expect(screen.getByText('O agente achou que não é pedido (203)')).toBeInTheDocument();
+    expect(screen.getByText('Mostrando os 1 mais recentes de 201.')).toBeInTheDocument();
     expect(screen.getByText('Mensagem antiga, veja (1)')).toBeInTheDocument();
     expect(screen.getByText('300 mensagens')).toBeInTheDocument();
   });

@@ -52,19 +52,21 @@ BEGIN
   RETURN (
     WITH base AS (  -- o período, mais tudo que ainda não fechou, de qualquer idade
       SELECT e.*, right(regexp_replace(e.telefone_chave, '\D', '', 'g'), 4) AS final,
-             -- 'nao_pedido' que recebeu mensagem nova está sendo relido: volta à fila até a leitura sair
-             e.resultado IS NOT DISTINCT FROM 'nao_pedido' AND e.estado IN ('processada', 'fechada') AS nao_pedido
+             -- 'nao_pedido' que recebeu mensagem nova está sendo relido: volta à fila até a leitura sair. Com motivo, a
+             -- releitura falhou e o veredito é o de ANTES da mensagem nova: fica na fila, senão um pedido some calado
+             e.resultado IS NOT DISTINCT FROM 'nao_pedido' AND e.motivo IS NULL AND e.estado IN ('processada', 'fechada') AS nao_pedido
         FROM public.agente_pedido_entrada e
        WHERE e.estado <> 'fechada' OR e.primeira_mensagem_em >= v_desde
     ), fila AS (
       SELECT * FROM base WHERE resultado IS DISTINCT FROM 'antiga' AND NOT nao_pedido
     ), pagina AS (
       SELECT * FROM fila ORDER BY (estado = 'fechada'), primeira_mensagem_em DESC, id LIMIT 200
-    ), nome AS (  -- um nome por cliente
-      SELECT DISTINCT ON (p.user_id) p.user_id, COALESCE(NULLIF(btrim(p.razao_social), ''), NULLIF(btrim(p.name), '')) AS nome
+    ), nome AS (  -- um nome por cliente, sem o CPF/CNPJ que a razão social de MEI carrega
+      SELECT DISTINCT ON (p.user_id) p.user_id,
+             NULLIF(btrim(regexp_replace(COALESCE(NULLIF(btrim(p.razao_social), ''), p.name), '[0-9][0-9./-]{6,}[0-9]', '', 'g')), '') AS nome
         FROM public.profiles p
        WHERE p.user_id IN (SELECT b.cliente_user_id FROM base b)
-       ORDER BY p.user_id, (NULLIF(btrim(p.razao_social), '') IS NULL)
+       ORDER BY p.user_id, (NULLIF(btrim(p.razao_social), '') IS NULL), p.razao_social COLLATE "C", p.name COLLATE "C"
     )
     SELECT jsonb_build_object(
       'config', jsonb_build_object('ativo', COALESCE(v_cfg.ativo, false), 'modo', COALESCE(v_cfg.modo, 'sombra')),
@@ -115,11 +117,13 @@ BEGIN
                                                                 secs => COALESCE(v_cfg.silencio_inicial_seg, 180))),
       'nao_pedido_de_cliente', COALESCE((
         SELECT jsonb_agg(jsonb_build_object('id', b.id, 'cliente', n.nome, 'telefone_final', b.final, 'em', b.primeira_mensagem_em,
-                                            'texto', (SELECT left(string_agg(COALESCE(m.transcript, m.body), ' / ' ORDER BY m.created_at, m.id), 300)
+                                            'texto', (SELECT CASE WHEN length(x.t) > 300 THEN left(x.t, 300) || '…' ELSE x.t END FROM (
+                                                      SELECT string_agg(COALESCE(m.transcript, m.body), ' / ' ORDER BY m.created_at, m.id) AS t
                                                         FROM public.agente_pedido_mensagem_destino d JOIN public.whatsapp_messages m ON m.id = d.message_id
-                                                       WHERE d.entrada_id = b.id)) ORDER BY b.primeira_mensagem_em DESC, b.id)
+                                                       WHERE d.entrada_id = b.id) x)) ORDER BY b.primeira_mensagem_em DESC, b.id)
           FROM (SELECT * FROM base WHERE nao_pedido AND cliente_user_id IS NOT NULL ORDER BY primeira_mensagem_em DESC, id LIMIT 200) b
           LEFT JOIN nome n ON n.user_id = b.cliente_user_id), '[]'::jsonb),
+      'nao_pedido_de_cliente_total', (SELECT count(*) FROM base WHERE nao_pedido AND cliente_user_id IS NOT NULL),
       'nao_pedido_sem_cliente', (SELECT count(*) FROM base WHERE nao_pedido AND cliente_user_id IS NULL),
       'antigas', (SELECT jsonb_build_object('total', count(*), 'por_telefone', COALESCE(
                            (jsonb_agg(jsonb_build_object('telefone_final', a.final, 'cliente', a.nome, 'mensagens', a.n)

@@ -129,6 +129,9 @@ CREATE FUNCTION t.c_q2() RETURNS void LANGUAGE plpgsql AS $$ DECLARE j jsonb; BE
   PERFORM t.eq('Q7', j->>'nao_pedido_sem_cliente', '1');
   -- recebeu mensagem nova: volta à fila enquanto não for relida
   UPDATE public.agente_pedido_entrada SET estado = 'coletando' WHERE id = t.u('e', 2); j := t.fila();
+  -- a releitura falhou: o veredito velho não vale para a mensagem nova
+  UPDATE public.agente_pedido_entrada SET estado = 'processada', motivo = 'modelo_falhou' WHERE id = t.u('e', 2);
+  PERFORM t.eq('Q2c', t.ids(t.fila()->'entradas'), '2 3');
   PERFORM t.eq('Q2b', t.ids(j->'entradas') || ' | ' || (j->>'nao_pedido_sem_cliente'), '2 3 | 0');
 END $$;
 CREATE FUNCTION t.c_q3() RETURNS void LANGUAGE plpgsql AS $$ DECLARE j jsonb; BEGIN
@@ -137,7 +140,7 @@ CREATE FUNCTION t.c_q3() RETURNS void LANGUAGE plpgsql AS $$ DECLARE j jsonb; BE
   PERFORM t.eq('Q3', concat_ws('|', jsonb_array_length(j->'entradas'), j->>'total', split_part(t.ids(j->'entradas'), ' ', 1)), '200|201|201');
 END $$;
 CREATE FUNCTION t.c_q4() RETURNS void LANGUAGE plpgsql AS $$ DECLARE j jsonb := t.fila(); BEGIN
-  PERFORM t.eq('Q4', j::text, '{"config": {"modo": "sombra", "ativo": true}, "total": 0, "antigas": {"total": 0, "por_telefone": []}, "paradas": 0, "entradas": [], "sem_destino": 0, "nao_pedido_de_cliente": [], "nao_pedido_sem_cliente": 0, "nao_lidas_enquanto_desligado": 0}'::jsonb::text);
+  PERFORM t.eq('Q4', j::text, '{"config": {"modo": "sombra", "ativo": true}, "total": 0, "antigas": {"total": 0, "por_telefone": []}, "paradas": 0, "entradas": [], "sem_destino": 0, "nao_pedido_de_cliente": [], "nao_pedido_de_cliente_total": 0, "nao_pedido_sem_cliente": 0, "nao_lidas_enquanto_desligado": 0}'::jsonb::text);
   PERFORM t.ent(1, '5 days', 'coletando'); PERFORM t.ent(2, '5 days', 'fechada', 'pedido'); PERFORM t.ent(3, '47 hours', 'fechada', 'pedido');
   PERFORM t.eq('Q4b', t.ids(t.fila()->'entradas') || ' | ' || t.ids(t.fila(1, 6)->'entradas'), '1 3 | 1 3 2');
   DELETE FROM public.agente_pedido_config; PERFORM t.eq('Q4d', t.fila()->>'config', '{"modo": "sombra", "ativo": false}');
@@ -149,10 +152,10 @@ CREATE FUNCTION t.c_q4c() RETURNS void LANGUAGE plpgsql AS $$ DECLARE j jsonb; B
     (SELECT string_agg(x->>'telefone_final' || '=' || (x->>'mensagens'), ' ') FROM jsonb_array_elements(j#>'{antigas,por_telefone}') x), '3 0 0001=150 0002=100 0003=50');
 END $$;
 CREATE FUNCTION t.c_q5() RETURNS void LANGUAGE plpgsql AS $$ DECLARE j text; BEGIN
-  INSERT INTO public.profiles VALUES (t.u('d', 1), 'Joao', 'Marcenaria X', '37912345678', '12345678000199');
+  INSERT INTO public.profiles VALUES (t.u('d', 1), 'Joao', 'Marcenaria X 12345678901', '37912345678', '12345678000199');
   PERFORM t.ent(1, '1 hour', 'processada', 'pedido', 1, '37912345678', '+55 37 91234-5678'); PERFORM t.msg(1, '1 hour', 1, '37912345678');
   PERFORM t.ent(2, '1 hour', 'fechada', 'nao_pedido', 1, '37912345678'); PERFORM t.ent(3, '1 hour', 'fechada', 'antiga', 1, '37912345678'); j := t.fila()::text;
-  PERFORM t.eq('Q5', concat_ws('|', j ~ '12345678', j ~ '91234', j ~ '00019', j ~ 'Marcenaria X', j ~ '"5678"'), 'f|f|f|t|t');
+  PERFORM t.eq('Q5', concat_ws('|', j ~ '12345678', j ~ '91234', j ~ '00019', j ~ '"Marcenaria X"', j ~ '"5678"'), 'f|f|f|t|t');
   UPDATE public.agente_pedido_entrada SET contato_nome = 'Joao da Serra 2'; PERFORM t.eq('Q5b', t.fila()#>>'{entradas,0,contato_nome}', 'Joao da Serra 2');
 END $$;
 CREATE FUNCTION t.c_q6() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
@@ -170,7 +173,7 @@ CREATE FUNCTION t.c_q8() RETURNS void LANGUAGE plpgsql AS $$ DECLARE j jsonb; BE
 END $$;
 -- o contrato com src/lib/agentePedido/tipos.ts, com linhas de todo tipo
 CREATE FUNCTION t.c_q9() RETURNS void LANGUAGE plpgsql AS $$ DECLARE e jsonb; BEGIN
-  INSERT INTO public.profiles VALUES (t.u('d', 1), 'Joao', 'Marcenaria X', NULL, NULL), (t.u('d', 1), 'Outro', NULL, NULL, NULL);
+  INSERT INTO public.profiles VALUES (t.u('d', 1), 'Joao', 'Marcenaria X', NULL, NULL), (t.u('d', 1), 'Outro', NULL, NULL, NULL), (t.u('d', 1), 'Joao', 'Zeta', NULL, NULL);
   INSERT INTO public.omie_products VALUES (t.u('b', 1), 'oben', 'P1', 'Lixa'), (t.u('b', 2), 'colacor', 'P1', 'Lixa C'), (t.u('b', 3), 'oben', 'P3', 'Cola');
   INSERT INTO public.omie_servicos VALUES (t.u('5', 1), 77, 'Afiar serra');
   PERFORM t.ent(1, '1 hour', 'processada', 'pedido', 1); PERFORM t.msg(2, '59 minutes', 1, '37988880001', 'depois'); PERFORM t.msg(1, '1 hour', 1);
@@ -181,6 +184,7 @@ CREATE FUNCTION t.c_q9() RETURNS void LANGUAGE plpgsql AS $$ DECLARE e jsonb; BE
     (t.u('e', 1), t.u('9', 1), 2, 1, 'produto', t.u('b', 1), NULL, NULL, 2, 'quantidade', '{}', 'lixa'),
     (t.u('e', 1), t.u('9', 2), 2, 2, 'servico', NULL, t.u('5', 1), 3.5, NULL, NULL, '{}', NULL),
     (t.u('e', 1), NULL, 2, 3, 'produto', NULL, NULL, NULL, NULL, 'empresa', ARRAY[t.u('b', 1), t.u('b', 2)], 'P1');
+  PERFORM t.eq('Q9n', jsonb_array_length(t.fila()->'entradas')::text, '1');
   e := t.fila()#>'{entradas,0}';
   PERFORM t.eq('Q9a', t.chaves(e), 'cliente,contato_nome,estado,id,mensagens,motivo,primeira_mensagem_em,rascunhos,resultado,sem_empresa,telefone_final,ultima_mensagem_em');
   PERFORM t.eq('Q9b', ((e->'cliente') - 'escolhido_em' || jsonb_build_object('n', jsonb_array_length(e->'mensagens'), 'ult', e#>'{mensagens,1,body}', 'mid', e#>'{mensagens,0,tem_midia}'))::text,
@@ -200,7 +204,7 @@ DO $$ DECLARE f text; BEGIN
 END $$;
 SELECT CASE WHEN passou THEN 'PASS ' || caso ELSE 'FAIL ' || caso || ' - esperado [' || COALESCE(esperado, 'NULL') || '], veio [' || COALESCE(veio, 'NULL') || ']' END FROM t.res ORDER BY n;
 SQL
-ESPERADOS=19
+ESPERADOS=21
 casos() { sql "$1" -f "$DIR/casos.sql" 2>&1 || echo "FAIL casos_nao_terminaram"; }
 clona real casos; sql casos -f "$DIR/apoio.sql" >/dev/null
 casos casos > "$DIR/c.log"; N="$(grep -c '^PASS ' "$DIR/c.log" || true)"
@@ -227,14 +231,16 @@ PY
   vermelhos="$(casos "$b" | { grep -v '^PASS ' || true; } | sed -nE 's/^FAIL ([^ ]+).*/\1/p' | tr '\n' ' ' | sed 's/ $//')"
   eq "S$SN $1" "$vermelhos" "$4"; }
 sabota "portao so exige login" "v_uid IS NULL OR NOT COALESCE(" "v_uid IS NULL OR false AND NOT COALESCE(" "Q1 Q1v"
-sabota "nao_pedido na fila" "IS DISTINCT FROM 'antiga' AND NOT nao_pedido" "IS DISTINCT FROM 'antiga'" "Q2 Q2b"
+sabota "nao_pedido na fila" "IS DISTINCT FROM 'antiga' AND NOT nao_pedido" "IS DISTINCT FROM 'antiga'" "Q2 Q2c Q2b"
 sabota "antiga na fila" "WHERE resultado IS DISTINCT FROM 'antiga' AND NOT nao_pedido" "WHERE NOT nao_pedido" "Q4c"
-sabota "nao_pedido em releitura some" "IS NOT DISTINCT FROM 'nao_pedido' AND e.estado IN ('processada', 'fechada')" "IS NOT DISTINCT FROM 'nao_pedido'" "Q2b"
+sabota "nao_pedido em releitura some" "AND e.motivo IS NULL AND e.estado IN ('processada', 'fechada')" "AND e.motivo IS NULL" "Q2b"
 sabota "sem teto" "(estado = 'fechada'), primeira_mensagem_em DESC, id LIMIT 200" "(estado = 'fechada'), primeira_mensagem_em DESC, id" "Q3"
 sabota "aberta antiga some" "WHERE e.estado <> 'fechada' OR e.primeira" "WHERE e.primeira" "Q4b"
 sabota "telefone inteiro" "right(regexp_replace(e.telefone_chave, '\\D', '', 'g'), 4) AS final" "e.telefone_chave AS final" "Q4c Q5"
 sabota "contato que e telefone" "CASE WHEN length(regexp_replace(COALESCE(e.contato_nome, ''), '\\D', '', 'g')) < 8 THEN e.contato_nome END" "e.contato_nome" "Q5"
-sabota "conta o que chegou antes de existir" "(SELECT NOT h.ativo FROM" "NOT EXISTS (SELECT 1 WHERE false) AND (SELECT true FROM" "Q6"
+sabota "conta o que chegou antes de existir" "(SELECT NOT h.ativo FROM public.agente_pedido_config_historico h WHERE h.em <= m.created_at ORDER BY h.em DESC, h.id DESC LIMIT 1)" "COALESCE((SELECT NOT h.ativo FROM public.agente_pedido_config_historico h WHERE h.em <= m.created_at ORDER BY h.em DESC, h.id DESC LIMIT 1), true)" "Q6"
+sabota "releitura que falhou esconde o pedido" " AND e.motivo IS NULL AND e.estado IN" " AND e.estado IN" "Q2c"
+sabota "documento na razao social" ", '[0-9][0-9./-]{6,}[0-9]', '', 'g')), '') AS nome" ", 'x{99}', '', 'g')), '') AS nome" "Q5"
 sabota "linha de versao antiga aparece" "WHERE l.rascunho_id = r.id AND l.versao = e.versao" "WHERE l.rascunho_id = r.id" "Q9c"
 sabota "quantidade nula vira 1" "'quantidade', l.quantidade, 'quantidade_sugerida', l.quantidade_sugerida,
                                                          'pendencia'" "'quantidade', COALESCE(l.quantidade, 1), 'quantidade_sugerida', l.quantidade_sugerida,

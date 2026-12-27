@@ -9,15 +9,20 @@ interface ClienteRpc {
 }
 const db = supabase as unknown as ClienteRpc;
 
+/** O banco recusou: quem está na tela não é (ou deixou de ser) da equipe. O que já estava em cache não pode continuar à vista. */
+export class SemAcessoAFila extends Error {}
+
 export function useFilaAgentePedido(dias = 2) {
   return useQuery({
     queryKey: ['agente_pedido_fila', dias],
     queryFn: async () => {
       const { data, error } = await db.rpc('agente_pedido_fila', { p_dias: dias });
+      if (error?.code === '42501') throw new SemAcessoAFila('sem acesso à fila');
       if (error) throw new Error(error.message);
       return lerFila(data);
     },
     refetchInterval: 60_000,
+    retry: (falhas, erro) => !(erro instanceof SemAcessoAFila) && falhas < 2,
   });
 }
 
