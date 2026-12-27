@@ -27,7 +27,7 @@ MIG_RECOMPRA="$M/20261224233000_reposicao_falha_recomprada_disparo_sem_desfecho.
 MIG_IMPORTA="$M/20261116130000_sayerlack_cancelado_antes_do_pedido.sql"
 MIG_PILOTO="$M/20261206180000_tint_politica_wp_pre_piloto.sql"
 MIG_NAO="$M/20261227150000_reposicao_portal_nao_recebeu.sql"
-TOTAL_ESPERADO=112
+TOTAL_ESPERADO=116
 
 # shellcheck disable=SC1091  # helper versionado ao lado
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -207,6 +207,10 @@ caso() {
     N10) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; P -q -c "INSERT INTO public.pedidos_portal_tentativas (pedido_id, iniciado_em, status_resultado, evidence) VALUES (700, now()-interval '1 hour', 'sucesso_portal', '{\"protocolo\":\"777\"}')" >/dev/null; echo "$(declara master) $(estado)"; P -q -c "DELETE FROM public.pedidos_portal_tentativas WHERE pedido_id=700" >/dev/null ;;
     N11) cena falha_envio aceito_portal_sem_protocolo $A $A; velho; echo "$(declara master 'conferi a lista do portal' indeterminado_requer_conciliacao) $(estado)" ;;
     N12) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; P -q -c "UPDATE public.pedido_compra_sugerido SET portal_resposta='{\"protocolo\":null}', atualizado_em=now()-interval '16 minutes' WHERE id=700" >/dev/null; echo "$(declara master) $(estado)" ;;
+    N13) cena falha_envio indeterminado_requer_conciliacao $A $A; velho
+      P -q -c "BEGIN; INSERT INTO public.pedidos_portal_tentativas (pedido_id, iniciado_em, status_resultado, evidence) VALUES (700, now()-interval '1 hour', 'sucesso_portal', '{\"protocolo\":\"777\"}'); SELECT pg_sleep(3); COMMIT" >/dev/null &
+      local gravando=$!; sleep 1; echo "$(declara master) $(estado)"; wait "$gravando"; P -q -c "DELETE FROM public.pedidos_portal_tentativas WHERE pedido_id=700" >/dev/null ;;
+    U6) cena aprovado_aguardando_disparo erro_nao_retentavel $A $A; P -q -c "UPDATE public.pedido_compra_sugerido SET omie_pedido_compra_id='0', omie_pedido_compra_numero='0' WHERE id=700" >/dev/null; echo "$(roda "$MOTOR") $(tenta "$LIBERA")" ;;
     U5) cena aprovado_aguardando_disparo erro_nao_retentavel $A $A; P -q -c "UPDATE public.pedido_compra_sugerido SET omie_pedido_compra_id='0' WHERE id=700" >/dev/null; echo "$(roda "$MOTOR") $(tenta "$LIBERA")" ;;
     C1) cena falha_envio erro_retentavel $A $A 10; echo "$(dupla "$MOTOR" "$CLAIM") $(novos) $(estado)" ;;
     C2) cena falha_envio erro_retentavel $A $A 10; echo "$(dupla "$CLAIM" "$MOTOR") $(novos) $(estado)" ;;
@@ -288,6 +292,8 @@ eq N9 "protocolo na resposta do robô: não" "$(caso N9)" "o portal confi indete
 eq N10 "protocolo só na tentativa: não" "$(caso N10)" "o portal confi indeterminado_requer_conciliacao"
 eq N11 "estado mudou desde a tela: não" "$(caso N11)" "o resultado do aceito_portal_sem_protocolo"
 eq N12 "protocolo nulo na resposta não é prova" "$(caso N12)" "ok nao_aplicavel"
+eq N13 "protocolo sendo gravado agora: espera e recusa" "$(caso N13)" "o portal confi indeterminado_requer_conciliacao"
+eq U6 "id e número '0': recomprado não volta" "$(caso U6)" "14 REENVIO-RECOMPRADO"
 eq U5 "PO '0' é sem PO: recomprado não volta" "$(caso U5)" "14 REENVIO-RECOMPRADO"
 eq C1 "motor primeiro: envio recusado" "$(caso C1)" "nenhum 14 erro_retentavel"
 eq C2 "envio primeiro: motor não compra" "$(caso C2)" "1 0 enviando_portal"
@@ -339,6 +345,7 @@ sabota S21 $NR "AND p.atualizado_em < now() - interval '15 minutes'" "" N4 "ok n
 sabota S22 $NR "AND COALESCE(NULLIF(btrim(p.omie_pedido_compra_numero), ''), '0') = '0'" "" N6 "ok nao_aplicavel" N4 "o robô mexeu n indeterminado_requer_conciliacao"
 sabota S23 $NR "SELECT p.portal_resposta AS doc" "SELECT NULL::jsonb AS doc" N9 "ok nao_aplicavel" N10 "o portal confi indeterminado_requer_conciliacao"
 sabota S24 $NR "WHERE t.pedido_id = p_pedido_id" "WHERE false" N10 "ok nao_aplicavel" N9 "o portal confi indeterminado_requer_conciliacao"
+sabota S26 $NR "WHERE p.id = p_pedido_id FOR UPDATE" "WHERE p.id = p_pedido_id" N13 "ok nao_aplicavel" N10 "o portal confi indeterminado_requer_conciliacao"
 sabota S25 $NR "     AND p.status_envio_portal = p_estado_visto" "" N11 "ok nao_aplicavel" N4 "o robô mexeu n indeterminado_requer_conciliacao"
 MIG="$MIG_BLOQ"
 sabota S11 sayerlack_importar_pedido_portal "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:oben'));" "" I1 "700 enviando_portal" I3 "600"

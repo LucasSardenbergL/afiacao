@@ -174,7 +174,7 @@ Deno.serve(async (req: Request) => {
 
   // 2. Marcar pedido como sucesso_portal com o protocolo informado.
   // Só se nada mudou desde a leitura acima: noutra aba, o master pode ter cancelado ("A fábrica não recebeu").
-  const { data: conciliados, error: upErr } = await supabase
+  const gravacao = supabase
     .from("pedido_compra_sugerido")
     .update({
       status_envio_portal: "sucesso_portal",
@@ -184,8 +184,11 @@ Deno.serve(async (req: Request) => {
       portal_proximo_retry_em: null,
     })
     .eq("id", pedidoId)
-    .eq("status_envio_portal", statusAnterior)
-    .select("id");
+    .eq("status_envio_portal", statusAnterior);
+  const { data: conciliados, error: upErr } = await (pedido.portal_protocolo === null
+    ? gravacao.is("portal_protocolo", null)
+    : gravacao.eq("portal_protocolo", pedido.portal_protocolo)
+  ).select("id");
 
   if (upErr) {
     return new Response(

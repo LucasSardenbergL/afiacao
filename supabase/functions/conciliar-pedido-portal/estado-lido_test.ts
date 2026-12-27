@@ -29,6 +29,7 @@ async function conciliar(linhasGravadas: unknown[]) {
   return {
     status: resp.status,
     texto: await resp.text(),
+    protocoloLido: patch ? new URL(patch.url).searchParams.get("portal_protocolo") : null,
     filtro: patch ? new URL(patch.url).searchParams.get("status_envio_portal") : null,
     auditou: h.chamadasForaDoGate().some((r) => r.method === "POST" && r.url.includes("pedidos_portal_tentativas")),
   };
@@ -39,6 +40,7 @@ const opcoes = { sanitizeOps: false, sanitizeResources: false };
 Deno.test({ ...opcoes, name: "pedido mudou durante a conciliação: 409, sem auditoria de sucesso", fn: async () => {
   const r = await conciliar([]);
   igual(r.filtro, "eq.indeterminado_requer_conciliacao", "grava só no estado lido");
+  igual(r.protocoloLido, "is.null", "não sobrescreve protocolo gravado no meio");
   igual(r.status, 409, r.texto);
   igual(r.texto.includes("mudou de estado durante a conciliação"), true, "marca do ramo");
   igual(r.auditou, false, "nada de sucesso registrado");

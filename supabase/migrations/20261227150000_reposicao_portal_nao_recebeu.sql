@@ -35,6 +35,9 @@ BEGIN
     RETURN jsonb_build_object('error', 'escreva como você conferiu no portal (mínimo de 10 letras)');
   END IF;
 
+  -- Trava o pedido antes de procurar a prova: a gravação de tentativa (FK) espera, ou termina e é lida abaixo.
+  PERFORM 1 FROM public.pedido_compra_sugerido p WHERE p.id = p_pedido_id FOR UPDATE;
+
   SELECT COALESCE(jsonb_path_query_first(e.doc, '$.**.protocolo ? (@ != null && @ != "")') #>> '{}', 'sem número')
     INTO v_prova
     FROM (SELECT p.portal_resposta AS doc, NULL::text AS resultado FROM public.pedido_compra_sugerido p WHERE p.id = p_pedido_id
