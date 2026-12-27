@@ -171,6 +171,7 @@ const TintContagem = lazyRota(() => import("./pages/TintContagem"));
 const TintIntegracao = lazyRota(() => import("./pages/TintIntegracao"));
 const PerformanceHub = lazyRota(() => import("./pages/PerformanceHub"));
 const VendasFerramentas = lazyRota(() => import("./pages/VendasFerramentas"));
+const PedidosWhatsapp = lazyRota(() => import("./pages/vendas/PedidosWhatsapp"));
 const Cobranca = lazyRota(() => import("./pages/Cobranca"));
 const GestaoAdmin = lazyRota(() => import("./pages/GestaoAdmin"));
 const GestaoGovernanca = lazyRota(() => import("./pages/GestaoGovernanca"));
@@ -403,6 +404,7 @@ const arvoreDeRotas = (
         <Route path="tintometrico/integracao" element={<TintIntegracao />} />
         <Route path="performance" element={<PerformanceHub />} />
         <Route path="vendas/ferramentas" element={<VendasFerramentas />} />
+        <Route path="vendas/pedidos-whatsapp" element={<PedidosWhatsapp />} />
         <Route path="cobranca" element={<Cobranca />} />
         <Route path="gestao/admin" element={<GestaoAdmin />} />
         <Route path="gestao/governanca" element={<GestaoGovernanca />} />

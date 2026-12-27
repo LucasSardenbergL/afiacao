@@ -1,0 +1,4 @@
+# Agente de pedido, fatia F1.8: a leitura da fila (public.agente_pedido_fila) e o sensor de abertura, sobre as tabelas
+# reais da F1.1 e a view real das pendentes (F1.2). 21 casos (Q1 a Q7 do plano, mais os prazos dos avisos e o contrato
+# de chaves com src/lib/agentePedido/tipos.ts). 4 controles + 15 sabotagens inline.
+db/test-agente-pedido-fila.sh 19
