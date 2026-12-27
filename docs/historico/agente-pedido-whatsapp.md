@@ -316,3 +316,33 @@ O preço é mais `incerto` em foto e mais linha pendente em pedido só com códi
 **Codex, 3ª rodada (max), de fechamento.** Tela sem achado; os seis casos fechados; nenhum P0 ou P1. Três P2 de revisão
 humana à toa, corrigidos com teste ("Codex F1.4 r3"): "4403" do nome não conta como código interno; "3 un" em comum não
 junta dois produtos distintos da foto; "PRD701" na foto é o mesmo que "PRD00701". Esta última correção não voltou ao Codex.
+
+## F1.9 — a medição da Sombra (2026-12-27)
+
+`public.agente_pedido_sombra_linhas(p_de, p_ate)` compara, linha a linha, o que o agente leu com o que virou pedido no
+Omie. O relatório semanal é `db/consultas/agente-pedido-sombra.sql`; a saúde da fila e da cota,
+`db/consultas/agente-pedido-saude.sql`. Só leitura: o app não alcança, quem lê é o `psql-ro`.
+
+**O que a produção ensinou e o plano não previa**
+
+- A linha que o app grava ao enviar não tem `order_items`, e continua `enviado` quando a gêmea da sincronização é
+  cancelada. Por isso a deduplicação vem **antes** do filtro de status, e fica a gêmea.
+- Pedido cuja gêmea ainda não sincronizou não tem o que comparar: situação `pedido_sem_itens`, fora do denominador e
+  contada no relatório (acréscimo ao plano; sem ela, o atraso da sincronização viraria erro do agente).
+- 82 de 2.332 pares (pedido, produto) em 90 dias têm o produto em mais de um item: o casamento é um a um, por item, com
+  a quantidade igual primeiro.
+- A ambiguidade olha todas as entradas, não só as do período: cortar em `p_de` esconderia a vizinha da véspera.
+
+**Limite conhecido, medido:** em 45 dias, 215 de 520 pedidos (41%) têm outro pedido do mesmo cliente, na mesma conta, a
+até dois dias. Essas entradas saem como `varios_pedidos`, fora do acerto: a amostra de 300 linhas virá mais de quem
+compra espaçado. O relatório mostra quantos pedidos e clientes ficaram de fora.
+
+- O corte do período é três dias antes da última sincronização completa das duas contas (`fin_sync_log`), não de hoje.
+
+**Revisão do Codex** (3 P1, 3 P2, 1 P3), tudo tratado. O principal: medir até "hoje − 3" contava como completo um pedido
+que ainda não tinha chegado do Omie, e isso inflava o acerto. Um item ficou parcial de propósito: na disputa cruzada entre
+linhas pendentes o casamento não é o máximo possível; o erro só rebaixa o acerto. A segunda rodada não foi pedida.
+
+**Prova:** `db/test-agente-pedido-sombra.sh`, 37 casos sob três fusos, 33 sabotagens (3 no SQL do relatório), `C` e
+`pt_BR.UTF-8`. Ela pegou dois erros meus: `LEAST` ignora nulo (sem sincronização o relatório media assim mesmo) e
+`ORDER BY 2 COLLATE "C"` não é posição, é a constante 2.
