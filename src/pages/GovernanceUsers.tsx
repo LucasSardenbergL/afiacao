@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from 'sonner';
+import { avisarMudancaPermissao, exigirAutor, registrarMudancaPermissao } from '@/lib/governanca/registro-permissao';
 import { Shield, Users, History } from 'lucide-react';
 import { RadarEmailSemanalCard } from '@/components/governanca/RadarEmailSemanalCard';
 import { DesligarFuncionarioDialog } from '@/components/governanca/DesligarFuncionarioDialog';
@@ -102,29 +103,31 @@ export default function GovernanceUsers() {
         );
       }
 
+      const autor = exigirAutor(user?.id);
+
       // Upsert commercial role
       const { error } = await supabase
         .from('commercial_roles')
         .upsert({
           user_id: userId,
           commercial_role: role,
-          assigned_by: user?.id,
+          assigned_by: autor,
           updated_at: new Date().toISOString(),
         }, { onConflict: 'user_id' });
       if (error) throw error;
 
       // Log change
-      await supabase.from('permission_change_log').insert({
+      return registrarMudancaPermissao({
         target_user_id: userId,
-        changed_by: user?.id || '',
+        changed_by: autor,
         change_type: 'commercial_role_change',
         new_value: role,
       });
     },
-    onSuccess: () => {
+    onSuccess: (registrado) => {
       queryClient.invalidateQueries({ queryKey: ['governance-employees'] });
       queryClient.invalidateQueries({ queryKey: ['governance-log'] });
-      toast.success('Perfil comercial atualizado');
+      avisarMudancaPermissao(registrado, 'Perfil comercial atualizado');
     },
     onError: (e) => toast.error('Erro: ' + e.message),
   });
