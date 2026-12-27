@@ -47,6 +47,7 @@ import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { obterSenhaPortal, redispararSeParada, solicitarRotacaoSenha } from "../_shared/sayerlack-credencial.ts";
 import { ESPERAR_LOADER_SUMIR } from "../_shared/sayerlack-portal-loader.ts";
 import { segurarWorker } from "../_shared/manter-vivo.ts";
+import { portalSayerlackFechado } from "./janela-portal.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? Deno.env.get("VITE_SUPABASE_URL")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -987,6 +988,13 @@ Deno.serve(async (req) => {
       console.log("[captura-precos] kill-switch desligado — saída limpa (cron)");
       return jsonResponse(200, { ok: false, motivo: "desligada" });
     }
+  }
+
+  // Portal desligado (sábado 12h → segunda 6h, SP): não abre navegador NEM rodada. Rodada que falha marca o item como
+  // tentado e o automático só voltaria a ele 20 h depois, já na segunda à tarde.
+  if (portalSayerlackFechado(new Date())) {
+    console.log(`[captura-precos] portal fechado — nada tentado (modo=${modo}, disparo=${disparo})`);
+    return jsonResponse(200, { ok: false, motivo: "portal_fechado" });
   }
 
   const secretsFaltando = [
