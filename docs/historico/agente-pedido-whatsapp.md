@@ -91,3 +91,33 @@ esquecesse `anon` passaria verde.
 
 **Próxima fatia que não depende do número fixo:** F0.4 (tela de venda: condição de pagamento e celular), F0.5
 (LGPD) ou F1.1 (tabelas do agente).
+
+## F1.2 — a triagem das mensagens, em SQL e agendada no banco (2026-12-26)
+
+**O que entrou.** `private.agente_pedido_triar()` dá destino a cada mensagem recebida (`eco`, `interno`, entrada
+`antiga` ou entrada para leitura) e move a entrada pelos estados da tabela de transições do plano que são da triagem:
+lease vencido, tentativas esgotadas, prazo de leitura, silêncio, agente desligado e expiração do rascunho. O cron
+`agente-pedido-triagem` chama a função a cada minuto; é SQL local, sem edge e sem `net.http_post`.
+Migration `20261226235900_agente_pedido_triagem.sql`; prova `db/test-agente-pedido-triagem.sh` (52 casos sob três fusos
+de sessão, mais 23 sabotagens). Dormente: com a configuração desligada ou ausente, nenhuma mensagem recebe destino.
+
+**Regras que o plano deixava em aberto, e como ficaram.**
+
+- **O dia da entrada `antiga` é o de chegada, não o de origem.** Pelo horário de origem, meses de histórico trazidos na
+  ativação virariam uma entrada por dia de histórico.
+- **Leases antes das mensagens, prazo depois.** A mensagem que espera na mesma rodada do terceiro lease vencido reabre a
+  entrada com três tentativas novas. O prazo roda por último, para a falha ficar à vista até a próxima mensagem.
+- **Desistir encerra a rodada.** `rodada_desde` é anulada; com a data velha, a mensagem seguinte venceria na hora.
+- **Reabrir não apaga `resultado` nem `motivo`.** Só uma leitura nova os troca (F1.6).
+- **O rascunho expira mesmo com o agente desligado.** A tabela de transições não condiciona, e sem isso ele ficaria
+  pendente para sempre.
+- **1.000 mensagens por rodada**, na ordem de chegada. A transação segura as conversas que toca, e o webhook espera por
+  elas; o histórico da ativação não pode travá-lo.
+
+**Para as próximas fatias.**
+
+- F1.6: trave a configuração antes da entrada, se precisar das duas. `private.agente_pedido_desistir` já aplica a regra
+  "falha depois de uma leitura boa mantém o resultado".
+- F1.6: reação e aviso técnico chegam como `system` sem texto nem mídia e hoje abrem entrada como qualquer mensagem.
+- F1.8 e F1.9: mensagem que chega no último minuto antes de desligar pode ficar sem destino e está fora dos intervalos
+  desligados. Contar só por intervalo a deixa de fora.
