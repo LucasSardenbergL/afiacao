@@ -429,7 +429,7 @@ export async function extrairPedido(
   // no prompt. Agora a IA transcreve cliente + itens, e o catálogo e os perfis INTEIROS (keyset,
   // fail-closed) são ranqueados aqui por relevância a cada item/cliente transcrito.
   let transcricao: Transcricao | null = null;
-  let itensTranscritos = 0; // contados ANTES de o parser descartar os ilegíveis (política `agente`)
+  let transcritos: unknown[] = []; // crus, ANTES de o parser descartar os ilegíveis (política `agente`)
   let catalogoRanqueado: ResultadoRanking<ProdutoCatalogoMinimo> | null = null;
   let perfisRanqueados: PerfilMinimo[] = [];
   // Catálogo ativo INTEIRO, lido uma vez por análise nos DOIS modos (só-imagem aqui embaixo; texto
@@ -485,7 +485,7 @@ export async function extrairPedido(
         error: "A IA não conseguiu ler o pedido nas imagens. Tente de novo ou digite o pedido.",
       });
     }
-    if (agente && extraidoP1.ok) itensTranscritos = (extraidoP1.input as { itens: unknown[] }).itens.length;
+    if (agente && extraidoP1.ok) transcritos = (extraidoP1.input as { itens: unknown[] }).itens;
     // Acima do teto RECUSA — seguir com os primeiros N seria pedido parcial com cara de completo.
     if (transcricao.itens.length > MAX_ITENS_TRANSCRITOS) {
       return falhaDaExtracao("saida_invalida", 422, {
@@ -993,7 +993,7 @@ export async function extrairPedido(
       servicos: (servicos ?? []) as LinhaServico[],
       leituraParcial: imagensRejeitadas.length > 0,
       texto: text,
-      itensTranscritos,
+      transcritos,
     });
     return { ok: true, resposta: respostaAgente };
   }

@@ -442,24 +442,75 @@ Deno.test("Codex F1.4 P0-6 e P2-9: código do serviço não é quantidade, e có
   igual((await serv({ quantity: 2, omie_codigo_servico: undefined })).classe, "pedido", "controle: não achar é resposta legítima");
 });
 
+const foto = async (itens: unknown[], input: unknown) => {
+  const { deps } = montar({
+    db: bancoAgente().db,
+    responder: (q) => ({ stop_reason: "tool_use", content: [{ type: "tool_use", name: q.tool_choice.name, input: q.tool_choice.name === "transcrever_pedido" ? { cliente: null, itens } : input }] }),
+  });
+  const r = await extrairPedido({ ...ENTRADA, texto: "", imagensBase64: [PNG_1X1] }, deps, "agente");
+  if (!r.ok) throw new Error(`recusou: ${r.falha}`);
+  return r.resposta;
+};
+
 Deno.test("Codex F1.4 P1-7: item transcrito da foto que sumiu na análise torna a leitura incerta", async () => {
-  const foto = async (itens: unknown[], input: unknown) => {
-    const { deps } = montar({
-      db: bancoAgente().db,
-      responder: (q) => ({ stop_reason: "tool_use", content: [{ type: "tool_use", name: q.tool_choice.name, input: q.tool_choice.name === "transcrever_pedido" ? { cliente: null, itens } : input }] }),
-    });
-    const r = await extrairPedido({ ...ENTRADA, texto: "", imagensBase64: [PNG_1X1] }, deps, "agente");
-    return r.ok ? r.resposta.classe : r.falha;
-  };
   const escova = { descricao: "escova", codigo: null };
-  igual(await foto([escova], lido({ products: [item()] })), "pedido", "controle");
-  igual(await foto([], lido({ classe_da_mensagem: "nao_pedido" })), "nao_pedido", "controle: foto sem item");
-  igual(await foto([escova], lido({ classe_da_mensagem: "nao_pedido" })), "incerto", "sumiu tudo");
-  igual(await foto([escova, { descricao: "lixa", codigo: null }], lido({ products: [item()] })), "incerto", "sumiu a lixa");
-  igual(await foto([escova, "ilegivel"], lido({ products: [item()] })), "incerto", "o parser descartou uma linha");
+  igual((await foto([escova], lido({ products: [item()] }))).classe, "pedido", "controle");
+  igual((await foto([], lido({ classe_da_mensagem: "nao_pedido" }))).classe, "nao_pedido", "controle: foto sem item");
+  igual((await foto([escova], lido({ classe_da_mensagem: "nao_pedido" }))).classe, "incerto", "sumiu tudo");
+  igual((await foto([escova, { descricao: "lixa", codigo: null }], lido({ products: [item()] }))).classe, "incerto", "sumiu a lixa");
+  igual((await foto([escova, "ilegivel"], lido({ products: [item()] }))).classe, "incerto", "o parser descartou uma linha");
 });
 
 Deno.test("Codex F1.4 P1-8: itens numa lista que a ferramenta não tem não somem", async () => {
   igual((await ler("3 escovas", [], { classe_da_mensagem: "nao_pedido", itens: [item()] })).classe, "incerto", "lista extra");
   igual((await ler("oi", [], { classe_da_mensagem: "nao_pedido", itens: [], preco: 1 })).classe, "nao_pedido", "controle");
+});
+
+Deno.test("Codex F1.4 r2: sem palavra do produto no trecho, o mesmo código da outra conta é candidato", async () => {
+  for (const trecho of ["3 PRD701", "3 pacotes PRD00701"]) { // "pacotes" contém "aco"
+    for (const id of ["p1", "co3"]) {
+      igual([...(await ler(trecho, [p(trecho, [id])])).linhas[0].candidatosProduto].sort(), ["co3", "p1"], `${trecho}: ${id}`);
+    }
+  }
+});
+
+Deno.test("Codex F1.4 r2: candidato perdido não desliga a proteção do número do produto", async () => {
+  const semPar = CATALOGO.splice(CATALOGO.indexOf(LIXA_COLACOR), 1);
+  try {
+    const r = await ler("2 folhas de lixa P120", [p("2 folhas de lixa P120", ["ob2", "fantasma"], 120)]);
+    igual([r.classe, r.linhas[0].candidatosProduto, r.linhas[0].quantidade, r.linhas[0].quantidadeSugerida], ["incerto", [], null, 120], "o grão virou quantidade");
+  } finally {
+    CATALOGO.push(...semPar);
+  }
+});
+
+Deno.test("Codex F1.4 r2: alternativa nula ou malformada conta como candidato perdido", async () => {
+  for (const lixo of [null, 7, {}, ""]) {
+    const r = await ler("3 escovas de aço ou de nylon", [p("3 escovas de aço ou de nylon", ["p1", lixo])]);
+    igual([r.classe, r.linhas[0].candidatosProduto], ["incerto", []], JSON.stringify(lixo));
+  }
+});
+
+Deno.test("Codex F1.4 r2: recusa com identificador que o cadastro não reconhece vale para todas", async () => {
+  const r = await ler("3 escovas. Cancela a escova PRD00701", [p("3 escovas"), p("Cancela a escova PRD00701", ["PRD00701"], 0)]);
+  igual([r.classe, ...qtds(r)], ["incerto", null, null], "a quantidade cancelada ficou firme");
+});
+
+Deno.test("Codex F1.4 r2: trechos da foto que se sobrepõem em parte são a mesma ocorrência", async () => {
+  const um = [{ descricao: "escova de aço", codigo: null }];
+  const r = await foto(um, lido({ products: [p("Quero 3 escovas"), p("3 escovas de aço")] }));
+  igual([r.classe, ...qtds(r)], ["incerto", null, null], "dobrou");
+  const duas = await foto([...um, { descricao: "folha de lixa", codigo: null }], lido({ products: [p("3 escovas de aço"), p("5 folhas de lixa", ["ob2"], 5)] }));
+  igual([duas.classe, ...qtds(duas)], ["pedido", 3, 5], "controle: linhas distintas");
+});
+
+Deno.test("Codex F1.4 r2: linha desdobrada não mascara item da foto que se perdeu", async () => {
+  const bases = lido({ products: [p("3 escovas de aço"), p("2 bases poliéster", ["co3"], 2)] });
+  const dupla = { descricao: "escova de aço + base poliéster", codigo: null };
+  igual((await foto([dupla, { descricao: "lixa P120", codigo: "PRD00010" }], bases)).classe, "incerto", "com código");
+  igual((await foto([dupla, { descricao: "lixa P120", codigo: null }], bases)).classe, "incerto", "sem código");
+  for (const ilegivel of [null, {}, { descricao: "??", codigo: null }]) igual((await foto([dupla, ilegivel], bases)).classe, "incerto", `ilegível: ${JSON.stringify(ilegivel)}`);
+  const escova = { descricao: "escova de aço", codigo: null };
+  igual((await foto([escova, escova], lido({ products: [p("3 escovas de aço")] }))).classe, "incerto", "dois itens iguais viraram um");
+  igual((await foto([dupla], bases)).classe, "pedido", "controle");
 });

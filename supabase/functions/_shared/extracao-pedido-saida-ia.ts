@@ -612,14 +612,18 @@ export interface CadastroDoAgente {
   leituraParcial: boolean;
   /** O que o cliente escreveu ("" quando mandou só foto). */
   texto: string;
-  /** Só foto: quantos itens a transcrição leu. A análise que devolve menos perdeu alguma coisa. */
-  itensTranscritos: number;
+  /** Só foto: o que a transcrição leu, com os elementos que ela não conseguiu ler. Tudo isso tem de reaparecer na análise. */
+  transcritos: readonly unknown[];
 }
 
 interface LinhaLida {
   linha: LinhaExtraidaAgente;
   /** Tudo o que a IA citou como sendo o item, válido ou não: serve só para achar contradição. */
   citados: Set<string>;
+  /** O cadastro reconheceu o item? */
+  identificada: boolean;
+  /** O trecho e o que o cadastro diz dos candidatos. */
+  evidencia: string;
   recusada: boolean;
 }
 
@@ -650,13 +654,40 @@ function linhasDaMesmaOcorrencia(lidas: readonly LinhaLida[], texto: string): Se
     }
     if (livre) continue;
     if (!achou) {
-      ocupantes.push(...fora.filter((f) => ` ${f.trecho} `.includes(` ${trecho} `)).map((f) => f.lida));
+      ocupantes.push(...fora.filter((f) => ` ${f.trecho} `.includes(` ${trecho} `) || sobrepoe(f.trecho, trecho)).map((f) => f.lida));
       fora.push({ lida, trecho });
       if (ocupantes.length === 0) continue;
     }
     for (const l of [lida, ...ocupantes]) disputadas.add(l);
   }
   return disputadas;
+}
+
+/** As palavras do fim de um são o começo do outro ("quero 3 escovas" e "3 escovas de aco"), 2 ou mais. */
+function sobrepoe(a: string, b: string): boolean {
+  const [x, y] = [a.split(" "), b.split(" ")];
+  const emenda = (p: string[], q: string[]) => {
+    for (let n = 2; n <= Math.min(p.length, q.length); n++) if (p.slice(-n).join(" ") === q.slice(0, n).join(" ")) return true;
+    return false;
+  };
+  return emenda(x, y) || emenda(y, x);
+}
+
+/** Alguma palavra (não número) da descrição está INTEIRA no trecho, no singular ou no plural? */
+function trechoNomeiaProduto(trecho: string, descricao: string): boolean {
+  const singular = (t: string) => t.length > 3 ? t.replace(/s$/, "") : t;
+  const doTrecho = new Set(termos(trecho).map(singular));
+  return termos(descricao).some((t) => !/\d/.test(t) && doTrecho.has(singular(t)));
+}
+
+/** O item transcrito da foto aparece em alguma linha? Pelo código, se ele tem um; senão, por alguma palavra. */
+function transcritoReaparece(cru: unknown, evidencias: readonly string[]): boolean {
+  const { descricao, codigo } = (cru && typeof cru === "object" ? cru : {}) as { descricao?: unknown; codigo?: unknown };
+  const juntas = evidencias.map((e) => normalizarParaBusca(e).replace(/ /g, ""));
+  const cod = normalizarParaBusca(textoDaIA(codigo) ?? "").replace(/ /g, "");
+  if (cod !== "") return juntas.some((e) => e.includes(cod));
+  // Item ilegível não tem palavra nenhuma: não reaparece, e a leitura fica incerta.
+  return termos(textoDaIA(descricao) ?? "").some((t) => juntas.some((e) => e.includes(t)));
 }
 
 /** "1.000" escrito pelo cliente e lido como 1 (ou "1.500" como 1,5): o ponto de milhar virou decimal. */
@@ -681,29 +712,26 @@ export function montarRespostaAgente(bruto: unknown, cadastro: CadastroDoAgente)
    * Os candidatos do cadastro. O mesmo produto em outra empresa entra SEMPRE, mesmo que o modelo tenha
    * devolvido um só: senão ele escolheria a empresa por omissão. "Mesmo produto" é a mesma DESCRIÇÃO, não o
    * código, que é sequência por conta (prod, 2026-12-27: 15 pares com códigos diferentes, e 373 códigos
-   * iguais em produtos diferentes). Quando o cliente só deu o código, os produtos que o têm entram todos.
+   * iguais em produtos diferentes). Mas se o trecho não NOMEIA o produto ("3 PRD701"), o mesmo código na outra
+   * empresa é tão provável quanto ele, e entra também.
    */
-  const candidatosDe = (citados: ReadonlySet<string>, trecho: string): ProdutoDoAgente[] => {
-    const validos = cadastro.mostrados.filter((p) => citados.has(p.id));
-    const perdeu = validos.length < citados.size; // id que o catálogo não tem
-    if (perdeu) duvida = true;
-    const trechoNorm = normalizarParaBusca(trecho);
+  const candidatosDe = (ids: readonly unknown[], trecho: string): { candidatos: ProdutoDoAgente[]; perdeu: boolean } => {
+    const lidos = new Set(ids.map((v) => typeof v === "string" ? v.trim() : v));
+    const validos = cadastro.mostrados.filter((p) => lidos.has(p.id));
+    const perdeu = validos.length < lidos.size; // id que o catálogo não tem, ou que nem é id
     const todos = new Map<string, ProdutoDoAgente>();
     for (const p of validos) {
       todos.set(p.id, p);
       const descricao = normalizarParaBusca(p.descricao ?? "");
       const codigo = compacto(p.codigo);
-      const soPeloCodigo = codigo !== "" && compacto(trecho).includes(codigo) &&
-        !termos(descricao).some((t) => !/\d/.test(t) && trechoNorm.includes(t));
+      const soPeloCodigo = codigo !== "" && !trechoNomeiaProduto(trecho, descricao);
       for (const q of cadastro.catalogo) {
         if (q.account === p.account) continue;
         const mesmaDescricao = descricao !== "" && normalizarParaBusca(q.descricao ?? "") === descricao;
         if (mesmaDescricao || (soPeloCodigo && compacto(q.codigo) === codigo)) todos.set(q.id, q);
       }
     }
-    // Uma alternativa se perdeu e sobrou uma só: o banco a daria por resolvida. Fica sem candidato, à vista.
-    if (perdeu && todos.size === 1) return [];
-    return [...todos.values()].sort((a, b) => posicao(a) - posicao(b));
+    return { candidatos: [...todos.values()].sort((a, b) => posicao(a) - posicao(b)), perdeu };
   };
 
   const lidas: LinhaLida[] = [];
@@ -717,10 +745,12 @@ export function montarRespostaAgente(bruto: unknown, cadastro: CadastroDoAgente)
       const citados = new Set((Array.isArray(cru) ? cru : [cru]).filter((v) => v !== undefined && v !== null).map((v) => String(v).trim()));
 
       let candidatos: ProdutoDoAgente[] = [];
+      let perdeu = false;
       let servico: CadastroDoAgente["servicos"][number] | undefined;
       if (tipo === "produto") {
-        if (Array.isArray(cru)) candidatos = candidatosDe(citados, trecho);
-        else duvida = true;
+        if (Array.isArray(cru)) ({ candidatos, perdeu } = candidatosDe(cru, trecho));
+        else perdeu = true;
+        if (perdeu) duvida = true;
       } else {
         const codigo = numeroFinito(cru);
         servico = codigo === null ? undefined : cadastro.servicos.find((s) => s.omie_codigo_servico === codigo);
@@ -740,11 +770,14 @@ export function montarRespostaAgente(bruto: unknown, cadastro: CadastroDoAgente)
         !alvos.some((p) => quantidadeEcoaProduto(quantidade, p));
       lidas.push({
         citados: new Set([...citados, ...candidatos.map((p) => p.id)]),
+        identificada: candidatos.length > 0 || servico !== undefined,
+        evidencia: [trecho, ...candidatos.map((p) => `${p.codigo} ${p.descricao}`), servico?.descricao ?? ""].join(" "),
         recusada,
         linha: {
           tipo,
           trecho,
-          candidatosProduto: candidatos.map((p) => p.id),
+          // Uma alternativa se perdeu e sobrou uma só: o banco a daria por resolvida. Sai sem candidato, à vista.
+          candidatosProduto: perdeu && candidatos.length === 1 ? [] : candidatos.map((p) => p.id),
           servicoId: servico?.id ?? null,
           quantidade: firme ? quantidade : null,
           quantidadeSugerida: firme ? null : quantidade,
@@ -754,12 +787,12 @@ export function montarRespostaAgente(bruto: unknown, cadastro: CadastroDoAgente)
   }
 
   // Contradição ("3 escovas… não manda a escova") ou a mesma ocorrência lida em duas linhas: nenhuma some, e
-  // nenhuma fica com quantidade firme. Recusa que não diz de QUÊ vale para todas do tipo.
+  // nenhuma fica com quantidade firme. Recusa de item que o cadastro não reconhece vale para todas do tipo.
   const contraditas = linhasDaMesmaOcorrencia(lidas, cadastro.texto);
   for (const r of lidas.filter((l) => l.recusada)) {
     for (const l of lidas) {
       if (l.linha.tipo !== r.linha.tipo) continue;
-      if (r.citados.size === 0 || [...r.citados].some((id) => l.citados.has(id))) contraditas.add(l);
+      if (!r.identificada || [...r.citados].some((id) => l.citados.has(id))) contraditas.add(l);
     }
   }
   for (const { linha } of contraditas) {
@@ -769,7 +802,8 @@ export function montarRespostaAgente(bruto: unknown, cadastro: CadastroDoAgente)
   }
 
   const linhas = lidas.map((l) => l.linha);
-  if (linhas.length < cadastro.itensTranscritos) duvida = true;
+  const evidencias = lidas.map((l) => l.evidencia);
+  if (linhas.length < cadastro.transcritos.length || !cadastro.transcritos.every((t) => transcritoReaparece(t, evidencias))) duvida = true;
   const declarada = CLASSES_ENTRADA.find((c) => c === saida.classe_da_mensagem) ?? "incerto";
   const contradiz = declarada === "nao_pedido" ? linhas.length > 0 : linhas.length === 0;
   return { classe: duvida || contradiz ? "incerto" : declarada, linhas };

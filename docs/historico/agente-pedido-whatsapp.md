@@ -255,7 +255,7 @@ núcleo, a política separa-se da `tela` no prompt (`montarSystemBlocksAgente`),
 campo de preço, empresa, cliente nem sugestão) e na saída (`montarRespostaAgente`). Leituras, ranking, transcrição de
 foto e chamada à IA são os mesmos. Nada a chama ainda: quem chama é a F1.6. `VERSAO` `v1.28-politica-agente`.
 
-**Prova.** 32 testes novos, vistos falhando antes; 25 sabotagens vermelhas com controle verde. A caracterização da tela
+**Prova.** 38 testes novos, vistos falhando antes; 31 sabotagens vermelhas com controle verde. A caracterização da tela
 passou sem edição, e o prompt da tela tem o SHA-256 medido na `main` pinado (`prompt_tela_continua_byte_a_byte`),
 porque as regras de código e embalagem agora são um trecho compartilhado.
 
@@ -287,3 +287,12 @@ texto é mil para o cliente e 1 para o `Number`; candidato inválido que some fa
 - Foto recusada pelo núcleo só aparece como `incerto`: `p_midia_parcial` não a enxerga.
 - Com texto **e** foto, os candidatos saem só do texto ("segue o pedido" + foto da lista não traz candidato nenhum e as
   linhas ficam sem produto). É o comportamento da tela, herdado. Só foto funciona, porque transcreve antes.
+
+**Codex, 2ª rodada (max).** Tela sem achado (70 combinações comparadas com a base). Agente: 5 P0 e 1 P1, dois deles
+criados pelas correções da 1ª. Todos fechados com teste ("Codex F1.4 r2"):
+- código sem nenhuma palavra do produto no trecho ("3 PRD701") traz também o mesmo código da outra empresa;
+- candidato perdido, inclusive `null` na lista, esvazia só a saída, e a proteção "120 é o grão" continua valendo;
+- recusa cujo identificador o cadastro não reconhece anula a quantidade de todas as linhas do tipo;
+- na foto, trechos que se emendam contam como a mesma ocorrência, e cada item transcrito tem de reaparecer na análise.
+
+O preço é mais `incerto` em foto e mais linha pendente em pedido só com código. A Sombra mede quanto.
