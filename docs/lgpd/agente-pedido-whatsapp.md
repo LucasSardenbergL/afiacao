@@ -3,10 +3,11 @@
 Tarefa F0.5 do plano `docs/superpowers/plans/2026-12-25-agente-pedido-whatsapp-f0-f1.md`. Autoridade: §7 da spec
 `docs/superpowers/specs/2026-12-24-agente-pedido-venda-whatsapp-design.md`. Levantado em **2026-12-26**.
 
-**Situação: PENDENTE da confirmação do founder (§8). Sem ela, a F1.10 (ligar a Sombra) não liga.**
+**Situação em 2026-12-26: operadores e base legal confirmados pelo founder (§8). Falta conferir se o treino da
+ElevenLabs está desligado na conta. Enquanto isso estiver pendente, a F1.10 (ligar a Sombra) não liga.**
 
-- A base legal aqui é **proposta**. Quem decide é o founder, com apoio jurídico se quiser. Este documento não é
-  parecer jurídico.
+- A base legal foi **proposta** aqui e aprovada pelo founder, sem parecer jurídico registrado. Este documento não
+  é parecer jurídico.
 - **[código]** = conferido no repositório, com arquivo e linha. **[banco]** = conferido em produção por `psql-ro`,
   só contagem ou estrutura. **[desenho]** = está na spec ou no plano e **ainda não existe**.
 - Termo de fornecedor só entra com a página oficial e a data da consulta (§5). O que não foi achado é lacuna.
@@ -144,7 +145,7 @@ Suboperadores publicados: Anthropic em <https://trust.anthropic.com/subprocessor
 <https://compliance.elevenlabs.io/subprocessors>. Qual deles trata a transcrição de áudio: não achei.
 Termos mudam: reler antes da F1.10 se passar de 90 dias, ou se mudar o modelo, o plano ou o fornecedor.
 
-## 6. Base legal PROPOSTA
+## 6. Base legal proposta (aprovada pelo founder em 2026-12-26)
 
 | Situação | Proposta | Porquê |
 |---|---|---|
@@ -176,7 +177,7 @@ Cenário: híbrido, base em produção com funcionalidade nova. Prioridade suger
 | **L4** | Pedido de parada sem prazo nem justificativa escrita | arts. 15, 16 e 18, § 2º | Proposta: guardar enquanto o canal existir, como prova da oposição, e escrever isso | Não impede a Sombra |
 | **L5** | Retenção legal não alcança o bruto | art. 7º, VI | Aceitar por escrito, ou copiar o conteúdo antes do expurgo quando houver retenção | Não impede; 0 casos |
 | **L6** | Contrato de dados da 360dialog não lido; termos de Supabase e Lovable não consultados | arts. 37 e 39 | Ler os três contratos e completar a §3.3 | Recomendo antes da F1.10 |
-| **L7** | Não há registro de operadores, encarregado nem aviso de privacidade no repositório | arts. 9º, 37 e 41 | Se existirem fora, apontar aqui. Se não, escrever ao menos o aviso: quem lê a mensagem, para quê, por quanto tempo e com quem falar. E dizer qual empresa responde pelo número | Aviso: recomendo antes da F1.10 |
+| **L7** | Não há registro de operadores, encarregado nem aviso de privacidade no repositório, e o founder confirmou que não mantém nenhum fora dele | arts. 9º, 37 e 41 | Escrever ao menos o aviso: quem lê a mensagem, para quê, por quanto tempo e com quem falar. E dizer qual empresa responde pelo número | Aviso: recomendo antes da F1.10 |
 | **L8** | Dado sensível ou de terceiro pode chegar em foto ou áudio | arts. 6º, III, e 11 | Não há filtro possível antes da leitura. Reduz-se com prazo curto e sem copiar para log | Aceitar por escrito |
 | **L9** | Transferência ao exterior: o contrato da Anthropic não traz cláusulas brasileiras | arts. 33 a 36; Res. ANPD 19/2024 | Pergunta para o jurídico: qual mecanismo vale para a Anthropic | Recomendo antes da F1.10 |
 | **L10** | Pedido do titular (ver, corrigir, apagar) sem caminho escrito para o WhatsApp | arts. 18 e 19 | Um canal e um passo a passo, que podem ser manuais | Não impede a Sombra |
@@ -192,11 +193,15 @@ imagem. Pergunta para o jurídico; reavaliar na F2, quando o agente deixar de s�
 
 ## 8. Confirmação do founder
 
+Respondido pelo founder no chat da sessão da F0.5.
+
 | Pergunta | Resposta | Data |
 |---|---|---|
-| Aprova Anthropic e ElevenLabs como operadores deste fluxo? | **pendente** | — |
-| O treino da ElevenLabs está desligado na conta? | **pendente** | — |
-| Aprova a base legal proposta na §6? | **pendente** | — |
-| Mantém registro de operadores, contrato ou aviso de privacidade fora do repositório? | **pendente** | — |
+| Aprova Anthropic e ElevenLabs como operadores deste fluxo? | **Sim, as duas** | 2026-12-26 |
+| Aprova a base legal proposta na §6? | **Sim** | 2026-12-26 |
+| O treino da ElevenLabs está desligado na conta? | **PENDENTE**: o founder não sabe como está | perguntado em 2026-12-26 |
+| Mantém registro de operadores, contrato ou aviso de privacidade fora do repositório? | **Não** | 2026-12-26 |
 
-A F1.10 confere esta tabela. "Pendente" em qualquer uma das três primeiras linhas = não liga.
+**A F1.10 confere esta tabela.** Enquanto a linha do treino estiver pendente, não liga. Para fechá-la: entrar na
+conta da ElevenLabs que é dona da chave usada pelo app, abrir *Terms and privacy* → *Data use*, deixar *Improve the
+models for everyone* desligado e registrar aqui a data. Se a conta for Enterprise, registrar isso no lugar.
