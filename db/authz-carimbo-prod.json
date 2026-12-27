@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-27T19:25:26.744Z",
-  "sourceHead": "f625cbd6255cc55726694178085fad995dda1721",
+  "medidoEm": "2026-12-27T19:43:46.908Z",
+  "sourceHead": "0217dad09e40aef90745d690f687206272bf75e7",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -56,49 +56,12 @@
     },
     "corpo": {
       "script": "deriva:corpo:prod",
-      "exit": 1,
-      "resumo": "deriva-corpo — 6 divergência(s) em prod (6 SEM_PAR) — ver as linhas ❌",
-      "denominador": "🔎 deriva-corpo — 828 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@c337bfea8 (fetch ok) · prod 2026-12-27 19:26:56.006161Z",
+      "exit": 0,
+      "resumo": "✅ deriva-corpo — 831 identidade(s) batem com o repo (759 em dia, 59 só cosméticas, 12 aceitas na baseline) e 41 aposentada(s) estão ausentes",
+      "denominador": "🔎 deriva-corpo — 831 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@42296e4cf (fetch ok) · prod 2026-12-27 19:44:31.044497Z",
       "contratoFingerprint": "bcc45f8609da8d2e88d5c0e5afdce2c848a8d43e016a54d6e71ed657c6508ff5",
       "auditorFingerprint": "97a4c7b0b831b8171f3e55868b5368c48fd3fdb5174a054402537b73b977ea50",
-      "achados": [
-        {
-          "id": "2021f7353ac34cf8",
-          "linha": "❌ [SEM_PAR] gerar_pedidos_sugeridos_ciclo(text,date): corpo que nenhuma das 42 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261226010000_reposicao_motor_nota_recebida_nao_conta.sql (xmin 20779149)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
-        },
-        {
-          "id": "b4d90b86d40e0fc7",
-          "linha": "❌ [SEM_PAR] envio_portal_lock_candidatos(integer): corpo que nenhuma das 7 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261226000000_reposicao_portal_em_envio_conta_a_caminho.sql (xmin 20778882)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
-        },
-        {
-          "id": "73d4470937104ab8",
-          "linha": "❌ [SEM_PAR] envio_portal_claim_ids(bigint[]): corpo que nenhuma das 4 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261226000000_reposicao_portal_em_envio_conta_a_caminho.sql (xmin 20778882)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
-        },
-        {
-          "id": "ffcf3066a21353af",
-          "linha": "❌ [SEM_PAR] gerar_pedidos_oportunidade_ciclo(text,date,text[]): corpo que nenhuma das 10 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261224130000_oportunidade_gatilho_recesso_e_evento_com_sku.sql (xmin 20779149)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
-        },
-        {
-          "id": "5b19db421661dd2e",
-          "linha": "❌ [SEM_PAR] sayerlack_importar_pedido_portal(text,date,numeric,jsonb,uuid,text,timestamp with time zone): corpo que nenhuma das 1 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261116130000_sayerlack_cancelado_antes_do_pedido.sql (xmin 20778882)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
-        },
-        {
-          "id": "43cfa3ccdc85d3e3",
-          "linha": "❌ [SEM_PAR] reposicao_falha_recomprada(bigint[]): corpo que nenhuma das 3 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261224233000_reposicao_falha_recomprada_disparo_sem_desfecho.sql (xmin 20778882)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
-        }
-      ]
+      "achados": []
     }
   }
 }
