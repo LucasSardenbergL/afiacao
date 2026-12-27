@@ -25,7 +25,7 @@
 // Precisão > recall (money-path, princípio 1): melhor o vendedor escolher entre duas latas do que o
 // pedido nascer com a embalagem errada.
 
-import { escolherContaPorQuantidade } from "./escolha-conta.ts";
+import { escolherContaPorQuantidade } from "./extracao-pedido-escolha-conta.ts";
 
 export interface CandidatoCatalogo {
   id: string;

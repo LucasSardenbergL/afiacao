@@ -6,7 +6,7 @@
 // vazia, não falha; (3) as buscas correm em PARALELO; (4) o teto de concorrência é respeitado e a
 // ordem do resultado é a da entrada.
 import { buscarClienteOmie, buscarClientesOmie, consolidarBuscaOmie } from "./clientes-omie.ts";
-import { mapearComTeto } from "./concorrencia.ts";
+import { mapearComTeto } from "../_shared/extracao-pedido-concorrencia.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   const ja = JSON.stringify(a), jb = JSON.stringify(b);

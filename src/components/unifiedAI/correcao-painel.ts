@@ -80,7 +80,7 @@ function quantidadeDaIA(q: unknown): number | null {
 /**
  * #4413 P0-3 (decisão do Lucas): "2 lixas grão 120" lido como 120. Quantidade IGUAL a um número do
  * código ou da descrição do produto ESCOLHIDO mantém o selo "conferir", decida a IA o que decidir.
- * Espelho de `quantidadeEcoaProduto` da edge (`analyze-unified-order/saida-ia.ts`): o front o aplica
+ * Espelho de `quantidadeEcoaProduto` da edge (`_shared/extracao-pedido-saida-ia.ts`): o front o aplica
  * também porque o produto muda aqui (troca, candidato) e porque o Publish pode chegar antes da edge.
  */
 export function quantidadeEcoaProduto(
@@ -164,7 +164,7 @@ export function trocarProduto(item: ItemPainelProduto, prod: Product): ItemPaine
 
 /**
  * Chave de "MESMO produto" entre as contas: código E descrição normalizados — a mesma régua de
- * `chaveDeProduto` da edge (`analyze-unified-order/variantes.ts`): o `codigo` é sequência POR CONTA e,
+ * `chaveDeProduto` da edge (`_shared/extracao-pedido-variantes.ts`): o `codigo` é sequência POR CONTA e,
  * sozinho, juntava produtos diferentes (PRD03206 é lixa numa conta e base poliéster na outra).
  */
 export function chaveDoProdutoNasContas(p: { codigo?: string | null; descricao?: string | null }): string {
