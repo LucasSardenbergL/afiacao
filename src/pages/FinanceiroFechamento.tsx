@@ -12,6 +12,7 @@ import {
 } from '@/services/financeiroV2Service';
 import { triggerFinanceiroSync } from '@/services/financeiroService';
 import { supabase } from '@/integrations/supabase/client';
+import { useAuth } from '@/contexts/AuthContext';
 import { toast } from 'sonner';
 import { AuditTrailDrawer } from '@/components/financeiro/AuditTrailDrawer';
 import { parsePostgresFinanceiroError } from '@/lib/financeiro/error-handler';
@@ -43,7 +44,11 @@ const statusConfig: Record<string, { label: string; color: string; icon: LucideI
   reaberto: { label: 'Reaberto', color: 'bg-status-error-bg text-status-error', icon: Unlock },
 };
 
+const avisarHistorico = () => toast.warning('A ação foi feita, mas não entrou no histórico', { description: 'O registro em Log falhou. A trilha em Audit continua gravada.' });
+
 const FinanceiroFechamento = () => {
+  // Só master fecha o mês (founder, 2026-12-27). Quem barra é a RLS; aqui a tela não oferece o que o banco recusaria.
+  const { isMaster } = useAuth();
   const navigate = useNavigate();
   const [company, setCompany] = useState<Company | 'all'>('all');
   const [ano, setAno] = useState(new Date().getFullYear());
@@ -96,9 +101,10 @@ const FinanceiroFechamento = () => {
     try {
       // First recalculate DRE for this month
       const aviso = avisoMesesPulados(await triggerFinanceiroSync('calcular_dre', [co], { ano, meses: [mes] }));
-      await criarFechamento(co, ano, mes);
+      const { historicoGravado } = await criarFechamento(co, ano, mes);
       toast.success(`Fechamento ${mesesNome[mes - 1]}/${ano} criado para ${COMPANIES[co].shortName}`);
       if (aviso) toast.warning('O DRE deste mês não foi recalculado', { description: aviso });
+      if (!historicoGravado) avisarHistorico();
       await load();
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Erro desconhecido';
@@ -122,8 +128,9 @@ const FinanceiroFechamento = () => {
     }
     setActing(true);
     try {
-      await atualizarFechamento(id, acao, detalhes);
+      const { historicoGravado } = await atualizarFechamento(id, acao, detalhes);
       toast.success(`Ação "${acao}" executada com sucesso`);
+      if (!historicoGravado) avisarHistorico();
       await load();
     } catch (e) {
       const parsed = parsePostgresFinanceiroError(e);
@@ -181,6 +188,9 @@ const FinanceiroFechamento = () => {
           <p className="text-sm text-muted-foreground mt-1">
             Controle de fechamento com aprovação, versionamento e audit trail
           </p>
+          {!isMaster && (
+            <p className="text-xs text-muted-foreground mt-1">Só o master pode iniciar, fechar, aprovar ou reabrir um mês.</p>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <Select value={String(ano)} onValueChange={v => setAno(Number(v))}>
@@ -259,25 +269,25 @@ const FinanceiroFechamento = () => {
                             <p className="text-[10px] text-muted-foreground">v{fech.versao}</p>
                           )}
                           <div className="flex flex-col gap-1">
-                            {(fech.status === 'aberto' || fech.status === 'reaberto') && (
+                            {isMaster && (fech.status === 'aberto' || fech.status === 'reaberto') && (
                               <Button size="sm" variant="outline" className="text-[10px] h-6"
                                 onClick={() => handleAcao(fech.id, 'revisar')} disabled={acting}>
                                 <Eye className="w-3 h-3 mr-1" /> Revisar
                               </Button>
                             )}
-                            {fech.status === 'em_revisao' && (
+                            {isMaster && fech.status === 'em_revisao' && (
                               <Button size="sm" variant="outline" className="text-[10px] h-6"
                                 onClick={() => handleAcao(fech.id, 'fechar')} disabled={acting}>
                                 <Lock className="w-3 h-3 mr-1" /> Fechar
                               </Button>
                             )}
-                            {aguardaAprovacao && (
+                            {isMaster && aguardaAprovacao && (
                               <Button size="sm" variant="outline" className="text-[10px] h-6"
                                 onClick={() => handleAcao(fech.id, 'aprovar')} disabled={acting}>
                                 <ShieldCheck className="w-3 h-3 mr-1" /> Aprovar
                               </Button>
                             )}
-                            {fech.status === 'fechado' && (
+                            {isMaster && fech.status === 'fechado' && (
                               <Button size="sm" variant="ghost" className="text-[10px] h-6 text-status-error"
                                 onClick={() => {
                                   if (motivoReabertura || confirm('Confirma reabertura?')) {
@@ -304,6 +314,8 @@ const FinanceiroFechamento = () => {
                             </Button>
                           </div>
                         </>
+                      ) : !isFuture && !isMaster ? (
+                        <span className="text-[10px] text-muted-foreground">Não iniciado</span>
                       ) : !isFuture ? (
                         <Button size="sm" variant="outline" className="text-[10px] h-6"
                           onClick={() => handleCriar(co, mes)} disabled={acting}>

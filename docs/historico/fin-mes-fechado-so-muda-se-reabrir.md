@@ -48,3 +48,10 @@ Prova: `db/test-fin-mes-fechado-resultado.sh`.
 
 Em 2026-12-26 ninguém conseguia fechar mês pela tela: `fin_fechamentos` não tinha policy de INSERT e `fin_permissoes` estava vazia
 (0 fechamentos em produção). A regra só passa a proteger quando alguém puder fechar; quem pode é decisão do founder.
+
+## Quem fecha: só o master (founder, 2026-12-27)
+
+A migration `20261227190000_fin_fechamento_so_master.sql` dá ao master o ciclo inteiro (iniciar, revisar, fechar, aprovar, reabrir) e a mais
+ninguém. Reabrir entra porque destrava o resultado. As marcas `pode_fechar_mes`, `pode_aprovar_fechamento` e `pode_reabrir_fechamento` de
+`fin_permissoes` deixam de dar acesso; a tabela estava vazia. O histórico da tela (`fin_fechamento_log`) também não tinha policy de INSERT e o
+serviço ignorava o erro: a ação passaria e o registro sumiria calado. Prova: `db/test-fin-fechamento-so-master.sh`.
