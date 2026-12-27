@@ -12,7 +12,7 @@ import {
   resumirRun,
   montarInsertPreco,
   exigirCondicao,
-  skusComResiduoPossivel,
+  skusComResiduo,
   podePersistirRun,
   escolherGrupoSpike,
   diaSaoPaulo,
@@ -341,7 +341,16 @@ describe('montarInsertPreco', () => {
       run_id: 'run-123',
       observacao: null,
       criado_por: 'edge:sayerlack-captura-precos',
+      sku_portal: 'WP01.3900QT',
+      condicao_portal: null,
     });
+  });
+
+  it('item avulso não grava com status ok (o motor o leria como preço de embalagem) nem com conta não provada', () => {
+    const l: LeituraEmbalagem = { sku_portal: 'A.1', resultado: 'ok', preco: 10, fonte: 'portal_capturado_ok', detalhe: null };
+    expect(montarInsertPreco(l, { ...ctx, modo: 'sem_preco' })?.status).toBe('item_avulso');
+    expect(montarInsertPreco({ ...l, fonte: 'portal_capturado_parcial' }, { ...ctx, modo: 'sem_preco' })).toBeNull();
+    expect(montarInsertPreco(l, { ...ctx, modo: 'full' })?.status).toBe('ok');
   });
 
   it('leitura parcial → observacao carrega o detalhe', () => {
@@ -418,12 +427,15 @@ describe('item de pedido sem preço (modo sem_preco)', () => {
       .toMatchObject({ sku_portal: 'FLA.1.00L5', condicao_portal: '000 - TESTE' });
     expect(montarInsertPreco(ok, { empresa: 'OBEN', skuCodigoOmie: '1', runId: 'r' })?.condicao_portal).toBeNull();
   });
-  it('só rodada que não provou rascunho vazio pode ter deixado resíduo', () => {
-    expect(skusComResiduoPossivel([
-      { linhas_finais_portal: 0, alvo_skus_portal: ['LIMPO'] },
-      { linhas_finais_portal: null, alvo_skus_portal: ['a.1', 'A.1', ''] },
-      { linhas_finais_portal: 1, alvo_skus_portal: ['B.2'] },
-      { linhas_finais_portal: null, alvo_skus_portal: null },
-    ])).toEqual(['A.1', 'B.2']);
+});
+
+describe('skusComResiduo', () => {
+  const run = (dia: number, linhas: number | null, residuo: string[] | null) =>
+    ({ iniciado_em: `2026-12-${dia}T10:00:00Z`, linhas_finais_portal: linhas, residuo_skus_portal: residuo });
+  it('junta o que as rodadas deixaram até a última que viu o rascunho vazio', () => {
+    expect(skusComResiduo([run(10, 1, ['ANTIGO']), run(12, 1, ['B.2']), run(11, 0, null), run(13, null, ['a.1', 'A.1', ''])])).toEqual(['A.1', 'B.2']);
+  });
+  it('rodada que parou no rascunho de uma pessoa não vira dona dele', () => {
+    expect(skusComResiduo([run(12, null, null)])).toEqual([]);
   });
 });

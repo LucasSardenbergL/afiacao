@@ -394,7 +394,8 @@ export default async ({ page, context }) => {
     const erroLogicoPreSubmit =
       tipo === 'LOGIN_FAILED' || tipo === 'PASSWORD_CHANGE_REQUIRED'
       || tipo === 'CLIENTE_NOT_FOUND' || tipo === 'SKU_NOT_FOUND'
-      || tipo === 'GRUPO_LEADTIME_MISMATCH' || tipo === 'LOTE_MINIMO_PORTAL';
+      || tipo === 'GRUPO_LEADTIME_MISMATCH' || tipo === 'LOTE_MINIMO_PORTAL'
+      || tipo === 'GRADE_COM_LINHA_A_MAIS';
 
     if (data.success === true) {
       ok = true;
@@ -1357,6 +1358,16 @@ export default async ({ page, context }) => {
     var scrapeDebug = { ok: scrape.ok, motivo: scrape.motivo || null, przIdx: scrape.przIdx, idx: scrape.idx || {}, headers: scrape.headers || [], amostra: scrape.amostra || [] };
     trace.push({ step: 'scrape_datatable', n: (scrape.rows || []).length, przIdx: scrape.przIdx, idx: scrape.idx || {}, skus_identificados: (scrape.rows || []).filter(function(r){ return !!r.sku_portal; }).length, t: Date.now() - t0 });
     var linhasPortal = scrape.rows || [];
+
+    // Linha que este pedido não digitou (rascunho de alguém, ou sobra da leitura de preço): efetivar compraria o que
+    // ninguém aprovou. Para ANTES do clique. Nos envios de ago a dez/2026 a grade sempre teve o número de itens do pedido.
+    if (scrape.ok && linhasPortal.length > items.length) {
+      trace.push({ step: 'grade_com_linha_a_mais', linhas: linhasPortal.length, itens: items.length, t: Date.now() - t0 });
+      return {
+        data: { success: false, erro: 'O pedido no portal tem ' + linhasPortal.length + ' linhas e o aprovado tem ' + items.length + '. Nada foi enviado. Limpe o pedido em digitação no portal e reenvie.', erroTipo: 'GRADE_COM_LINHA_A_MAIS', trace: trace },
+        type: 'application/json',
+      };
+    }
 
     // === Condição de pagamento que o PORTAL aplicou (D-1, 2026-11-07) — SÓ LEITURA, nenhum clique ===
     // O pedido do app vai ao Omie com a condição real do contrato, não com o "000 À Vista" fixo. Lê o texto da opção

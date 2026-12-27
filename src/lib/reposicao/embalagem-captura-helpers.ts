@@ -256,9 +256,11 @@ export interface InsertPreco {
 // PrecoEmbalagemDialog (o leitor useEmbalagemConsulta é o mesmo).
 export function montarInsertPreco(
   l: LeituraEmbalagem,
-  ctx: { empresa: string; skuCodigoOmie: string; runId: string; condicao?: string | null },
+  ctx: { empresa: string; skuCodigoOmie: string; runId: string; condicao?: string | null; modo?: ModoCaptura },
 ): InsertPreco | null {
   if (l.resultado !== 'ok' || l.fonte == null) return null;
+  // Item avulso só recebe preço com a conta provada, e o status próprio o deixa fora da troca de embalagem do motor.
+  if (ctx.modo === 'sem_preco' && l.fonte !== 'portal_capturado_ok') return null;
   if (!(typeof l.preco === 'number' && Number.isFinite(l.preco) && l.preco > 0)) return null;
   return {
     // case-trap: esta tabela usa 'oben' minúsculo (≠ sku_fornecedor_externo 'OBEN')
@@ -269,7 +271,7 @@ export function montarInsertPreco(
     moeda: 'BRL',
     preco_tipo: 'liquido',
     fonte: l.fonte,
-    status: 'ok',
+    status: ctx.modo === 'sem_preco' ? 'item_avulso' : 'ok',
     run_id: ctx.runId,
     observacao: l.detalhe,
     criado_por: 'edge:sayerlack-captura-precos',
@@ -296,18 +298,20 @@ export function exigirCondicao(l: LeituraEmbalagem, condicao: string | null | un
   };
 }
 
-export interface RunComAlvo {
+export interface RunComResiduo {
+  iniciado_em: string;
   linhas_finais_portal: number | null;
-  alvo_skus_portal: string[] | null;
+  residuo_skus_portal: string[] | null;
 }
 
-// Itens de rodadas nossas que NÃO provaram ter deixado o rascunho vazio: só eles podem ser resíduo nosso. Rodada que
-// terminou com 0 linhas não deixou nada, então um item dela no rascunho é de outra pessoa.
-export function skusComResiduoPossivel(runs: RunComAlvo[]): string[] {
+// Linhas que rodadas nossas abriram e não provaram ter removido. A rodada mais nova que viu o rascunho vazio encerra a
+// conta: dali para trás nada nosso sobrou, e um item daqueles no rascunho é de outra pessoa.
+export function skusComResiduo(runs: RunComResiduo[]): string[] {
   const saida = new Set<string>();
-  for (const r of runs) {
-    if (r.linhas_finais_portal === 0) continue;
-    for (const s of r.alvo_skus_portal ?? []) {
+  const doMaisNovo = [...runs].sort((a, b) => Date.parse(b.iniciado_em) - Date.parse(a.iniciado_em));
+  for (const r of doMaisNovo) {
+    if (r.linhas_finais_portal === 0) break;
+    for (const s of r.residuo_skus_portal ?? []) {
       const t = String(s ?? '').trim().toUpperCase();
       if (t) saida.add(t);
     }

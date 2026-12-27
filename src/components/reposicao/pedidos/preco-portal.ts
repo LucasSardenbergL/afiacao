@@ -24,9 +24,29 @@ export function notaPrecoPortal(item: ItemPreco): NotaPreco | null {
   };
 }
 
-/** O motivo só existe em item de pedido do portal: é ele que diz se a busca se aplica. */
-export function temItemParaBuscar(itens: readonly ItemPreco[]): boolean {
-  return itens.some((i) => i.preco_unitario == null && !!i.preco_portal_motivo);
+/** Vale pelo pedido e pelo preço ausente, não pelo motivo: se a gravação do motivo falhar, o botão continua lá. */
+export function temItemParaBuscar(
+  pedido: { empresa: string; fornecedor_nome: string | null } | null,
+  itens: readonly Pick<ItemPreco, 'preco_unitario'>[],
+): boolean {
+  if (!pedido || pedido.empresa !== 'OBEN' || !/sayerlack/i.test(pedido.fornecedor_nome ?? '')) return false;
+  return itens.some((i) => i.preco_unitario == null);
+}
+
+/** Itens que a pessoa viu sem preço (e não digitou um) e que ganharam preço depois: ela ainda não conferiu o valor. */
+export function precosQueChegaram(
+  vistos: readonly { id: number; preco_unitario: number | null }[],
+  digitados: Readonly<Record<number, number>>,
+  atuais: readonly { id: number; preco_unitario: number | null }[],
+): number[] {
+  const agora = new Map(atuais.map((a) => [a.id, a.preco_unitario]));
+  return vistos.filter((v) => v.preco_unitario == null && digitados[v.id] === undefined && agora.get(v.id) != null).map((v) => v.id);
+}
+
+export async function lerPrecosDoPedido(pedidoId: number): Promise<{ id: number; preco_unitario: number | null }[]> {
+  const { data, error } = await supabase.from('pedido_compra_item').select('id, preco_unitario').eq('pedido_id', pedidoId).order('id');
+  if (error) throw error;
+  return data ?? [];
 }
 
 const RECUSAS: Record<string, string> = {
@@ -34,21 +54,23 @@ const RECUSAS: Record<string, string> = {
   envio_em_curso: 'Há um pedido sendo enviado ao portal agora. Tente de novo quando ele terminar.',
 };
 
-export type ResultadoBusca = { comPreco: number; semPreco: number };
+export type ResultadoBusca = { comPreco: number; semPreco: number; leituraFalhou: boolean };
 
 export function lerRespostaBusca(data: unknown): ResultadoBusca {
   const r = (data ?? {}) as {
     ok?: boolean; motivo?: string; erro?: string | null; aplicado?: { com_preco?: number; sem_preco?: number } | null;
   };
-  // Leitura que falhou ainda leva o motivo a cada item: a tela mostra o resultado, não um erro genérico.
+  // Leitura que falhou ainda leva o motivo a cada item: a tela mostra as contagens E diz que a leitura falhou.
   if (r.aplicado && typeof r.aplicado.com_preco === 'number' && typeof r.aplicado.sem_preco === 'number') {
-    return { comPreco: r.aplicado.com_preco, semPreco: r.aplicado.sem_preco };
+    return { comPreco: r.aplicado.com_preco, semPreco: r.aplicado.sem_preco, leituraFalhou: r.ok === false };
   }
   throw new Error((r.motivo && RECUSAS[r.motivo]) || r.motivo || r.erro || 'A busca no portal não rodou.');
 }
 
-export async function buscarPrecoNoPortal(): Promise<ResultadoBusca> {
-  const { data, error } = await supabase.functions.invoke('sayerlack-captura-precos', { body: { modo: 'sem_preco' } });
+export async function buscarPrecoNoPortal(pedidoId: number): Promise<ResultadoBusca> {
+  const { data, error } = await supabase.functions.invoke('sayerlack-captura-precos', {
+    body: { modo: 'sem_preco', pedido_id: pedidoId },
+  });
   if (error) throw error;
   return lerRespostaBusca(data);
 }

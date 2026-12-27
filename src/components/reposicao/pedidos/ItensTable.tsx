@@ -140,7 +140,8 @@ export function ItensTable({
                 (temComprometido ? ` − ${qtdEstoque(Number(comprometido))} vendido` : '') +
                 (temCodigoAntigo ? ` + ${qtdEstoque(Number(codigoAntigo))} do código antigo` : '')
               : null;
-            const notaPreco = notaPrecoPortal(l);
+            // A nota fala do preço GRAVADO: com outro valor digitado e ainda não salvo, ela atribuiria ao portal o que a pessoa pôs.
+            const notaPreco = l.preco_unitario == null || l._preco === Number(l.preco_unitario) ? notaPrecoPortal(l) : null;
             return (
             <TableRow key={l.id} data-state={selecionados.has(l.id) ? 'selected' : undefined}>
               {podeEditar && (

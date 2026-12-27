@@ -43,11 +43,19 @@ describe('edge sayerlack-captura-precos: condição de pagamento e item de pedid
     expect(codigo).toContain("var selCond = document.querySelector('#condicoes_pagamento');");
     expect(codigo).not.toMatch(/selCond\.(value|selectedIndex|dispatchEvent|click)/);
   });
-  it('não abre o portal com envio de pedido em curso, e fila ilegível também para', () => {
-    const guarda = codigo.indexOf('"enviando_portal", "pendente_envio_portal", "erro_retentavel"');
-    expect(guarda).toBeGreaterThan(0);
-    expect(guarda).toBeLessThan(codigo.indexOf('https://chrome.browserless.io'));
-    expect(codigo).toMatch(/if \(envioErr\) return jsonResponse\(500/);
+  it('reserva o portal no banco antes de abrir, e sem reserva não abre', () => {
+    const reserva = codigo.indexOf('rpc("reposicao_captura_portal_reservar"');
+    expect(reserva).toBeGreaterThan(0);
+    expect(reserva).toBeLessThan(codigo.indexOf('https://chrome.browserless.io'));
+    expect(codigo).toMatch(/if \(reservaErr\) return jsonResponse\(500/);
+    expect(codigo).toMatch(/if \(!r\.run_id\) return jsonResponse\(200, \{ ok: false/);
+  });
+  it('no item avulso, linha achada no rascunho só é limpa com autoria provada', () => {
+    expect(codigo).toContain('...(modo === "sem_preco" ? [] : alvo.filter(');
+    expect(codigo.match(/linhaAberta = item\.sku_portal;/g)).toHaveLength(1);
+    // Todo cancelamento provado dentro do laço encerra a autoria.
+    expect(codigo.match(/await exigirCancelamento\(i, '[a-z0-9_]+'\);\s*linhaAberta = null;/g)).toHaveLength(3);
+    expect(codigo.match(/await exigirCancelamento\(i, /g)).toHaveLength(3);
   });
   it('modo desconhecido é recusado, nunca vira captura completa', () => {
     expect(codigo).toMatch(/body\.modo !== "sem_preco"\) \{\s*return jsonResponse\(400/);

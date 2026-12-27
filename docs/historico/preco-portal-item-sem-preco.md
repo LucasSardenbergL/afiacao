@@ -15,7 +15,15 @@ O motor usa o CMC do Omie e, sem ele, a média das compras recebidas. Item nunca
 - Falha do gatilho vira aviso, nunca derruba a geração do pedido.
 - Automático 10 min depois de cada geração, e só se houver item a buscar. Item tentado nas últimas 20 h espera; o botão no pedido não espera.
 - Rodada de item avulso não conta como a captura mensal.
-- Limpeza de rascunho só reconhece como nosso o item de rodada que não provou ter terminado com o rascunho vazio.
+- Rascunho do portal só é limpo com autoria provada: a rodada grava o item que abriu e não provou ter removido (`residuo_skus_portal`). Qualquer outra linha é de uma pessoa, e a busca para.
+- O preço do portal já é o cobrado: a promoção do ciclo não desconta de novo (antes, o valor dependia da ordem entre leitura e promoção).
+
+## O que a revisão independente (Codex) mudou
+- **Leitura e envio se excluem no banco.** A consulta à fila antes de abrir o portal deixava uma janela em que uma aprovação entrava com a linha da leitura aberta. Agora as duas reservas usam a mesma trava: o envio espera a próxima retentativa (15 min).
+- **O envio para se a grade tiver linha a mais** (`GRADE_COM_LINHA_A_MAIS`, edge de envio v1.22). Nos 167 envios medidos a grade sempre teve o número de itens do pedido.
+- Leitura avulsa entra com `status='item_avulso'`: o motor usa só `ok` na troca de embalagem.
+- Leitura mais nova em outra condição aposenta as antigas.
+- A tela não aprova item que ganhou preço depois de aberta sem a pessoa conferir.
 
 ## Limite conhecido
-A busca não abre o portal com envio na fila. O contrário (alguém aprovar um pedido durante os segundos em que a linha está aberta) continua possível, como já era na captura mensal.
+Se alguém trocar o código do portal de um item depois que o preço entrou, o pedido mantém o preço do código antigo até a próxima geração (de 2 em 2 horas durante o dia).

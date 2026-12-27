@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/integrations/supabase/client', () => ({ supabase: {} }));
 
-import { lerRespostaBusca, notaPrecoPortal, temItemParaBuscar } from '../preco-portal';
+import { lerRespostaBusca, notaPrecoPortal, precosQueChegaram, temItemParaBuscar } from '../preco-portal';
 
 const item = (p: Partial<Parameters<typeof notaPrecoPortal>[0]> = {}) => ({
   preco_unitario: 12.5,
@@ -32,16 +32,33 @@ describe('notaPrecoPortal', () => {
 });
 
 describe('temItemParaBuscar', () => {
-  it('só com item sem preço que seja do portal', () => {
-    expect(temItemParaBuscar([item()])).toBe(false);
-    expect(temItemParaBuscar([item({ preco_unitario: null })])).toBe(false);
-    expect(temItemParaBuscar([item(), item({ preco_unitario: null, preco_portal_motivo: 'x' })])).toBe(true);
+  const pedido = { empresa: 'OBEN', fornecedor_nome: 'FORN SAYERLACK' };
+  it('com item sem preço em pedido do portal, tenha ou não motivo gravado', () => {
+    expect(temItemParaBuscar(pedido, [item()])).toBe(false);
+    expect(temItemParaBuscar(pedido, [item(), item({ preco_unitario: null })])).toBe(true);
+  });
+  it('fora do portal o botão não aparece', () => {
+    const semPreco = [item({ preco_unitario: null })];
+    expect(temItemParaBuscar({ ...pedido, empresa: 'COLACOR' }, semPreco)).toBe(false);
+    expect(temItemParaBuscar({ ...pedido, fornecedor_nome: 'OUTRO' }, semPreco)).toBe(false);
+    expect(temItemParaBuscar(null, semPreco)).toBe(false);
+  });
+});
+
+describe('precosQueChegaram', () => {
+  const vistos = [{ id: 1, preco_unitario: null }, { id: 2, preco_unitario: null }, { id: 3, preco_unitario: 5 }];
+  it('só o item visto sem preço, não digitado, que agora tem preço', () => {
+    const atuais = [{ id: 1, preco_unitario: 9 }, { id: 2, preco_unitario: 9 }, { id: 3, preco_unitario: 6 }];
+    expect(precosQueChegaram(vistos, { 2: 8 }, atuais)).toEqual([1]);
+  });
+  it('continua sem preço, ou sumiu: nada chegou', () => {
+    expect(precosQueChegaram(vistos, {}, [{ id: 1, preco_unitario: null }])).toEqual([]);
   });
 });
 
 describe('lerRespostaBusca', () => {
   it('leitura que falhou ainda conta quem ficou sem preço', () => {
-    expect(lerRespostaBusca({ ok: false, aplicado: { com_preco: 0, sem_preco: 1 } })).toEqual({ comPreco: 0, semPreco: 1 });
+    expect(lerRespostaBusca({ ok: false, aplicado: { com_preco: 0, sem_preco: 1 } })).toEqual({ comPreco: 0, semPreco: 1, leituraFalhou: true });
   });
   it('recusa conhecida vira frase; resposta vazia não vira sucesso', () => {
     expect(() => lerRespostaBusca({ ok: false, motivo: 'envio_em_curso' })).toThrow('sendo enviado ao portal');

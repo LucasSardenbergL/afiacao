@@ -33,7 +33,7 @@ export const respostaSonda = criarRespostaSonda("enviar-pedido-portal-sayerlack"
  * v1.20: login e Novo Pedido esperam o div#loader do portal sair de cima antes do clique.
  */
 // v1.21: só anotações de tipo (erros do build-errors.log do Lovable). O JavaScript gerado do index.ts é idêntico ao da anterior.
-export const VERSAO = "v1.21-so-tipos";
+export const VERSAO = "v1.22-grade-sem-linha-a-mais";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

@@ -29,13 +29,13 @@ import {
   montarInsertPreco,
   condicaoLida,
   exigirCondicao,
-  skusComResiduoPossivel,
+  skusComResiduo,
   podePersistirRun,
   escolherGrupoSpike,
   type CapturaItemBruto,
   type LeituraEmbalagem,
   type RunResumo,
-  type RunComAlvo,
+  type RunComResiduo,
   type ModoCaptura,
   type InsertPreco,
   classificarLinhasRascunho,
@@ -298,6 +298,7 @@ export default async ({ page, context }) => {
 
   const runFlow = async () => {
     const itens = [];
+    let linhaAberta = null; // item aberto por ESTA rodada e ainda sem prova de remoção
     const naoProcessados = [];
     let headersVistos = [];
    try {
@@ -634,6 +635,7 @@ export default async ({ page, context }) => {
         trace.push({ step: 'incluir_indisponivel_abort', item_index: i, t: Date.now() - t0 });
         break;
       }
+      linhaAberta = item.sku_portal;
       await sleep(2000);
 
       // select2 do item (fallback de ID dinâmico, mesmo padrão da edge de envio)
@@ -649,6 +651,7 @@ export default async ({ page, context }) => {
       const select2Ok = await page.waitForSelector(select2Sel, { timeout: budgetFor('item-' + i + '-select2', 10_000, { minMs: 1_000 }) }).then(() => true).catch(() => false);
       if (!select2Ok) {
         await exigirCancelamento(i, 'select2_indisponivel');
+        linhaAberta = null;
         itens.push({ sku_portal: item.sku_portal, achado: false, motivo_nao_achado: 'select2_item_indisponivel', cancelamento_ok: true });
         continue;
       }
@@ -697,6 +700,7 @@ export default async ({ page, context }) => {
         await page.keyboard.press('Escape').catch(() => null);
         await sleep(300);
         await exigirCancelamento(i, 'nao_encontrado');
+        linhaAberta = null;
         itens.push({ sku_portal: item.sku_portal, achado: false, motivo_nao_achado: escolha.msg || (escolha.n_opcoes > 0 ? 'sem_opcao_exata (' + escolha.n_opcoes + ' parciais)' : 'nenhum_resultado_select2'), cancelamento_ok: true });
         continue;
       }
@@ -726,6 +730,7 @@ export default async ({ page, context }) => {
 
       // Cancelamento é PROVA (Codex P0): sem comprovação, aborta o run.
       await exigirCancelamento(i, 'pos_leitura');
+      linhaAberta = null;
 
       itens.push({
         sku_portal: item.sku_portal,
@@ -751,6 +756,7 @@ export default async ({ page, context }) => {
         itens,
         itens_nao_processados: naoProcessados,
         linhas_finais: linhasFinais,
+        linha_aberta: linhaAberta,
         headers: headersVistos,
         durationMs: Date.now() - t0,
         trace,
@@ -778,6 +784,7 @@ export default async ({ page, context }) => {
         itens,
         itens_nao_processados: pendentes,
         linhas_finais: linhasFinaisErr,
+        linha_aberta: linhaAberta,
         elapsedMs: Date.now() - t0,
         trace,
       },
@@ -798,6 +805,8 @@ interface BrowserlessData {
   itens?: CapturaItemBruto[];
   itens_nao_processados?: string[];
   linhas_finais?: number | null;
+  /** Item que a rodada abriu e não provou ter removido: a única autoria que autoriza limpar o rascunho depois. */
+  linha_aberta?: string | null;
   headers?: string[];
   trace?: unknown[];
   [key: string]: unknown;
@@ -966,6 +975,11 @@ Deno.serve(async (req) => {
         : "manual";
   const empresa = typeof body.empresa === "string" && body.empresa ? String(body.empresa).toLowerCase() : "oben";
   if (modo === "sem_preco" && empresa !== "oben") return jsonResponse(400, { ok: false, erro: "sem_preco só existe na oben" });
+  // Botão da tela: só os itens do pedido aberto. Sem pedido (cron) = todos.
+  if (body.pedido_id !== undefined && !(modo === "sem_preco" && Number.isSafeInteger(body.pedido_id) && Number(body.pedido_id) > 0)) {
+    return jsonResponse(400, { ok: false, erro: "pedido_id inválido (inteiro, só no modo sem_preco)" });
+  }
+  const pedidoIds = body.pedido_id === undefined ? null : [Number(body.pedido_id)];
   const criadoPor = auth.via === "cron" ? "cron" : auth.via === "staff" ? (auth.userId ?? "staff") : "service_role";
 
   const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
@@ -1007,7 +1021,7 @@ Deno.serve(async (req) => {
   const desde = new Date(Date.now() - 40 * 24 * 3600 * 1000).toISOString();
   const { data: runsRecentes, error: runsErr } = await supabase
     .from("sku_preco_captura_run")
-    .select("status, iniciado_em, modo, linhas_finais_portal, alvo_skus_portal")
+    .select("status, iniciado_em, modo, linhas_finais_portal, residuo_skus_portal")
     .eq("empresa", empresa)
     .gte("iniciado_em", desde);
   if (runsErr) return jsonResponse(500, { ok: false, erro: `run-log indisponível: ${runsErr.message}` });
@@ -1015,18 +1029,6 @@ Deno.serve(async (req) => {
   if (!decisao.executa) {
     console.log(`[captura-precos] guard barrou o run: ${decisao.motivo} (disparo=${disparo})`);
     return jsonResponse(200, { ok: false, motivo: decisao.motivo });
-  }
-
-  // O rascunho do portal é do USUÁRIO, e o envio de pedido usa o mesmo: linha nossa aberta na hora em que ele monta o
-  // pedido entraria na compra. Com envio em curso ou na fila, a busca espera a próxima rodada. Ilegível = não roda.
-  if (modo === "sem_preco") {
-    const { data: emEnvio, error: envioErr } = await supabase
-      .from("pedido_compra_sugerido")
-      .select("id")
-      .in("status_envio_portal", ["enviando_portal", "pendente_envio_portal", "erro_retentavel"])
-      .limit(1);
-    if (envioErr) return jsonResponse(500, { ok: false, erro: `fila de envio ilegível: ${envioErr.message}` });
-    if ((emEnvio ?? []).length > 0) return jsonResponse(200, { ok: false, motivo: "envio_em_curso" });
   }
 
   // Alvo: grupos ativos de embalagem (empresa minúscula) + de-para do portal
@@ -1073,10 +1075,11 @@ Deno.serve(async (req) => {
     sku_portal: portalPorOmie.get(String(e.sku_codigo_omie)) ?? null,
   }));
   // Capturado ANTES do filtro de spike: a auto-limpeza de rascunho reconhece
-  // resíduo de qualquer grupo do mapa, não só do grupo deste run.
+  // resíduo de qualquer grupo do mapa, não só do grupo deste run. No item avulso só vale a autoria provada: ele roda
+  // várias vezes ao dia, e linha de embalagem no rascunho pode ser de alguém montando pedido.
   const todosSkusPortal = [...new Set([
-    ...alvo.filter((a) => a.sku_portal).map((a) => a.sku_portal!),
-    ...skusComResiduoPossivel((runsRecentes ?? []) as RunComAlvo[]),
+    ...(modo === "sem_preco" ? [] : alvo.filter((a) => a.sku_portal).map((a) => a.sku_portal!)),
+    ...skusComResiduo((runsRecentes ?? []) as RunComResiduo[]),
   ])];
 
   if (modo === "spike") {
@@ -1088,14 +1091,14 @@ Deno.serve(async (req) => {
   }
   if (modo === "sem_preco") {
     const { data: semPreco, error: semPrecoErr } = await supabase
-      .rpc("reposicao_sem_preco_portal_skus", { p_automatico: disparo === "cron" });
+      .rpc("reposicao_sem_preco_portal_skus", { p_automatico: disparo === "cron", p_pedido_ids: pedidoIds });
     if (semPrecoErr) return jsonResponse(500, { ok: false, erro: `itens sem preço ilegíveis: ${semPrecoErr.message}` });
     alvo = ((semPreco ?? []) as { sku_codigo_omie: string; sku_portal: string }[])
       .slice(0, MAX_ITENS_SEM_PRECO)
       .map((s) => ({ grupo_id: null, sku_codigo_omie: String(s.sku_codigo_omie), sku_portal: String(s.sku_portal) }));
     if (alvo.length === 0) {
       // Nada a ler, mas pode haver preço já lido (ou motivo) que o item ainda não tem.
-      const { data: aplicado, error: aplicarErr } = await supabase.rpc("reposicao_aplicar_preco_portal");
+      const { data: aplicado, error: aplicarErr } = await supabase.rpc("reposicao_aplicar_preco_portal", { p_pedido_ids: pedidoIds });
       if (aplicarErr) return jsonResponse(500, { ok: false, erro: `preço não levado ao pedido: ${aplicarErr.message}` });
       return jsonResponse(200, { ok: true, motivo: "nada_a_buscar", aplicado });
     }
@@ -1135,23 +1138,37 @@ Deno.serve(async (req) => {
   }
 
   // Cria o run (o lock do guard lê este registro; running órfão expira pela janela).
-  const { data: runRow, error: runErr } = await supabase
-    .from("sku_preco_captura_run")
-    .insert({
-      empresa,
-      disparo,
-      modo,
-      status: "running",
-      total_alvo: alvo.length,
-      criado_por: criadoPor,
-      alvo_skus_portal: comDepara.map((a) => a.sku_portal),
-    })
-    .select("id")
-    .single();
-  if (runErr || !runRow) {
-    return jsonResponse(500, { ok: false, erro: `falha ao criar run: ${runErr?.message ?? "sem id"}` });
+  // O item avulso reserva o portal no banco, na mesma trava do envio de pedido: o rascunho do portal é um só, e linha
+  // aberta para ler preço entraria na compra. Quem reserva primeiro faz o outro esperar.
+  let runId: string;
+  if (modo === "sem_preco") {
+    const { data: reserva, error: reservaErr } = await supabase.rpc("reposicao_captura_portal_reservar", {
+      p_disparo: disparo,
+      p_total: alvo.length,
+      p_criado_por: criadoPor,
+    });
+    const r = (reserva ?? {}) as { run_id?: string; motivo?: string };
+    if (reservaErr) return jsonResponse(500, { ok: false, erro: `portal não reservado: ${reservaErr.message}` });
+    if (!r.run_id) return jsonResponse(200, { ok: false, motivo: r.motivo ?? "portal_nao_reservado" });
+    runId = r.run_id;
+  } else {
+    const { data: runRow, error: runErr } = await supabase
+      .from("sku_preco_captura_run")
+      .insert({
+        empresa,
+        disparo,
+        modo,
+        status: "running",
+        total_alvo: alvo.length,
+        criado_por: criadoPor,
+      })
+      .select("id")
+      .single();
+    if (runErr || !runRow) {
+      return jsonResponse(500, { ok: false, erro: `falha ao criar run: ${runErr?.message ?? "sem id"}` });
+    }
+    runId = String((runRow as { id: string }).id);
   }
-  const runId = String((runRow as { id: string }).id);
   console.log(`[captura-precos] run ${runId} iniciado: modo=${modo} disparo=${disparo} alvo=${alvo.length} (${comDepara.length} com de-para)`);
 
   const processar = async (): Promise<Response> => {
@@ -1248,7 +1265,7 @@ Deno.serve(async (req) => {
         detalhe: leitura.detalhe,
         condicao_portal: condicaoLida(bruto?.condicao_raw),
       });
-      const insert = montarInsertPreco(leitura, { empresa, skuCodigoOmie: a.sku_codigo_omie, runId, condicao: bruto?.condicao_raw });
+      const insert = montarInsertPreco(leitura, { empresa, skuCodigoOmie: a.sku_codigo_omie, runId, condicao: bruto?.condicao_raw, modo });
       if (insert) insertsPreco.push(insert);
     }
     for (const a of semDepara) {
@@ -1314,7 +1331,7 @@ Deno.serve(async (req) => {
     // Leva o preço lido ao item do pedido — e, a quem não foi lido, o motivo. Roda mesmo sem preço gravado.
     let aplicado: unknown = null;
     if (modo === "sem_preco") {
-      const { data, error: aplicarErr } = await supabase.rpc("reposicao_aplicar_preco_portal");
+      const { data, error: aplicarErr } = await supabase.rpc("reposicao_aplicar_preco_portal", { p_pedido_ids: pedidoIds });
       if (aplicarErr) {
         erroFinal = `${erroFinal ? erroFinal + " | " : ""}preço não levado ao pedido: ${aplicarErr.message}`;
         resumo = { ...resumo, status: "falha" };
@@ -1361,6 +1378,7 @@ Deno.serve(async (req) => {
         evidencia_url: evidencia.path,
         erro: erroFinal,
         linhas_finais_portal: typeof envelope.linhas_finais === "number" ? envelope.linhas_finais : null,
+        residuo_skus_portal: envelope.linhas_finais !== 0 && envelope.linha_aberta ? [envelope.linha_aberta] : null,
       })
       .eq("id", runId);
     if (updErr) {
