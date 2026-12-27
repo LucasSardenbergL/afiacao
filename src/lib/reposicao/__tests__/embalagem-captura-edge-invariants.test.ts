@@ -63,3 +63,20 @@ describe('edge sayerlack-captura-precos: condição de pagamento e item de pedid
     expect(codigo).toContain('if (modo === "sem_preco") leitura = exigirCondicao(leitura, bruto.condicao_raw);');
   });
 });
+
+// A espera curta do automático reconhece a queda do portal pelo TEXTO que a edge grava. Mudou o texto de um lado só,
+// o item volta calado a esperar 20 h.
+describe('edge sayerlack-captura-precos: a queda do portal que o banco reconhece', () => {
+  const codigo = readFileSync(EDGE, 'utf8');
+  const migration = readFileSync(
+    resolve(process.cwd(), 'supabase/migrations/20261227220000_preco_portal_espera_falha_do_portal.sql'), 'utf8');
+  it.each(['sem retorno do browser', 'não processado'])('motivo do item "%s"', (texto) => {
+    expect(codigo).toMatch(new RegExp(`detalhe: [^\\n]*["\`]${texto}`));
+    expect(migration).toContain(`LIKE '${texto}%'`);
+  });
+  it('motivo da rodada: começa pelo tipo do erro', () => {
+    expect(migration).toContain("'^(EXCEPTION|NAVIGATION_FAILED|BUDGET_EXHAUSTED|browserless)'");
+    for (const tipo of ["'EXCEPTION'", "'NAVIGATION_FAILED'", "'BUDGET_EXHAUSTED'", '`browserless ']) expect(codigo).toContain(tipo);
+    expect(codigo).toContain('`${envelope.erroTipo ?? "ERRO"}: ${envelope.erro ?? "sem detalhe"}`');
+  });
+});
