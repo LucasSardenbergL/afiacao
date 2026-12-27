@@ -224,12 +224,12 @@ describe('codigosDaLinha', () => {
 });
 
 describe('juros separados das parcelas de empréstimo', () => {
-  const det = (juros: unknown) => ({ parcelas_divida: { juros } });
-  it('soma só meses fechados e ignora snapshot antigo ou valor ilegível', () => {
+  const det = (juros: number) => ({ parcelas_divida: { juros } });
+  it('soma só meses fechados e ignora snapshot antigo', () => {
     const rows = [
       { mes: 1, detalhamento: det(200) },
       { mes: 2, detalhamento: {} },
-      { mes: 3, detalhamento: det('9') },
+      { mes: 3 },
       { mes: 4, detalhamento: det(50.5) },
       { mes: 5, detalhamento: det(999) },
     ];

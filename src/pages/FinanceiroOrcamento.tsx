@@ -222,6 +222,11 @@ const FinanceiroOrcamento = () => {
     },
   });
 
+  const jurosSeparados = useMemo(() => ({
+    ano: jurosSeparadosNoDRE(dre, mesesFechadosArr),
+    anoAnterior: jurosSeparadosNoDRE(dreAnoAnterior, mesesFechadosArr),
+  }), [dre, dreAnoAnterior, mesesFechadosArr]);
+
   const drillResult = useMemo(() => {
     if (!expandedLinha || !drillBaseQuery.data) return null;
     const fl = forecast.linhas.find(l => l.dre_linha === expandedLinha);
@@ -237,20 +242,22 @@ const FinanceiroOrcamento = () => {
       realizadoSnapshot: fl.realizado_fechado,
       forecastRestante: fl.forecast_restante,
       varianciaAnual: fl.variancia,
-      jurosSeparados: {
-        ano: jurosSeparadosNoDRE(dre, mesesFechadosArr),
-        anoAnterior: jurosSeparadosNoDRE(dreAnoAnterior, mesesFechadosArr),
-      },
+      jurosSeparados,
     });
-  }, [expandedLinha, drillBaseQuery.data, forecast.linhas, company, ano, mesesFechadosArr, dre, dreAnoAnterior]);
+  }, [expandedLinha, drillBaseQuery.data, forecast.linhas, company, ano, mesesFechadosArr, jurosSeparados]);
 
   // ── Drill v2: lente "Por fornecedor·cliente" (só em linhas puras) ──
   const [drillLente, setDrillLente] = useState<'categoria' | 'entidade'>('categoria');
   useEffect(() => { setDrillLente('categoria'); }, [expandedLinha]);
 
   const entidadeInfo = useMemo(
-    () => (expandedLinha ? entidadeDaLinha(expandedLinha) : null),
-    [expandedLinha],
+    () => {
+      if (!expandedLinha) return null;
+      // Os juros separados não têm fornecedor atribuído: sem eles a concentração sairia errada.
+      if (expandedLinha === 'despesas_financeiras' && (jurosSeparados.ano !== 0 || jurosSeparados.anoAnterior !== 0)) return null;
+      return entidadeDaLinha(expandedLinha);
+    },
+    [expandedLinha, jurosSeparados],
   );
 
   const drillCodigos = useMemo(() => {

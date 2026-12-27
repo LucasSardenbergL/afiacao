@@ -133,3 +133,14 @@ describe('lerComposicaoDespesas', () => {
     expect(() => lerComposicaoDespesas([1], 'c')).toThrow('c: esperava objeto, veio array');
   });
 });
+
+describe('parcelas_divida (v1.37)', () => {
+  const base = { receitas: {}, despesas: {} };
+  it('os juros separados sobrevivem à leitura; ausente continua ausente', () => {
+    expect(lerDetalhamentoDre({ ...base, parcelas_divida: { juros: 200, separadas: 1 } }, 'd').parcelas_divida).toEqual({ juros: 200 });
+    expect(lerDetalhamentoDre(base, 'd')).not.toHaveProperty('parcelas_divida');
+  });
+  it('juros ilegíveis lançam em vez de virar zero', () => {
+    expect(() => lerDetalhamentoDre({ ...base, parcelas_divida: { juros: 'x' } }, 'd')).toThrow(/juros/);
+  });
+});

@@ -14,11 +14,11 @@ const igual = (a: unknown, b: unknown, msg = "valor") => conferir(a, b, msg);
 const P = (o: Partial<ParcelaCadastrada> = {}): ParcelaCadastrada => ({
   vencimento: "2026-03-28", amortizacaoCent: 80_000, jurosCent: 20_000, totalCent: 100_000, estimada: false, foraDoCp: false, ...o,
 });
-const T = (o: Partial<TituloEmprestimo> = {}): TituloEmprestimo => ({ codigo: 1, vencimento: "2026-03-28", valorCent: 100_000, veto: null, ...o });
+const T = (o: Partial<TituloEmprestimo> = {}): TituloEmprestimo => ({ codigo: 1, vencimento: "2026-03-28", emissao: "2026-03-01", valorCent: 100_000, veto: null, ...o });
 const motivo = (a: Abertura | undefined) => (a?.tipo === "pendente" ? a.motivo : a?.tipo);
 
 Deno.test("casamento único separa principal e juros", () => {
-  igual(abrirParcelas([T()], [P()]).get(1), { tipo: "separar", principalCent: 80_000, jurosCent: 20_000, totalCent: 100_000, vencimento: "2026-03-28" });
+  igual(abrirParcelas([T()], [P()]).get(1), { tipo: "separar", principalCent: 80_000, jurosCent: 20_000, totalCent: 100_000, vencimento: "2026-03-28", emissao: "2026-03-01" });
 });
 
 Deno.test("vencimento: 7 dias de diferença casam, 8 não", () => {
@@ -68,17 +68,17 @@ Deno.test("dívida declarada fora do contas a pagar não explica título nenhum"
 });
 
 Deno.test("separarValorDoMes: só abre com valor, documento, vencimento e baixa conferindo", () => {
-  const a: Abertura = { tipo: "separar", principalCent: 80_000, jurosCent: 20_000, totalCent: 100_000, vencimento: "2026-03-28" };
-  const ok = { valor: 1000, documento: 1000, vencimento: "2026-03-28", baixaConfere: true };
+  const a: Abertura = { tipo: "separar", principalCent: 80_000, jurosCent: 20_000, totalCent: 100_000, vencimento: "2026-03-28", emissao: "2026-03-01" };
+  const ok = { valor: 1000, documento: 1000, vencimento: "2026-03-28", emissao: "2026-03-01", baixaConfere: true };
   const r = novoResumoParcelasDivida();
   igual(separarValorDoMes(a, ok, r), { principal: 800, juros: 200 });
-  for (const troca of [{ valor: 500 }, { valor: 1015 }, { vencimento: "2026-04-28" }, { documento: 1000.01 }, { documento: null }, { baixaConfere: false }]) {
+  for (const troca of [{ valor: 500 }, { valor: 1015 }, { vencimento: "2026-04-28" }, { emissao: "2026-04-01" }, { emissao: null }, { documento: 1000.01 }, { documento: null }, { baixaConfere: false }]) {
     igual(separarValorDoMes(a, { ...ok, ...troca }, r), null, JSON.stringify(troca));
   }
   igual(separarValorDoMes(undefined, ok, r), null);
   igual(r, {
     contrato: "parcelas-divida-v1", separadas: 1, principal: 800, juros: 200,
-    pendentes: { valor_do_mes_difere: 2, titulo_mudou_na_leitura: 3, baixa_nao_confere: 1, sem_parcela_cadastrada: 1 },
+    pendentes: { valor_do_mes_difere: 2, titulo_mudou_na_leitura: 5, baixa_nao_confere: 1, sem_parcela_cadastrada: 1 },
   });
 });
 

@@ -157,14 +157,13 @@ const COMPONENTE_JUROS = 'juros_parcelas_divida';
  * do Omie continua `fora_dre` no mapa, então o drill por categoria não os enxerga: lê do próprio snapshot.
  */
 export function jurosSeparadosNoDRE(
-  rows: ReadonlyArray<{ mes: number; detalhamento?: unknown }>,
+  rows: ReadonlyArray<{ mes: number; detalhamento?: { parcelas_divida?: { juros: number } } }>,
   mesesFechados: readonly number[],
 ): number {
   let total = 0;
   for (const r of rows) {
     if (!mesesFechados.includes(r.mes)) continue;
-    const juros = (r.detalhamento as { parcelas_divida?: { juros?: unknown } } | null | undefined)?.parcelas_divida?.juros;
-    if (typeof juros === 'number' && Number.isFinite(juros)) total += juros;
+    total += r.detalhamento?.parcelas_divida?.juros ?? 0; // snapshot anterior à v1.37 não separava: nada a somar
   }
   return round2(total);
 }

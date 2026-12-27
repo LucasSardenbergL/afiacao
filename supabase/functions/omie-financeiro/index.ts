@@ -2293,7 +2293,7 @@ async function calcularDRE(
   // código → cada título cai no mês da baixa quando há baixa, senão no mês do vencimento.
   // Sem o ramo baixa-no-mês, título pago atrasado (venc anterior, baixa neste mês) sumiria.
   const SEL_CR = "valor_documento, valor_recebido, data_recebimento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento, status_titulo";
-  const SEL_CP = "valor_documento, valor_pago, data_pagamento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento, status_titulo";
+  const SEL_CP = "valor_documento, valor_pago, data_pagamento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento, status_titulo, data_emissao";
   const ST_CR = ["RECEBIDO", "PARCIAL", "LIQUIDADO"];
   const ST_CP = ["PAGO", "PARCIAL", "LIQUIDADO"];
   // Paginadas com teto (titulos-dre.ts): o select único daqui capava em 1.000 linhas EM SILÊNCIO.
@@ -2325,7 +2325,7 @@ async function calcularDRE(
     if (regime === "competencia") {
       return await buscarTitulosCompetencia(dbTitulos, {
         ...periodo, tabela: "fin_contas_pagar",
-        select: "valor_documento, valor_pago, data_pagamento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento",
+        select: "valor_documento, valor_pago, data_pagamento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento, data_emissao",
       });
     }
     const data = await buscarTitulosCaixa(dbTitulos, {
@@ -2448,6 +2448,7 @@ async function calcularDRE(
         valor: val,
         documento: row.valor_documento,
         vencimento: row.data_vencimento,
+        emissao: row.data_emissao,
         baixaConfere: regime === "competencia" || baixaIntegralCP.has(codLanc),
       }, parcelasDivida);
       if (partes) {

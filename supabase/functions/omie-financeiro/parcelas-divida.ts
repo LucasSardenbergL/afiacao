@@ -29,6 +29,7 @@ export type MotivoPendente =
   | "juros_zerados"
   | "divida_fora_do_cp"
   | "titulo_ausente_no_omie"
+  | "fornecedor_desconhecido"
   | "emprestimo_entre_empresas"
   | "titulo_mudou_na_leitura"
   | "valor_do_mes_difere"
@@ -47,13 +48,14 @@ export type ParcelaCadastrada = {
 export type TituloEmprestimo = {
   codigo: number;
   vencimento: string;
+  emissao: string | null;
   valorCent: number;
   /** Motivo do próprio título que impede abrir. Ele segue contando para a ambiguidade dos outros. */
   veto: MotivoPendente | null;
 };
 
 export type Abertura =
-  | { tipo: "separar"; principalCent: number; jurosCent: number; totalCent: number; vencimento: string }
+  | { tipo: "separar"; principalCent: number; jurosCent: number; totalCent: number; vencimento: string; emissao: string | null }
   | { tipo: "pendente"; motivo: MotivoPendente };
 
 /** R$ → centavos inteiros. Ausente ou ilegível é `null`, nunca 0. */
@@ -108,6 +110,7 @@ export function abrirParcelas(
         jurosCent: p.jurosCent,
         totalCent: p.totalCent,
         vencimento: t.vencimento,
+        emissao: t.emissao,
       });
     }
   }
@@ -136,6 +139,7 @@ export function separarValorDoMes(
     valor: number;
     documento: unknown;
     vencimento: unknown;
+    emissao: unknown;
     /** Só no caixa: as baixas bancárias somam o documento exato. Na competência, `true`. */
     baixaConfere: boolean;
   },
@@ -148,7 +152,10 @@ export function separarValorDoMes(
   if (!abertura) return pendente("sem_parcela_cadastrada");
   if (abertura.tipo === "pendente") return pendente(abertura.motivo);
   // As duas leituras não são atômicas: o sync pode ter mudado o título entre elas.
-  if (linha.vencimento !== abertura.vencimento || centavos(linha.documento) !== abertura.totalCent) {
+  if (
+    linha.vencimento !== abertura.vencimento || (linha.emissao ?? null) !== abertura.emissao ||
+    centavos(linha.documento) !== abertura.totalCent
+  ) {
     return pendente("titulo_mudou_na_leitura");
   }
   if (centavos(linha.valor) !== abertura.totalCent) return pendente("valor_do_mes_difere");
@@ -201,7 +208,7 @@ export async function carregarAberturas(db: BancoTitulos, company: string): Prom
 
   const brutos = await paginarComTeto(
     db, "fin_contas_pagar",
-    "omie_codigo_lancamento, omie_codigo_cliente_fornecedor, data_vencimento, valor_documento, ausente_omie_desde, excluido_omie_em",
+    "omie_codigo_lancamento, omie_codigo_cliente_fornecedor, data_emissao, data_vencimento, valor_documento, ausente_omie_desde, excluido_omie_em",
     (q) =>
       q.eq("company", company).neq("status_titulo", "CANCELADO")
         .in("categoria_codigo", [...CODIGOS_PARCELA_EMPRESTIMO]),
@@ -214,11 +221,14 @@ export async function carregarAberturas(db: BancoTitulos, company: string): Prom
     if (b.omie_codigo_lancamento == null || valorCent === null || typeof b.data_vencimento !== "string") continue;
     const veto: MotivoPendente | null = b.ausente_omie_desde != null || b.excluido_omie_em != null
       ? "titulo_ausente_no_omie"
+      // O sync grava NULL quando o Omie manda o código de integração: não dá para saber se é do grupo.
+      : b.omie_codigo_cliente_fornecedor == null
+      ? "fornecedor_desconhecido"
       // Os juros seriam despesa aqui sem a receita espelhada na credora: o consolidado perderia dinheiro.
       : fornecedoresDoGrupo.has(String(b.omie_codigo_cliente_fornecedor))
       ? "emprestimo_entre_empresas"
       : null;
-    titulos.push({ codigo: Number(b.omie_codigo_lancamento), vencimento: b.data_vencimento, valorCent, veto });
+    titulos.push({ codigo: Number(b.omie_codigo_lancamento), vencimento: b.data_vencimento, emissao: (b.data_emissao ?? null) as string | null, valorCent, veto });
   }
   return abrirParcelas(titulos, parcelas);
 }

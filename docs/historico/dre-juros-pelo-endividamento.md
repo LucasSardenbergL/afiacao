@@ -13,7 +13,7 @@ no mês vizinho também torna o par ambíguo. Casou → juros em `despesas_finan
 **O que fica pendente de propósito:** sem cadastro, ambíguo, parcela `estimado`, juros 0, amortização + juros ≠ total, valor
 do mês diferente da parcela e extrato sem título. Rateio seria número inventado.
 
-**O que o Codex achou no desenho inicial (5 P1, 3 P2), todos corrigidos antes do PR:**
+**O que o Codex achou (duas rodadas), tudo corrigido antes do PR:**
 
 - Título ausente do Omie ganhava juros definitivos → vetado, mas segue contando como candidato ambíguo.
 - Dívida declarada fora do contas a pagar casava com pagamento avulso igual → vetada.
@@ -23,6 +23,10 @@ do mês diferente da parcela e extrato sem título. Rateio seria número inventa
 - O título podia mudar entre a leitura do mês e a do cadastro → vencimento e documento são reconferidos.
 - Orçamento: o detalhe por categoria não via os juros (a categoria segue `fora_dre` no mapa) → componente próprio, lido do
   snapshot. Ponto de equilíbrio: o texto dizia "amortização" para o que passou a ser só juros.
+- Segunda rodada (3 P1, 3 P2): fornecedor sem código escapava do veto do grupo; mora lançada numa baixa sem `nCodBaixa`
+  escapava da soma (agora o líquido da ótica também tem de bater); a emissão podia mudar entre leituras e contar os juros em
+  dois meses; `lerDetalhamentoDre` descartava `parcelas_divida` antes de chegar ao orçamento; a visão por fornecedor sai de
+  cena quando há juros separados; o percentual do ponto de equilíbrio nomeava a base errada.
 - App antigo grava juros em branco como 0 → juros 0 não abre, em qualquer ordem de deploy.
 
 **Fora do escopo:** parcelamento de impostos (`2.06.*`). O principal ali é tributo; se ele já foi despesa no mês de origem

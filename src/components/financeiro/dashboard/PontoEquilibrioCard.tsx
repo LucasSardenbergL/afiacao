@@ -165,7 +165,7 @@ export function PontoEquilibrioCard({ company }: { company: string }) {
                   <p className="text-xs text-status-warning-fg">
                     PE <strong>operacional</strong> — NÃO inclui{' '}
                     <strong>{fmt(data.excluido_nao_operacional_ttm / n)}/mês</strong> de dívida e
-                    parcelamentos (não-operacional, {pct(data.nao_operacional_share_pct)} das saídas; último
+                    parcelamentos (não-operacional, {pct(data.nao_operacional_share_pct)} das despesas consideradas; último
                     mês {fmtCompact(data.excluido_nao_operacional_recente)}). Nas parcelas com juros separados
                     pelo Endividamento, aqui ficam só os juros; o principal está nos movimentos patrimoniais. A operação cobrir o PE não significa
                     caixa positivo — ver <strong>Endividamento</strong>.

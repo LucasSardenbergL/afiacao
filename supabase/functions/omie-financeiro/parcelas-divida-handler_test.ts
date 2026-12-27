@@ -12,17 +12,23 @@ const baixa = (o: Linha = {}): Linha => ({
 const PARCELA: Linha = { id: "p-1", divida_id: "d-1", data_vencimento: "2026-03-28", valor_amortizacao: 800, valor_juros: 200, valor_total: 1000, estimado: false };
 const titulo = (o: Linha = {}): Linha => ({
   id: "cp-1", omie_codigo_lancamento: 11, valor_documento: 1000, valor_pago: 0, data_pagamento: null, data_vencimento: "2026-03-28",
-  categoria_codigo: "2.05.03", categoria_descricao: "Pagamento de Empréstimos", status_titulo: "PAGO", ...o,
+  data_emissao: "2026-03-01", omie_codigo_cliente_fornecedor: 5, categoria_codigo: "2.05.03", categoria_descricao: "Pagamento de Empréstimos", status_titulo: "PAGO", ...o,
 });
 
-function banco(o: { dividas?: Linha[]; parcelas?: Linha[]; titulos?: Linha[]; baixas?: Linha[]; falha?: string } = {}) {
+function banco(o: { dividas?: Linha[]; parcelas?: Linha[]; titulos?: Linha[]; baixas?: Linha[]; liquido?: number; falha?: string } = {}) {
   const dre = new Map<string, Linha>();
   const leituras: string[] = [];
   h.responderForaDoGate(async (r) => {
     const url = new URL(r.url);
     const tabela = url.pathname.replace("/rest/v1/", "");
     const objeto = (r.headers.get("Accept") ?? "").includes("vnd.pgrst.object");
-    const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
+    // Devolve só as colunas pedidas, como o PostgREST: coluna fora do `select` não pode "funcionar" aqui.
+    const colunas = url.searchParams.get("select")?.split(",").map((c) => c.trim());
+    const recortar = (v: unknown) =>
+      Array.isArray(v) && colunas && !colunas.includes("*")
+        ? v.map((l) => Object.fromEntries(Object.entries(l as Linha).filter(([k]) => colunas.includes(k))))
+        : v;
+    const json = (v: unknown, status = 200) => new Response(JSON.stringify(r.method === "GET" ? recortar(v) : v), { status, headers: { "content-type": "application/json" } });
     if (r.method === "GET") {
       leituras.push(`${tabela}?${url.searchParams}`);
       if (tabela === o.falha) return json({ code: "57014", message: "timeout" }, 500);
@@ -34,7 +40,7 @@ function banco(o: { dividas?: Linha[]; parcelas?: Linha[]; titulos?: Linha[]; ba
       }
       // Ótica do título conciliada com as baixas: é o que faz o plano de caixa recompor o valor de FACE.
       if (tabela === "fin_movimentacoes" && url.searchParams.get("categoria_descricao") === "eq.CONTA_A_PAGAR") {
-        const liquido = (o.baixas ?? [baixa()]).reduce((s, x) => s + Number(x.valor), 0);
+        const liquido = o.liquido ?? (o.baixas ?? [baixa()]).reduce((s, x) => s + Number(x.valor), 0);
         return json([{ id: "o-1", omie_codigo_lancamento: 11, resumo_val_liquido: liquido, resumo_liquidado: true, resumo_lido_em: "2026-03-29T00:00:00Z" }]);
       }
       if (tabela === "fin_divida_parcelas") return json(o.parcelas ?? [PARCELA]);
@@ -113,6 +119,7 @@ const PENDENTES_CAIXA: Array<[string, Parameters<typeof banco>[0], string]> = [
   ["duas baixas com desconto (500 + 450)", { baixas: [baixa({ valor: 500 }), baixa({ id: "b-2", omie_ncodbaixa: 502, valor: 450 })] }, "baixa_nao_confere"],
   ["baixa com mora (1.015)", { baixas: [baixa({ valor: 1015 })] }, "baixa_nao_confere"],
   ["parcial que soma quase o total", { titulos: [titulo({ status_titulo: "PAGTO PARCIAL", valor_pago: 999.99 })] }, "baixa_nao_confere"],
+  ["mora numa baixa sem identidade (líquido 1.015)", { liquido: 1015 }, "baixa_nao_confere"],
   ["pago sem baixa bancária", { baixas: [] }, "baixa_nao_confere"],
 ];
 for (const [caso, dados, motivo] of PENDENTES_CAIXA) {
@@ -128,6 +135,7 @@ for (const [caso, dados, motivo] of PENDENTES_CAIXA) {
 const PENDENTES_COMPETENCIA: Array<[string, Parameters<typeof banco>[0], string]> = [
   ["título ausente do Omie", { titulos: [titulo({ ausente_omie_desde: "2026-04-01" })] }, "titulo_ausente_no_omie"],
   ["fornecedor é empresa do grupo", { titulos: [titulo({ omie_codigo_cliente_fornecedor: 77 })] }, "emprestimo_entre_empresas"],
+  ["fornecedor sem código", { titulos: [titulo({ omie_codigo_cliente_fornecedor: null })] }, "fornecedor_desconhecido"],
   ["dívida declarada fora do contas a pagar", { dividas: [{ id: "d-1", cp_inclusion_status: "nao" }] }, "divida_fora_do_cp"],
 ];
 for (const [caso, dados, motivo] of PENDENTES_COMPETENCIA) {
