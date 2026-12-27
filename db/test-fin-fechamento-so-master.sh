@@ -94,6 +94,9 @@ DO $$ DECLARE r record; BEGIN
   END LOOP;
 END $$;
 ALTER TABLE public.fin_permissoes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Only admins can manage roles" ON public.user_roles;
+CREATE POLICY "Only admins can manage roles" ON public.user_roles USING ((SELECT has_role(auth.uid(), 'master'::app_role))) WITH CHECK ((SELECT has_role(auth.uid(), 'master'::app_role)));
 DROP POLICY IF EXISTS fin_perm_user ON public.fin_permissoes;
 CREATE POLICY fin_perm_user ON public.fin_permissoes FOR SELECT USING (user_id = auth.uid() OR fin_user_can_access());
 ALTER TABLE public.fin_fechamentos ENABLE ROW LEVEL SECURITY;
@@ -137,6 +140,7 @@ SQL
 }
 UPD="UPDATE public.fin_fechamentos SET status='em_revisao' WHERE id=$F1"
 FECHADO="$FE; UPDATE public.fin_fechamentos SET status='em_revisao'; UPDATE public.fin_fechamentos SET status='fechado'"
+EM_REVISAO="$FE; UPDATE public.fin_fechamentos SET status='em_revisao'"
 APROVADO="$FECHADO; UPDATE public.fin_fechamentos SET aprovado_em=now()"
 bateria() {
   local quem uid papel
@@ -145,9 +149,11 @@ bateria() {
     case $quem in master) uid=$MASTER;; equipe) uid=$EQUIPE;; marcado) uid=$MARCADO;; cliente) uid=$CLIENTE;; anon) uid=""; papel=anon;; esac
     caso "inicia_$quem"  $papel "$uid" "SET LOCAL test.prep = 1" "$FE"
     caso "revisa_$quem"  $papel "$uid" "$FE" "$UPD"
+    caso "fecha_$quem"   $papel "$uid" "$EM_REVISAO" "UPDATE public.fin_fechamentos SET status='fechado' WHERE id=$F1"
     caso "aprova_$quem"  $papel "$uid" "$FECHADO" "UPDATE public.fin_fechamentos SET status='fechado', aprovado_em=now() WHERE id=$F1"
     caso "reabre_$quem"  $papel "$uid" "$APROVADO" "UPDATE public.fin_fechamentos SET status='reaberto', reaberto_em=now() WHERE id=$F1"
     caso "apaga_$quem"   $papel "$uid" "$FE" "DELETE FROM public.fin_fechamentos WHERE id=$F1"
+    [ $quem = master ] || caso "vira_master_$quem" $papel "$uid" "SET LOCAL test.prep = 1" "INSERT INTO public.user_roles VALUES (coalesce(nullif('$uid',''),'$CLIENTE')::uuid,'master')"
     caso "log_$quem"     $papel "$uid" "$FE" "INSERT INTO public.fin_fechamento_log (fechamento_id,acao,usuario_id) VALUES ($F1,'criar',nullif('$uid','')::uuid)"
   done
   caso "log_master_por_outro" authenticated "$MASTER" "$FE" "INSERT INTO public.fin_fechamento_log (fechamento_id,acao,usuario_id) VALUES ($F1,'criar','$EQUIPE')"
@@ -160,7 +166,9 @@ esperado() { # só o master escreve; todo o resto é recusado (INSERT) ou não a
   local quem v a
   for quem in master equipe marcado cliente anon; do
     if [ $quem = master ]; then v='linhas=1'; a='linhas=1'; else v='rls'; a='linhas=0'; fi
-    printf 'inicia_%s=%s\nrevisa_%s=%s\naprova_%s=%s\nreabre_%s=%s\napaga_%s=linhas=0\nlog_%s=%s\n' $quem $v $quem $a $quem $a $quem $a $quem $quem $v
+    printf 'inicia_%s=%s\nrevisa_%s=%s\nfecha_%s=%s\naprova_%s=%s\nreabre_%s=%s\napaga_%s=linhas=0\n' $quem $v $quem $a $quem $a $quem $a $quem $a $quem
+    [ $quem = master ] || printf 'vira_master_%s=rls\n' $quem
+    printf 'log_%s=%s\n' $quem $v
   done
   printf 'log_master_por_outro=rls\nlog_master_sem_nome=rls\nservidor_inicia=linhas=1\nequipe_le=linhas=1\ncliente_le=linhas=0\n'
 }
@@ -174,7 +182,7 @@ confere() { # nome | casos que DEVEM divergir
 aplica() { P -q --single-transaction -f "$1" 2>&1; }
 
 echo "── ANTES (produção) ──"
-confere "antes: ninguem inicia, e quem tem a marca mexe" "inicia_master revisa_master aprova_master reabre_master log_master revisa_marcado aprova_marcado reabre_marcado"
+confere "antes: ninguem inicia, e quem tem a marca mexe" "inicia_master revisa_master fecha_master aprova_master reabre_master log_master revisa_marcado fecha_marcado aprova_marcado reabre_marcado"
 aplica "$MIG" >/dev/null; confere "depois: so o master" ""
 aplica "$MIG" >/dev/null; confere "aplicada 2x" ""
 
@@ -195,8 +203,11 @@ recusa() { # nome | sql de preparo | marca
   local s; s=$(P -q --single-transaction -c "$2" -f "$MIG" 2>&1) && { falha "$1 (aplicou)"; return; }
   if printf '%s' "$s" | grep -qF "$3"; then ok "$1"; else falha "$1: $s"; fi
 }
-recusa "PRE policy desconhecida" "CREATE POLICY outra ON public.fin_fechamentos FOR INSERT WITH CHECK (true)" "PRE FALHOU: policy desconhecida"
-recusa "PRE fin_fech_write mudou" "CREATE POLICY fin_fech_write ON public.fin_fechamentos FOR UPDATE USING (true)" "PRE FALHOU: fin_fech_write"
+recusa "PRE policy desconhecida" "CREATE POLICY outra ON public.fin_fechamentos FOR INSERT WITH CHECK (true)" "outra desconhecida"
+recusa "PRE fin_fech_write mudou" "CREATE POLICY fin_fech_write ON public.fin_fechamentos FOR UPDATE USING (true)" "fin_fech_write mudou"
+recusa "PRE service afrouxada" "ALTER POLICY fin_fechamentos_service ON public.fin_fechamentos USING (auth.uid() IS NOT NULL)" "fin_fechamentos_service mudou"
+recusa "PRE sem leitura" "DROP POLICY fin_fechamentos_user ON public.fin_fechamentos" "fin_fechamentos_user ausente"
+recusa "POS sem GRANT" "REVOKE UPDATE ON public.fin_fechamentos FROM authenticated" "POS FALHOU: falta GRANT"
 recusa "POS RLS desligada" "ALTER TABLE public.fin_fechamentos DISABLE ROW LEVEL SECURITY" "POS FALHOU: RLS desligada"
 recusa "POS has_role inacessivel" "REVOKE EXECUTE ON FUNCTION public.has_role(uuid, public.app_role) FROM PUBLIC, authenticated" "POS FALHOU: authenticated"
 sed 's/^DROP POLICY IF EXISTS fin_fech_write .*//' "$MIG" > "$RODADA/sab.sql"
@@ -216,8 +227,9 @@ M="public.has_role(auth.uid(), 'master'::public.app_role)"
 sabota "S0 controle: so sem a POS" 's/^-- PÓS.*//' ""
 sabota "S1 INSERT aberto a qualquer logado" "/insert_master ON public.fin_fechamentos\$/,/;/ s/WITH CHECK (.*/WITH CHECK (true);/" "inicia_equipe inicia_marcado inicia_cliente"
 sabota "S2 UPDATE aberto a equipe" "/update_master ON public.fin_fechamentos\$/,/;/ s/$M/public.fin_user_can_access(company)/" \
-  "revisa_equipe aprova_equipe reabre_equipe revisa_marcado aprova_marcado reabre_marcado"
-sabota "S3 via antiga continua" 's/^DROP POLICY IF EXISTS fin_fech_write .*//' "revisa_marcado aprova_marcado reabre_marcado"
+  "revisa_equipe fecha_equipe aprova_equipe reabre_equipe revisa_marcado fecha_marcado aprova_marcado reabre_marcado"
+sabota "S7 equipe so na transicao de fechar" "s/^-- PÓS.*/CREATE POLICY furo ON public.fin_fechamentos FOR UPDATE USING (status = 'em_revisao' AND public.fin_user_can_access(company)) WITH CHECK (status = 'fechado');/" "fecha_equipe fecha_marcado"
+sabota "S3 via antiga continua" 's/^DROP POLICY IF EXISTS fin_fech_write .*//' "revisa_marcado fecha_marcado aprova_marcado reabre_marcado"
 sabota "S4 log em nome de outro" 's/ AND usuario_id = auth.uid()//' "log_master_por_outro log_master_sem_nome"
 sabota "S5 log aberto a equipe" "/log_insert_master ON public.fin_fechamento_log\$/,/;/ s/$M AND //" "log_equipe log_marcado log_cliente"
 sabota "S6 INSERT nao criado" "/^CREATE POLICY fin_fechamentos_insert_master/,/;/d" "inicia_master"

@@ -11,20 +11,28 @@ SET LOCAL lock_timeout = '5s';
 LOCK TABLE public.fin_fechamentos, public.fin_fechamento_log IN ACCESS EXCLUSIVE MODE;
 
 -- PRE: só parte de um estado conhecido (o de produção em 2026-12-27, ou o desta própria migration).
+-- Confere o CONTEÚDO de cada policy que fica: policies permissivas se somam por OR, então uma de serviço afrouxada furaria a regra
+-- com o nome certo; e sem as de leitura o master grava mas não enxerga a linha.
 DO $pre$
-DECLARE v_estranhas text; v_md5 text;
+DECLARE v_erro text;
 BEGIN
-  SELECT string_agg(tablename || '.' || policyname, ', ' ORDER BY tablename, policyname) INTO v_estranhas
-    FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('fin_fechamentos', 'fin_fechamento_log')
-     AND policyname NOT IN ('fin_fech_write', 'fin_fechamentos_service', 'fin_fechamentos_user', 'fin_fechamentos_insert_master',
-       'fin_fechamentos_update_master', 'fin_fechamento_log_service', 'fin_fechamento_log_user', 'fin_fechamento_log_insert_master');
-  IF v_estranhas IS NOT NULL THEN
-    RAISE EXCEPTION 'PRE FALHOU: policy desconhecida (%). Alguem mudou o acesso ao fechamento; releia antes de aplicar.', v_estranhas;
-  END IF;
-  SELECT md5(coalesce(qual, '') || '|' || coalesce(with_check, '')) INTO v_md5
-    FROM pg_policies WHERE schemaname = 'public' AND tablename = 'fin_fechamentos' AND policyname = 'fin_fech_write';
-  IF v_md5 IS NOT NULL AND v_md5 <> '7bb5fb997e0c67a90d1431c418632bdc' THEN
-    RAISE EXCEPTION 'PRE FALHOU: fin_fech_write mudou desde a leitura de producao (md5 %).', v_md5;
+  WITH esperada(nome, md5, obrigatoria) AS (VALUES
+    ('fin_fechamento_log.fin_fechamento_log_service', '7f870d81744f3bf1c20c552ceaf15de9', true),
+    ('fin_fechamento_log.fin_fechamento_log_user',    '2f0f5d44c030313335c118f9e3a1baed', true),
+    ('fin_fechamentos.fin_fechamentos_service',       '7f870d81744f3bf1c20c552ceaf15de9', true),
+    ('fin_fechamentos.fin_fechamentos_user',          '4351b4b18541d6492646c08c402aad85', true),
+    ('fin_fechamentos.fin_fech_write',                'ae9f1c4a22779bede9a64f24061d4759', false),
+    ('fin_fechamentos.fin_fechamentos_insert_master',       NULL, false),
+    ('fin_fechamentos.fin_fechamentos_update_master',       NULL, false),
+    ('fin_fechamento_log.fin_fechamento_log_insert_master', NULL, false)),
+  viva AS (SELECT tablename || '.' || policyname AS nome,
+      md5(concat_ws('|', permissive, roles::text, cmd, coalesce(qual, ''), coalesce(with_check, ''))) AS md5
+    FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('fin_fechamentos', 'fin_fechamento_log'))
+  SELECT string_agg(coalesce(e.nome, v.nome) || CASE WHEN e.nome IS NULL THEN ' desconhecida' WHEN v.nome IS NULL THEN ' ausente' ELSE ' mudou' END, ', ')
+    INTO v_erro FROM esperada e FULL JOIN viva v USING (nome)
+   WHERE e.nome IS NULL OR (v.nome IS NULL AND e.obrigatoria) OR (v.nome IS NOT NULL AND e.md5 IS NOT NULL AND v.md5 <> e.md5);
+  IF v_erro IS NOT NULL THEN
+    RAISE EXCEPTION 'PRE FALHOU: policy %. Alguem mudou o acesso ao fechamento; releia antes de aplicar.', v_erro;
   END IF;
 END
 $pre$;
@@ -63,6 +71,10 @@ BEGIN
   END IF;
   IF NOT has_function_privilege('authenticated', 'public.has_role(uuid, public.app_role)', 'EXECUTE') THEN
     RAISE EXCEPTION 'POS FALHOU: authenticated nao executa has_role; o master nao conseguiria fechar';
+  END IF;
+  IF NOT (has_table_privilege('authenticated', 'public.fin_fechamentos', 'SELECT') AND has_table_privilege('authenticated', 'public.fin_fechamentos', 'INSERT')
+      AND has_table_privilege('authenticated', 'public.fin_fechamentos', 'UPDATE') AND has_table_privilege('authenticated', 'public.fin_fechamento_log', 'INSERT')) THEN
+    RAISE EXCEPTION 'POS FALHOU: falta GRANT para authenticated; o master nao conseguiria fechar';
   END IF;
 END
 $post$;

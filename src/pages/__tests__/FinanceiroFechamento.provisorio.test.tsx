@@ -27,7 +27,7 @@ function chain(table: string): unknown {
 }
 vi.mock('@/integrations/supabase/client', () => ({ supabase: { from: (t: string) => chain(t) } }));
 
-const atualizar = vi.fn(async () => undefined);
+const atualizar = vi.fn(async () => ({ historicoGravado: true }));
 vi.mock('@/services/financeiroV2Service', () => ({
   getFechamentos: async () => [
     { id: 'f3', company: 'colacor', ano: new Date().getFullYear(), mes: 3, status: 'em_revisao', versao: 1 },
@@ -37,6 +37,7 @@ vi.mock('@/services/financeiroV2Service', () => ({
   atualizarFechamento: (...a: unknown[]) => atualizar(...(a as [])),
   getFechamentoLog: vi.fn(async () => []),
 }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isMaster: true }) }));
 vi.mock('@/services/financeiroService', () => ({ triggerFinanceiroSync: vi.fn() }));
 
 import FinanceiroFechamento from '../FinanceiroFechamento';

@@ -203,29 +203,33 @@ export async function getFechamentoLog(fechamentoId: string): Promise<Fechamento
 
 /** Grava no histórico do fechamento. `false` = a ação valeu, mas o registro não entrou: quem chama avisa, não cala. */
 async function registrarNoHistorico(log: FinFechamentoLogInsert): Promise<boolean> {
-  const { error } = await supabase.from("fin_fechamento_log").insert(log);
-  return !error;
+  try {
+    const { error } = await supabase.from("fin_fechamento_log").insert(log);
+    return !error;
+  } catch {
+    return false; // rede caiu depois da ação: ela valeu, só o registro não
+  }
 }
 
 export async function criarFechamento(company: Company, ano: number, mes: number): Promise<{ historicoGravado: boolean }> {
-  // Check if already exists
-  const { data: existing } = await supabase
+  // Reabrir reusa a mesma linha, então um mês só é iniciado uma vez. Aba desatualizada criaria a versão 2 por cima de uma aprovada,
+  // e a tela, que mostra a mais nova, esconderia o "Reabrir" da que trava o mês.
+  const { data: existing, error: existingErr } = await supabase
     .from("fin_fechamentos")
-    .select("id, versao")
+    .select("id")
     .eq("company", company)
     .eq("ano", ano)
     .eq("mes", mes)
-    .order("versao", { ascending: false })
     .limit(1);
-
-  const nextVersao = existing && existing.length > 0 ? existing[0].versao + 1 : 1;
+  if (existingErr) throw existingErr;
+  if (existing?.length) throw new Error("Este mês já foi iniciado. Atualize a página para ver a situação dele.");
 
   const insertPayload: FinFechamentoInsert = {
     company,
     ano,
     mes,
     status: 'aberto',
-    versao: nextVersao,
+    versao: 1,
   };
 
   const { data, error } = await supabase
@@ -241,7 +245,7 @@ export async function criarFechamento(company: Company, ano: number, mes: number
     fechamento_id: data.id,
     acao: 'criar',
     usuario_id: (await supabase.auth.getUser()).data.user?.id ?? null,
-    detalhes: { versao: nextVersao },
+    detalhes: { versao: 1 },
   };
   return { historicoGravado: await registrarNoHistorico(logPayload) };
 }

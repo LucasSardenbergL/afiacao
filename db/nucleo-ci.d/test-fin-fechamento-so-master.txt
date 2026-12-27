@@ -1,3 +1,3 @@
-# Só o master fecha o mês (20261227190000): cinco perfis × seis escritas sob RLS, o ciclo inteiro pelos gatilhos reais da regra do
-# mês fechado, 5 recusas de PRE/PÓS e 6 sabotagens com controle na mesma rodada.
-db/test-fin-fechamento-so-master.sh 17
+# Só o master fecha o mês (20261227190000): cinco perfis × sete escritas sob RLS, o ciclo inteiro pelos gatilhos reais da regra do
+# mês fechado, 8 recusas de PRE/PÓS e 7 sabotagens com controle na mesma rodada.
+db/test-fin-fechamento-so-master.sh 21
