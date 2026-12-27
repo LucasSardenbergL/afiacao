@@ -159,10 +159,16 @@ export interface BuscaClientesOmie {
   falhas: number;
 }
 
+/**
+ * O chamador pode montar `db`, `anthropic` e `buscarClientesOmie` sob demanda (getter): o núcleo lê cada
+ * um UMA vez e só no ponto em que passa a precisar dele. Antecipar a leitura muda a resposta da tela.
+ */
 export interface DepsExtracao {
   db: ClienteSupabase;
   anthropic: ClienteAnthropic;
   sinal: AbortSignal;
+  /** Quando a requisição começou (ms): o orçamento de tempo vale para ela INTEIRA. Ausente = agora. */
+  iniciadoEm?: number;
   /** `null` = este chamador não procura cliente no Omie. */
   buscarClientesOmie: ((termos: string[], sinal: AbortSignal) => Promise<BuscaClientesOmie>) | null;
   carregarHistorico: (db: ClienteSupabase, clienteUserId: string) => Promise<ItemHistorico[]>;
@@ -181,7 +187,7 @@ export interface FalhaExtracao {
 
 export type ResultadoExtracao = { ok: true; resposta: RespostaAnalise } | FalhaExtracao;
 
-function falha(motivo: FalhaExtracao["falha"], status: number, corpo: unknown): FalhaExtracao {
+function falhaDaExtracao(motivo: FalhaExtracao["falha"], status: number, corpo: unknown): FalhaExtracao {
   return { ok: false, status, corpo, falha: motivo };
 }
 
@@ -339,7 +345,7 @@ function respostaDeErroAnthropic(e: unknown, passo: string, imagensRejeitadas: I
   };
   const mapeado = status ? porStatus[status] : undefined;
   if (mapeado) {
-    return falha("anthropic", mapeado.http, { error: mapeado.msg, imagens_rejeitadas: imagensRejeitadas });
+    return falhaDaExtracao("anthropic", mapeado.http, { error: mapeado.msg, imagens_rejeitadas: imagensRejeitadas });
   }
   throw new Error("Erro ao processar com IA");
 }
@@ -385,23 +391,22 @@ export async function extrairPedido(
   if (politica === "agente") throw new Error("politica agente: F1.4");
   const { texto: text, imagensBase64: allImages, clienteUserId: customerUserId, buscarCliente: searchCustomer } = entrada;
   const loggedInUserId = entrada.excluirDosCandidatos ?? "";
-  const { db } = deps;
   // Relógio e cancelamento da análise (extracao-pedido-prazo-ia.ts): o orçamento vale para a requisição INTEIRA.
-  const inicioAnalise = Date.now();
+  const inicioAnalise = deps.iniciadoEm ?? Date.now();
   const cancelamento = deps.sinal;
   const respostaInterrompida = (motivo: Interrupcao, passo: string): FalhaExtracao => {
     console.warn(`[analyze-unified-order] ${passo} interrompida: ${motivo} (${Date.now() - inicioAnalise}ms)`);
     const m = MENSAGEM_INTERRUPCAO[motivo];
-    return falha("interrompido", m.status, { products: [], services: [], suggestions: [], customer: null, error: m.error });
+    return falhaDaExtracao("interrompido", m.status, { products: [], services: [], suggestions: [], customer: null, error: m.error });
   };
 
   if (!text && allImages.length === 0) {
-    return falha("entrada_invalida", 400, { error: "Texto ou imagem é obrigatório" });
+    return falhaDaExtracao("entrada_invalida", 400, { error: "Texto ou imagem é obrigatório" });
   }
 
-  // Lido só DEPOIS da validação: o handler da tela o monta sob demanda, e entrada vazia responde 400
+  // Lidos só DEPOIS da validação: o handler da tela os monta sob demanda, e entrada vazia responde 400
   // mesmo sem a chave da IA configurada.
-  const { anthropic } = deps;
+  const { anthropic, db } = deps;
 
   // ─── Modo só-imagem, passo 1: TRANSCREVER a foto (ver extracao-pedido-transcricao.ts) ───
   // Antes, este modo lia 1.000 perfis e 1.000 produtos (de 5.668 e 3.223) e despejava as listas
@@ -416,7 +421,7 @@ export async function extrairPedido(
   if (allImages.length > 0 && !text) {
     const preparadasP1 = prepararImagens(allImages, 0);
     if (preparadasP1.blocos.length === 0) {
-      return falha("imagem_rejeitada", 400, {
+      return falhaDaExtracao("imagem_rejeitada", 400, {
         products: [], services: [], suggestions: [], customer: null,
         imagens_rejeitadas: preparadasP1.rejeitadas,
         error: avisoImagensRejeitadas(preparadasP1.rejeitadas),
@@ -449,7 +454,7 @@ export async function extrairPedido(
     // Transcrição cortada = lista de itens incompleta com cara de completa (§8 money-path).
     if (respostaP1.stop_reason === "max_tokens") {
       console.error(`[analyze-unified-order] transcrição truncada em ${MAX_TOKENS_TRANSCRICAO} tokens`);
-      return falha("saida_invalida", 422, {
+      return falhaDaExtracao("saida_invalida", 422, {
         products: [], services: [], suggestions: [], customer: null,
         error: "Pedido grande demais para ler de uma vez. Divida em duas partes e envie de novo.",
       });
@@ -458,14 +463,14 @@ export async function extrairPedido(
     transcricao = extraidoP1.ok ? interpretarTranscricao(extraidoP1.input) : null;
     if (transcricao === null) {
       console.error("[analyze-unified-order] transcrição ausente ou malformada", extraidoP1.ok ? "" : extraidoP1.motivo);
-      return falha("saida_invalida", 422, {
+      return falhaDaExtracao("saida_invalida", 422, {
         products: [], services: [], suggestions: [], customer: null,
         error: "A IA não conseguiu ler o pedido nas imagens. Tente de novo ou digite o pedido.",
       });
     }
     // Acima do teto RECUSA — seguir com os primeiros N seria pedido parcial com cara de completo.
     if (transcricao.itens.length > MAX_ITENS_TRANSCRITOS) {
-      return falha("saida_invalida", 422, {
+      return falhaDaExtracao("saida_invalida", 422, {
         products: [], services: [], suggestions: [], customer: null,
         error: `O pedido tem ${transcricao.itens.length} itens (máximo ${MAX_ITENS_TRANSCRITOS} por vez). Divida em partes e envie de novo.`,
       });
@@ -504,17 +509,19 @@ export async function extrairPedido(
       .map((t: string) => t.trim())
       .filter((t: string) => t.length >= 3);
 
+  // O tipo entra na LEITURA do resultado, não em `.from<T>(…)`: os gates estruturais casam `.from("tabela")`.
+  type LinhaServico = { omie_codigo_servico: number; descricao: string | null };
   type LinhaPerfil = { user_id: string; name: string | null; document: string | null };
   const buscarPerfisPorTermo = async (term: string): Promise<LinhaPerfil[]> => {
     try {
       const { data: profiles, error } = await db
-        .from<LinhaPerfil>("profiles")
+        .from("profiles")
         .select("user_id, name, document")
         .or(ilikeOr(term, "name"))
         .limit(20);
       // LGPD: o termo é nome de cliente, e a mensagem do PostgREST ecoa o filtro (PGRST100) — só o código.
       if (error) console.error(`[analyze-unified-order] busca de perfil falhou (termo de ${term.length} chars):`, error.code || "sem código");
-      return profiles ?? [];
+      return (profiles ?? []) as LinhaPerfil[];
     } catch (e) {
       // A mensagem de falha de rede do Deno traz a URL, e a URL traz o termo: vai só a classe do erro.
       console.error(`[analyze-unified-order] busca de perfil lançou (termo de ${term.length} chars):`, erroSemDado(e));
@@ -533,10 +540,13 @@ export async function extrairPedido(
     }
   };
 
+  // Lida aqui, com ou sem busca de cliente: é onde o handler sempre leu as credenciais do Omie.
+  const { buscarClientesOmie } = deps;
+
   const inicioLeituras = Date.now();
   const [{ data: servicos }, catalogoDoTexto, perfisPorTermo, buscaOmie, historicoCompras] = await Promise.all([
     db
-      .from<{ omie_codigo_servico: number; descricao: string | null }>("omie_servicos")
+      .from("omie_servicos")
       .select("omie_codigo_servico, descricao")
       .eq("inativo", false),
     // Modo texto: o catálogo ativo INTEIRO (keyset, fail-closed — falha é 500, nunca lista vazia).
@@ -546,8 +556,8 @@ export async function extrairPedido(
     buscaCliente && transcricao === null
       ? mapearComTeto(nameTerms.filter(isSearchablePostgrestTerm), TETO_CONCORRENCIA, buscarPerfisPorTermo)
       : Promise.resolve([] as LinhaPerfil[][]),
-    buscaCliente && deps.buscarClientesOmie !== null
-      ? deps.buscarClientesOmie(nameTerms.filter((t: string) => t.length >= 3), cancelamento)
+    buscaCliente && buscarClientesOmie !== null
+      ? buscarClientesOmie(nameTerms.filter((t: string) => t.length >= 3), cancelamento)
       : Promise.resolve(null),
     carregarHistorico(),
   ]);
@@ -627,7 +637,7 @@ export async function extrairPedido(
     }
   }
 
-  const servicosLista = (servicos || []).map(s => `- CódigoServiço:${s.omie_codigo_servico} | ${s.descricao}`).join("\n");
+  const servicosLista = ((servicos || []) as LinhaServico[]).map(s => `- CódigoServiço:${s.omie_codigo_servico} | ${s.descricao}`).join("\n");
 
   // ─── Candidatos de produto ───
   // Só-imagem: top-K de relevância por item TRANSCRITO (extracao-pedido-transcricao.ts). Texto (com ou sem foto):
@@ -714,7 +724,7 @@ export async function extrairPedido(
     // Nenhuma foto legível e nenhum texto: não há o que analisar. Responder
     // "não identifiquei itens" aqui esconderia o motivo real do vendedor.
     if (preparadas.blocos.length === 0 && !text) {
-      return falha("imagem_rejeitada", 400, {
+      return falhaDaExtracao("imagem_rejeitada", 400, {
         products: [], services: [], suggestions: [], customer: null,
         imagens_rejeitadas: imagensRejeitadas,
         error: avisoImagensRejeitadas(imagensRejeitadas),
@@ -913,7 +923,7 @@ export async function extrairPedido(
   // meio chega ao vendedor com cara de lista inteira e vira pedido incompleto.
   if (resposta.stop_reason === "max_tokens") {
     console.error(`[analyze-unified-order] resposta truncada em ${MAX_TOKENS} tokens`);
-    return falha("saida_invalida", 422, {
+    return falhaDaExtracao("saida_invalida", 422, {
       products: [], services: [], suggestions: [], customer: null,
       error: "Pedido grande demais para analisar de uma vez — a resposta foi cortada. Divida em duas partes e envie de novo.",
     });
@@ -928,7 +938,7 @@ export async function extrairPedido(
       console.error(
         `[analyze-unified-order] ${extraido.quantidade} blocos tool_use (esperado 1)`,
       );
-      return falha("saida_invalida", 422, {
+      return falhaDaExtracao("saida_invalida", 422, {
         products: [], services: [], suggestions: [], customer: null,
         imagens_rejeitadas: imagensRejeitadas,
         error:
@@ -940,7 +950,7 @@ export async function extrairPedido(
     const baseSemTool =
       "Não consegui identificar itens. Seja mais específico ou selecione manualmente.";
     // Status 200 de propósito: a tela mostra a `message` como resposta, não como erro.
-    return falha("saida_invalida", 200, {
+    return falhaDaExtracao("saida_invalida", 200, {
       products: [], services: [], suggestions: [], customer: null,
       imagens_rejeitadas: imagensRejeitadas,
       message: avisoSemTool ? `${baseSemTool} ⚠️ ${avisoSemTool}` : baseSemTool,

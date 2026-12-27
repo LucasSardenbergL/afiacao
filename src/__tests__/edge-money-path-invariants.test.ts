@@ -128,15 +128,15 @@ describe('guardrail money-path: analyze-unified-order NÃO precifica (a IA só i
   it('nenhum JSON de resposta monta `products:` À MÃO com conteúdo (só pela fronteira) — um literal cru reabriria o preço', () => {
     // `products: []` é legítimo: a resposta 400 de "nenhuma foto legível" não tem item, logo não tem preço.
     // O `\s*` vai DENTRO do lookahead: fora dele o backtracking encolhe o espaço e `products: []` casa.
-    // As duas formas de montar corpo: `JSON.stringify({…})` no handler e `falha("motivo", status, {…})` no núcleo.
-    const CRU = /(?:JSON\.stringify\(|\bfalha\("\w+", [\w.]+, )\{[^)]*\bproducts\s*:(?!\s*\[\s*\])/;
+    // As duas formas de montar corpo: `JSON.stringify({…})` no handler e `falhaDaExtracao("motivo", status, {…})` no núcleo.
+    const CRU = /(?:JSON\.stringify\(|\bfalhaDaExtracao\("\w+", [\w.]+, )\{[^)]*\bproducts\s*:(?!\s*\[\s*\])/;
     expect(codigo).not.toMatch(CRU);
     expect(handler).not.toMatch(CRU);
     // CALIBRAÇÃO: a forma velha da resposta do fluxo real CASA, e a vazia legítima não.
     expect('return new Response(JSON.stringify({\n      products: validProducts,\n').toMatch(CRU);
     expect('return new Response(JSON.stringify({\n          products: [], services: [],').not.toMatch(CRU);
-    expect('return falha("saida_invalida", 422, {\n      products: validProducts,\n').toMatch(CRU);
-    expect('return falha("saida_invalida", 422, {\n      products: [], services: [],').not.toMatch(CRU);
+    expect('return falhaDaExtracao("saida_invalida", 422, {\n      products: validProducts,\n').toMatch(CRU);
+    expect('return falhaDaExtracao("saida_invalida", 422, {\n      products: [], services: [],').not.toMatch(CRU);
   });
 
   it('CONTRATO edge×front: as listas fechadas de saída batem campo a campo com os tipos que o front lê', () => {

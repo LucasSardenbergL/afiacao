@@ -23,7 +23,7 @@
 // O top-K é o único corte, e ele é POR TERMO e na ordem da relevância para aquele trecho do pedido.
 //
 // Módulo sem import remoto: a suíte de edge roda `--no-remote`.
-import { normalizar, type ProdutoCatalogoMinimo, termos } from "./extracao-pedido-transcricao.ts";
+import { normalizarParaBusca, type ProdutoCatalogoMinimo, termos } from "./extracao-pedido-transcricao.ts";
 
 /** Candidatos por ocorrência de termo (empates no corte entram além dele — `TETO_COM_EMPATE`). */
 export const TOP_K_POR_TERMO = 10;
@@ -53,12 +53,12 @@ export interface Ocorrencia {
 }
 
 function compactar(s: string): string {
-  return normalizar(s).replace(/ /g, "");
+  return normalizarParaBusca(s).replace(/ /g, "");
 }
 
 /**
  * Termos de um trecho, NA ORDEM: as palavras de `termos()` e, para cada token cru com dígito, o
- * CÓDIGO compacto (`FO05.6717` vira `fo056717` além de `fo05`/`6717`) — `normalizar` quebra o
+ * CÓDIGO compacto (`FO05.6717` vira `fo056717` além de `fo05`/`6717`) — `normalizarParaBusca` quebra o
  * código na pontuação, e o código inteiro é o que mais discrimina.
  */
 function termosDoTrecho(trecho: string): string[] {
@@ -121,7 +121,7 @@ export function pontuarTermo(t: string, ix: Indexado): number {
 
 export function indexarCatalogo(catalogo: readonly ProdutoCatalogoMinimo[]): Indexado[] {
   return catalogo.map((p) => {
-    const texto = normalizar(`${p.descricao ?? ""} ${p.codigo ?? ""}`);
+    const texto = normalizarParaBusca(`${p.descricao ?? ""} ${p.codigo ?? ""}`);
     return { linha: p, texto: ` ${texto} `, compacto: texto.replace(/ /g, ""), codigo: compactar(p.codigo ?? "") };
   });
 }

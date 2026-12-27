@@ -11,7 +11,7 @@ import {
   carregarCatalogoAtivo,
   carregarPerfis,
   interpretarTranscricao,
-  normalizar,
+  normalizarParaBusca,
   type PerfilMinimo,
   type ProdutoCatalogoMinimo,
   rankearClientes,
@@ -170,6 +170,6 @@ Deno.test("transcrição: malformada é RECUSADA (null), vazia é legítima, ite
 });
 
 Deno.test("normalização: acento e pontuação não separam termo de catálogo", () => {
-  assertEquals(normalizar("Grão-120, LIXA"), "grao 120 lixa");
+  assertEquals(normalizarParaBusca("Grão-120, LIXA"), "grao 120 lixa");
   assertEquals(termos("lixa p80 com 3m de"), ["lixa", "p80", "3m"]);
 });

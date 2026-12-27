@@ -24,7 +24,7 @@
 
 import { escolherContaPorEstoque, lerEstoque } from "./estoque-desconhecido.ts";
 
-function quantidadeValida(q: unknown): number | null {
+function quantidadePedidaValida(q: unknown): number | null {
   const n = lerEstoque(q);
   return n !== null && n > 0 ? n : null;
 }
@@ -40,7 +40,7 @@ export function escolherContaPorQuantidade(
   outra: unknown,
   quantidade: unknown,
 ): "atual" | "outra" {
-  const q = quantidadeValida(quantidade);
+  const q = quantidadePedidaValida(quantidade);
   if (q === null) return escolherContaPorEstoque(atual, outra);
   const sa = lerEstoque(atual);
   const so = lerEstoque(outra);

@@ -1,7 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { criarClienteAnthropic } from "../_shared/anthropic-cliente.ts";
 import { canariaSemPreco } from "../_shared/extracao-pedido-saida-ia.ts";
-import { type ClienteSupabase, erroSemDado, extrairPedido, type ItemHistorico } from "../_shared/extracao-pedido.ts";
+import { type ClienteSupabase, type DepsExtracao, erroSemDado, extrairPedido, type ItemHistorico } from "../_shared/extracao-pedido.ts";
 import { classificarFlag, erroFlagAmbigua } from "../_shared/sonda-versao.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
@@ -55,20 +55,22 @@ async function carregarHistorico(db: ClienteSupabase, customerUserId: string): P
   type LinhaPedido = { items: unknown; service_type: string | null };
   const [{ data: recentItems }, { data: recentOrders }] = await Promise.all([
     db
-      .from<LinhaItem>("order_items")
+      .from("order_items")
       .select("product_id, quantity, omie_products(descricao, codigo, account)")
       .eq("customer_user_id", customerUserId)
       .order("created_at", { ascending: false })
       .limit(50),
     db
-      .from<LinhaPedido>("orders")
+      .from("orders")
       .select("items, service_type, created_at")
       .eq("user_id", customerUserId)
       .order("created_at", { ascending: false })
       .limit(20),
   ]);
   const historico: ItemHistorico[] = [];
-  for (const item of recentItems ?? []) {
+  // `length > 0`, e não `?? []`: resposta fora do contrato (objeto em vez de lista) não pode derrubar a outra leitura.
+  const itens = recentItems as LinhaItem[] | null;
+  for (const item of itens && itens.length > 0 ? itens : []) {
     const prod = item.omie_products;
     historico.push({
       tipo: "produto",
@@ -77,7 +79,8 @@ async function carregarHistorico(db: ClienteSupabase, customerUserId: string): P
       quantidade: item.quantity,
     });
   }
-  for (const order of recentOrders ?? []) {
+  const pedidos = recentOrders as LinhaPedido[] | null;
+  for (const order of pedidos && pedidos.length > 0 ? pedidos : []) {
     if (order.service_type) historico.push({ tipo: "servico", nome: order.service_type });
     if (order.items && Array.isArray(order.items)) {
       for (const item of order.items as Array<{ category?: string }>) {
@@ -184,6 +187,8 @@ Deno.serve(async (req) => {
     // validação de "texto ou imagem é obrigatório" logo abaixo, exatamente como antes.
     const body: CorpoRequisicao = (typeof corpoBruto === "object" && corpoBruto !== null ? corpoBruto : {});
     const { text, imageBase64, imagesBase64, userTools, customerUserId, searchCustomer } = body;
+    // O orçamento de tempo da análise (extracao-pedido-prazo-ia.ts) vale para a requisição INTEIRA.
+    const iniciadoEm = Date.now();
 
     // CANÁRIA COMPORTAMENTAL (staff-gated — já passou pelo gate de auth+staff acima). Prova que a
     // edge REALMENTE DEPLOYADA não precifica: roda a MESMA `montarRespostaAnalise` do fluxo real
@@ -239,13 +244,6 @@ Deno.serve(async (req) => {
       allImages.push(imageBase64);
     }
 
-    const supabase = createClient(supabaseUrl, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-    const OMIE_APP_KEY = Deno.env.get("OMIE_OBEN_APP_KEY");
-    const OMIE_APP_SECRET = Deno.env.get("OMIE_OBEN_APP_SECRET");
-    const credenciaisOmie = OMIE_APP_KEY && OMIE_APP_SECRET
-      ? { appKey: OMIE_APP_KEY, appSecret: OMIE_APP_SECRET }
-      : null;
-
     // O miolo (catálogo, prompt, IA, resgate, cliente) é o núcleo compartilhado com o agente de pedido.
     const resultado = await extrairPedido(
       {
@@ -257,18 +255,27 @@ Deno.serve(async (req) => {
         excluirDosCandidatos: loggedInUserId,
       },
       {
-        // Cast estrutural: o núcleo testável não importa supabase-js (a suíte roda --no-remote).
-        db: supabase as unknown as ClienteSupabase,
-        // Sob demanda: o núcleo só o lê depois de validar a entrada, então corpo vazio continua 400 (e não
-        // 500) mesmo sem a chave configurada.
+        // Os três `get` são sob demanda de propósito: o núcleo só os lê quando precisa, então corpo vazio
+        // continua 400 (e não 500) sem a chave da IA, e o Omie só é configurado depois da transcrição.
+        get db() {
+          // Cast estrutural: o núcleo testável não importa supabase-js (a suíte roda --no-remote).
+          return createClient(supabaseUrl, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!) as unknown as ClienteSupabase;
+        },
         get anthropic() {
           const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY");
           if (!ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY is not configured");
           return criarClienteAnthropic(ANTHROPIC_API_KEY);
         },
         sinal: req.signal,
-        buscarClientesOmie: (termos, sinal) =>
-          buscarClientesOmie(termos, credenciaisOmie && { credenciais: credenciaisOmie, sinal }),
+        iniciadoEm,
+        get buscarClientesOmie(): DepsExtracao["buscarClientesOmie"] {
+          const OMIE_APP_KEY = Deno.env.get("OMIE_OBEN_APP_KEY");
+          const OMIE_APP_SECRET = Deno.env.get("OMIE_OBEN_APP_SECRET");
+          const credenciais = OMIE_APP_KEY && OMIE_APP_SECRET
+            ? { appKey: OMIE_APP_KEY, appSecret: OMIE_APP_SECRET }
+            : null;
+          return (termos, sinal) => buscarClientesOmie(termos, credenciais && { credenciais, sinal });
+        },
         carregarHistorico,
       },
       "tela",

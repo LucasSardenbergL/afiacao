@@ -130,3 +130,31 @@ Deno.test("o histórico vem do chamador e só é pedido quando há cliente", asy
     throw new Error("o histórico do chamador não chegou ao prompt");
   }
 });
+
+// ── Revisão adversarial da F1.3: o que o handler NÃO pode antecipar ──
+// O handler monta `db`, `anthropic` e a busca do Omie sob demanda. Ler um deles antes da hora troca a
+// resposta: entrada vazia viraria 500, e um 429 da transcrição viraria 500 genérico.
+Deno.test("entrada vazia responde 400 sem ler dependência nenhuma", async () => {
+  const deps = {
+    sinal: new AbortController().signal,
+    carregarHistorico: () => Promise.resolve([]),
+    get db(): never { throw new Error("leu o banco"); },
+    get anthropic(): never { throw new Error("leu a IA"); },
+    get buscarClientesOmie(): never { throw new Error("leu o Omie"); },
+  } as DepsExtracao;
+  igual(await motivo({ texto: "" }, deps), "entrada_invalida 400", "antecipou uma dependência");
+});
+
+Deno.test("a busca do Omie só é montada depois da transcrição", async () => {
+  const { deps } = montar({ responder: () => { throw Object.assign(new Error("x"), { status: 429 }); } });
+  Object.defineProperty(deps, "buscarClientesOmie", { get() { throw new Error("leu o Omie"); } });
+  igual(await motivo({ texto: "", imagensBase64: [PNG_1X1], buscarCliente: true }, deps), "anthropic 429", "antecipou o Omie");
+});
+
+Deno.test("o orçamento conta desde a chegada da requisição, não desde a entrada no núcleo", async () => {
+  const controle = montar({ iniciadoEm: Date.now() });
+  igual(await motivo({}, controle.deps), "ok", "controle");
+  const { deps, pedidos } = montar({ iniciadoEm: Date.now() - 600_000 });
+  igual(await motivo({}, deps), "interrompido 504", "o relógio recomeçou no núcleo");
+  igual(pedidos.length, 0, "chamou a IA sem orçamento");
+});

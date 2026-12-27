@@ -17,7 +17,7 @@
 # #2700 fez: e o cenario em que so a sintaxe sobra.
 # @origem:   docs/historico/ia-nao-precifica.md (incidente BOOT_ERROR, hotfix #2720)
 # @suspeito: edges:sintaxe
-edges-redeclaracao-no-handler | supabase/functions/_shared/extracao-pedido.ts | $feito = 1 if !$feito && s/^(\s+const avisoFotos = avisoImagensRejeitadas\(imagensRejeitadas\);\n)/$1$1/
+edges-redeclaracao-no-handler | supabase/functions/analyze-unified-order/index.ts | $feito = 1 if !$feito && s/^(\s+const iniciadoEm = Date\.now\(\);\n)/$1$1/
 # @dever-de-casa: bump-versao analyze-unified-order
 # @dever-de-casa: regenerar-fingerprints
-edges-redeclaracao-no-handler-diligente | supabase/functions/_shared/extracao-pedido.ts | $feito = 1 if !$feito && s/^(\s+const avisoFotos = avisoImagensRejeitadas\(imagensRejeitadas\);\n)/$1$1/
+edges-redeclaracao-no-handler-diligente | supabase/functions/analyze-unified-order/index.ts | $feito = 1 if !$feito && s/^(\s+const iniciadoEm = Date\.now\(\);\n)/$1$1/

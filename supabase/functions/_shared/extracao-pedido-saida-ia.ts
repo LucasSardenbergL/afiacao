@@ -39,7 +39,7 @@ export function numeroFinito(valor: unknown): number | null {
  * ("Quantidade (padrão 1)"), não um número inventado. Fracionário é preservado
  * (litro/kg são quantidades legítimas). O vendedor revisa antes de fechar.
  */
-export function quantidadeValida(valor: unknown): number {
+export function quantidadePedidaValida(valor: unknown): number {
   const n = numeroFinito(valor);
   return n !== null && n > 0 ? n : 1;
 }
@@ -72,7 +72,7 @@ export function sanitizarItemIA(cru: unknown): Record<string, unknown> | null {
   delete item.quantidade_explicita;
 
   // Sempre presente e numérico: `undefined` viraria NaN ao somar no carrinho.
-  item.quantity = quantidadeValida(item.quantity);
+  item.quantity = quantidadePedidaValida(item.quantity);
 
   // #4413 (P0-5): `codigo: 4403` derrubava a análise com 500 (`.replace` de número); a coerção
   // `String(4403)` tentada no #4402 casava por substring o código de outro produto (Codex r6), e a
@@ -212,7 +212,7 @@ function ehServico(item: Record<string, unknown>, tipo: TipoDeLista): boolean {
   return tipo === "servico" || (tipo === "sugestao" && item.type === "service");
 }
 
-function texto(v: unknown): string | null {
+function textoDaIA(v: unknown): string | null {
   return typeof v === "string" && v.trim() ? v.trim() : null;
 }
 
@@ -224,7 +224,7 @@ function codigoDeServico(v: unknown): number | null {
 function registrarConflito(item: Record<string, unknown>, conflitos: Set<string> | undefined, tipo: TipoDeLista): void {
   if (!conflitos) return;
   if (ehServico(item, tipo)) {
-    const ferramenta = texto(item.userToolId);
+    const ferramenta = textoDaIA(item.userToolId);
     if (!ferramenta) return;
     // Serviço = ferramenta + CÓDIGO do serviço: zerar a troca de pastilha não apaga a afiação pedida da
     // mesma ferramenta (Codex r5 do PR). Sem código, a recusa vale para a ferramenta inteira.
@@ -235,9 +235,9 @@ function registrarConflito(item: Record<string, unknown>, conflitos: Set<string>
   }
   // Produto: pelo id E pelo código lido — o id provisório (`product_id: "PRD00326"`) só vira o SKU no
   // resgate, DEPOIS daqui; o chamador confere o conflito no id FINAL (Codex r6 do PR).
-  const id = texto(item.product_id);
+  const id = textoDaIA(item.product_id);
   if (id) conflitos.add(`produto:${id}`);
-  const cod = texto(item.codigo);
+  const cod = textoDaIA(item.codigo);
   if (cod) conflitos.add(`codigo:${cod}`);
 }
 
@@ -249,13 +249,13 @@ function registrarConflito(item: Record<string, unknown>, conflitos: Set<string>
  */
 export function emConflito(item: Record<string, unknown>, conflitos: Set<string>, tipo: TipoDeLista): boolean {
   if (ehServico(item, tipo)) {
-    const ferramenta = texto(item.userToolId);
+    const ferramenta = textoDaIA(item.userToolId);
     if (!ferramenta) return false;
     const cod = codigoDeServico(item.omie_codigo_servico);
     if (cod === null) return conflitos.has(`servico:${ferramenta}:*`);
     return conflitos.has(`servico:${ferramenta}:${cod}`) || conflitos.has(`servico:${ferramenta}:`);
   }
-  const id = texto(item.product_id);
+  const id = textoDaIA(item.product_id);
   return id !== null && conflitos.has(`produto:${id}`);
 }
 

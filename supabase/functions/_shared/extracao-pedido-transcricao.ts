@@ -110,7 +110,7 @@ export function interpretarTranscricao(input: unknown): Transcricao | null {
 // ── Normalização e pontuação ─────────────────────────────────────────────────
 
 /** Minúsculas, sem acento, só [a-z0-9] separados por espaço. */
-export function normalizar(s: string): string {
+export function normalizarParaBusca(s: string): string {
   return s
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "")
@@ -121,7 +121,7 @@ export function normalizar(s: string): string {
 
 /** Só alfanuméricos — a forma comparável de um código (`FO05.6717` ≡ `fo056717`). */
 function compactar(s: string): string {
-  return normalizar(s).replace(/ /g, "");
+  return normalizarParaBusca(s).replace(/ /g, "");
 }
 
 const PALAVRAS_VAZIAS = new Set([
@@ -137,7 +137,7 @@ export const PALAVRAS_GENERICAS_CLIENTE = new Set([
 export function termos(s: string, vazias: ReadonlySet<string> = PALAVRAS_VAZIAS): string[] {
   const vistos = new Set<string>();
   const out: string[] = [];
-  for (const t of normalizar(s).split(" ")) {
+  for (const t of normalizarParaBusca(s).split(" ")) {
     if (t === "" || vazias.has(t) || vistos.has(t)) continue;
     if (t.length < 3 && !(t.length === 2 && /\d/.test(t))) continue;
     vistos.add(t);
@@ -217,7 +217,7 @@ export function rankearProdutos(
   k: number = TOP_K_POR_ITEM,
 ): ResultadoRanking<ProdutoCatalogoMinimo> {
   const indice: Indexado<ProdutoCatalogoMinimo>[] = catalogo.map((p) => {
-    const texto = normalizar(`${p.descricao ?? ""} ${p.codigo ?? ""}`);
+    const texto = normalizarParaBusca(`${p.descricao ?? ""} ${p.codigo ?? ""}`);
     return { linha: p, texto: ` ${texto} `, compacto: texto.replace(/ /g, ""), codigo: compactar(p.codigo ?? "") };
   });
   const desempate = (a: ProdutoCatalogoMinimo, b: ProdutoCatalogoMinimo) =>
@@ -269,7 +269,7 @@ export function rankearClientes(
   const indice: Indexado<PerfilMinimo>[] = perfis
     .filter((p) => p.user_id !== excluirUserId && p.name)
     .map((p) => {
-      const texto = normalizar(p.name ?? "");
+      const texto = normalizarParaBusca(p.name ?? "");
       return { linha: p, texto: ` ${texto} `, compacto: texto.replace(/ /g, ""), codigo: "" };
     });
   return topK(
