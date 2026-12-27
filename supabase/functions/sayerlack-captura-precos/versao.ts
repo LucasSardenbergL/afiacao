@@ -49,8 +49,10 @@ export const respostaSonda = criarRespostaSonda("sayerlack-captura-precos");
  *
  * `v2.0-item-sem-preco`: modo 'sem_preco' busca o item sem preço de pedido sugerido e leva o preço a ele; toda leitura
  * registra a condição de pagamento da tela; modo desconhecido é recusado em vez de virar captura completa.
+ *
+ * `v2.1-portal-fechado`: de sábado 12h a segunda 6h (SP) o portal está desligado e nada é tentado (`portal_fechado`).
  */
-export const VERSAO = "v2.0-item-sem-preco";
+export const VERSAO = "v2.1-portal-fechado";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
