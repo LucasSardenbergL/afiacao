@@ -6,13 +6,16 @@ await import(new URL("./index.ts", import.meta.url).href);
 const handler = h.handler();
 
 type Linha = Record<string, unknown>;
-const PARCELA: Linha = { id: "p-1", data_vencimento: "2026-03-28", valor_amortizacao: 800, valor_juros: 200, valor_total: 1000, estimado: false };
+const baixa = (o: Linha = {}): Linha => ({
+  id: "b-1", omie_codigo_lancamento: 11, omie_ncodbaixa: 501, data_movimento: "2026-03-28", valor: 1000, ausente_omie_desde: null, ...o,
+});
+const PARCELA: Linha = { id: "p-1", divida_id: "d-1", data_vencimento: "2026-03-28", valor_amortizacao: 800, valor_juros: 200, valor_total: 1000, estimado: false };
 const titulo = (o: Linha = {}): Linha => ({
   id: "cp-1", omie_codigo_lancamento: 11, valor_documento: 1000, valor_pago: 0, data_pagamento: null, data_vencimento: "2026-03-28",
   categoria_codigo: "2.05.03", categoria_descricao: "Pagamento de Empréstimos", status_titulo: "PAGO", ...o,
 });
 
-function banco(o: { dividas?: Linha[]; parcelas?: Linha[]; titulos?: Linha[]; falha?: string } = {}) {
+function banco(o: { dividas?: Linha[]; parcelas?: Linha[]; titulos?: Linha[]; baixas?: Linha[]; falha?: string } = {}) {
   const dre = new Map<string, Linha>();
   const leituras: string[] = [];
   h.responderForaDoGate(async (r) => {
@@ -24,7 +27,16 @@ function banco(o: { dividas?: Linha[]; parcelas?: Linha[]; titulos?: Linha[]; fa
       leituras.push(`${tabela}?${url.searchParams}`);
       if (tabela === o.falha) return json({ code: "57014", message: "timeout" }, 500);
       if (url.searchParams.get("id")?.startsWith("gt.")) return json([]);
-      if (tabela === "fin_dividas") return json(o.dividas ?? [{ id: "d-1", company: "oben" }]);
+      if (tabela === "fin_dividas") return json(o.dividas ?? [{ id: "d-1", cp_inclusion_status: "nao_sei" }]);
+      if (tabela === "fin_ic_contrapartes") return json([{ omie_codigo_cliente: 77 }]);
+      if (tabela === "fin_movimentacoes" && url.searchParams.get("categoria_descricao") === "eq.CONTA_CORRENTE_PAG") {
+        return json(o.baixas ?? [baixa()]);
+      }
+      // Ótica do título conciliada com as baixas: é o que faz o plano de caixa recompor o valor de FACE.
+      if (tabela === "fin_movimentacoes" && url.searchParams.get("categoria_descricao") === "eq.CONTA_A_PAGAR") {
+        const liquido = (o.baixas ?? [baixa()]).reduce((s, x) => s + Number(x.valor), 0);
+        return json([{ id: "o-1", omie_codigo_lancamento: 11, resumo_val_liquido: liquido, resumo_liquidado: true, resumo_lido_em: "2026-03-29T00:00:00Z" }]);
+      }
       if (tabela === "fin_divida_parcelas") return json(o.parcelas ?? [PARCELA]);
       if (tabela === "fin_contas_pagar") {
         const cat = url.searchParams.get("categoria_codigo");
@@ -97,14 +109,38 @@ Deno.test("handler: parcelamento de imposto igual a uma parcela NÃO é aberto",
   igual(resumo(b.dre.get("competencia")), [0, 0, 1000, true], "resultado");
 });
 
-Deno.test("handler: pagamento de valor diferente no caixa não é rateado", async () => {
-  const b = banco({ titulos: [titulo({ valor_pago: 1015 })] });
-  igual(await calcular("caixa"), 200, "status");
-  igual(resumo(b.dre.get("caixa")), [0, 0, 1015, true], "resultado");
-  igual((det(b.dre.get("caixa")).parcelas_divida as Linha).pendentes, { valor_do_mes_difere: 1 }, "motivo");
-});
+const PENDENTES_CAIXA: Array<[string, Parameters<typeof banco>[0], string]> = [
+  ["duas baixas com desconto (500 + 450)", { baixas: [baixa({ valor: 500 }), baixa({ id: "b-2", omie_ncodbaixa: 502, valor: 450 })] }, "baixa_nao_confere"],
+  ["baixa com mora (1.015)", { baixas: [baixa({ valor: 1015 })] }, "baixa_nao_confere"],
+  ["parcial que soma quase o total", { titulos: [titulo({ status_titulo: "PAGTO PARCIAL", valor_pago: 999.99 })] }, "baixa_nao_confere"],
+  ["pago sem baixa bancária", { baixas: [] }, "baixa_nao_confere"],
+];
+for (const [caso, dados, motivo] of PENDENTES_CAIXA) {
+  Deno.test(`handler caixa: ${caso} não é aberto`, async () => {
+    const b = banco(dados);
+    igual(await calcular("caixa"), 200, "status");
+    const l = b.dre.get("caixa");
+    igual([l?.despesas_financeiras, l?.resultado_provisorio], [0, true], "resultado");
+    igual((det(l).parcelas_divida as Linha).pendentes, { [motivo]: 1 }, "motivo");
+  });
+}
 
-for (const falha of ["fin_dividas", "fin_divida_parcelas"]) {
+const PENDENTES_COMPETENCIA: Array<[string, Parameters<typeof banco>[0], string]> = [
+  ["título ausente do Omie", { titulos: [titulo({ ausente_omie_desde: "2026-04-01" })] }, "titulo_ausente_no_omie"],
+  ["fornecedor é empresa do grupo", { titulos: [titulo({ omie_codigo_cliente_fornecedor: 77 })] }, "emprestimo_entre_empresas"],
+  ["dívida declarada fora do contas a pagar", { dividas: [{ id: "d-1", cp_inclusion_status: "nao" }] }, "divida_fora_do_cp"],
+];
+for (const [caso, dados, motivo] of PENDENTES_COMPETENCIA) {
+  Deno.test(`handler competencia: ${caso} não é aberto`, async () => {
+    const b = banco(dados);
+    igual(await calcular("competencia"), 200, "status");
+    const l = b.dre.get("competencia");
+    igual(resumo(l), [0, 0, 1000, true], "resultado");
+    igual((det(l).parcelas_divida as Linha).pendentes, { [motivo]: 1 }, "motivo");
+  });
+}
+
+for (const falha of ["fin_dividas", "fin_divida_parcelas", "fin_ic_contrapartes"]) {
   Deno.test(`handler: falha ao ler ${falha} não grava DRE como se não houvesse cadastro`, async () => {
     const b = banco({ falha });
     igual((await calcular("competencia")) >= 500, true, "status de erro");

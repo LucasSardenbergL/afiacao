@@ -471,7 +471,7 @@ function ParcelasEditor({
       </div>
       <p className="text-xs text-muted-foreground">
         O DRE usa os juros daqui quando o total é igual ao do Omie e o vencimento fica a até 7 dias. O
-        total tem de ser amortização + juros. Parcela marcada como estimada não entra. Depois de salvar,
+        total tem de ser amortização + juros. Parcela estimada ou com juros zero não entra. Depois de salvar,
         recalcule o DRE dos meses.
       </p>
 

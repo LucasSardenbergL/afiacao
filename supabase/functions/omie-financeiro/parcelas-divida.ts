@@ -7,6 +7,7 @@
 // Precisão > recall: só separa com casamento 1:1 inequívoco. Qualquer dúvida mantém o título INTEIRO em
 // `fora_dre` (provisório), com o motivo contado em detalhamento.parcelas_divida. Nunca estima.
 
+import { exigirLinhas } from "../_shared/leitura-critica.ts";
 import { type BancoTitulos, paginarComTeto } from "./titulos-dre.ts";
 
 /**
@@ -25,7 +26,13 @@ export type MotivoPendente =
   | "casamento_ambiguo"
   | "parcela_estimada"
   | "soma_nao_fecha"
-  | "valor_do_mes_difere";
+  | "juros_zerados"
+  | "divida_fora_do_cp"
+  | "titulo_ausente_no_omie"
+  | "emprestimo_entre_empresas"
+  | "titulo_mudou_na_leitura"
+  | "valor_do_mes_difere"
+  | "baixa_nao_confere";
 
 export type ParcelaCadastrada = {
   vencimento: string;
@@ -33,12 +40,20 @@ export type ParcelaCadastrada = {
   jurosCent: number;
   totalCent: number;
   estimada: boolean;
+  /** O cadastro diz que esta dívida NÃO passa pelo contas a pagar: casar com um título seria coincidência. */
+  foraDoCp: boolean;
 };
 
-export type TituloEmprestimo = { codigo: number; vencimento: string; valorCent: number };
+export type TituloEmprestimo = {
+  codigo: number;
+  vencimento: string;
+  valorCent: number;
+  /** Motivo do próprio título que impede abrir. Ele segue contando para a ambiguidade dos outros. */
+  veto: MotivoPendente | null;
+};
 
 export type Abertura =
-  | { tipo: "separar"; principalCent: number; jurosCent: number; totalCent: number }
+  | { tipo: "separar"; principalCent: number; jurosCent: number; totalCent: number; vencimento: string }
   | { tipo: "pendente"; motivo: MotivoPendente };
 
 /** R$ → centavos inteiros. Ausente ou ilegível é `null`, nunca 0. */
@@ -73,17 +88,26 @@ export function abrirParcelas(
     const [p] = candidatas;
     if (candidatas.length > 1 || titulos.filter((o) => casa(o, p)).length > 1) {
       saida.set(t.codigo, { tipo: "pendente", motivo: "casamento_ambiguo" });
+    } else if (t.veto) {
+      saida.set(t.codigo, { tipo: "pendente", motivo: t.veto });
+    } else if (p.foraDoCp) {
+      saida.set(t.codigo, { tipo: "pendente", motivo: "divida_fora_do_cp" });
     } else if (p.estimada) {
       saida.set(t.codigo, { tipo: "pendente", motivo: "parcela_estimada" });
     } else if (p.amortizacaoCent + p.jurosCent !== p.totalCent) {
       // Sobra = tarifa/seguro/multa não informada, ou juros em branco: não dá para dizer o que é.
       saida.set(t.codigo, { tipo: "pendente", motivo: "soma_nao_fecha" });
+    } else if (p.jurosCent === 0) {
+      // O banco grava juros em branco como 0 (DEFAULT/COALESCE), e a tela antiga também: não dá para
+      // distinguir "sem juros" de "não informado".
+      saida.set(t.codigo, { tipo: "pendente", motivo: "juros_zerados" });
     } else {
       saida.set(t.codigo, {
         tipo: "separar",
         principalCent: p.amortizacaoCent,
         jurosCent: p.jurosCent,
         totalCent: p.totalCent,
+        vencimento: t.vencimento,
       });
     }
   }
@@ -108,7 +132,13 @@ export function novoResumoParcelasDivida(): ResumoParcelasDivida {
  */
 export function separarValorDoMes(
   abertura: Abertura | undefined,
-  valor: number,
+  linha: {
+    valor: number;
+    documento: unknown;
+    vencimento: unknown;
+    /** Só no caixa: as baixas bancárias somam o documento exato. Na competência, `true`. */
+    baixaConfere: boolean;
+  },
   resumo: ResumoParcelasDivida,
 ): { principal: number; juros: number } | null {
   const pendente = (motivo: MotivoPendente) => {
@@ -117,7 +147,12 @@ export function separarValorDoMes(
   };
   if (!abertura) return pendente("sem_parcela_cadastrada");
   if (abertura.tipo === "pendente") return pendente(abertura.motivo);
-  if (centavos(valor) !== abertura.totalCent) return pendente("valor_do_mes_difere");
+  // As duas leituras não são atômicas: o sync pode ter mudado o título entre elas.
+  if (linha.vencimento !== abertura.vencimento || centavos(linha.documento) !== abertura.totalCent) {
+    return pendente("titulo_mudou_na_leitura");
+  }
+  if (centavos(linha.valor) !== abertura.totalCent) return pendente("valor_do_mes_difere");
+  if (!linha.baixaConfere) return pendente("baixa_nao_confere");
   const principal = abertura.principalCent / 100;
   const juros = abertura.jurosCent / 100;
   resumo.separadas += 1;
@@ -132,14 +167,16 @@ export function separarValorDoMes(
  */
 export async function carregarAberturas(db: BancoTitulos, company: string): Promise<Map<number, Abertura>> {
   const dividas = await paginarComTeto(
-    db, "fin_dividas", "company",
+    db, "fin_dividas", "cp_inclusion_status",
     (q) => q.eq("company", company).eq("ativo", true),
     `fin_dividas ${company}`,
   );
   if (dividas.length === 0) return new Map();
 
+  const foraDoCp = new Set(dividas.filter((d) => d.cp_inclusion_status === "nao").map((d) => d.id));
+
   const linhas = await paginarComTeto(
-    db, "fin_divida_parcelas", "data_vencimento, valor_amortizacao, valor_juros, valor_total, estimado",
+    db, "fin_divida_parcelas", "divida_id, data_vencimento, valor_amortizacao, valor_juros, valor_total, estimado",
     (q) => q.in("divida_id", dividas.map((d) => d.id)),
     `fin_divida_parcelas ${company}`,
   );
@@ -150,12 +187,21 @@ export async function carregarAberturas(db: BancoTitulos, company: string): Prom
     if (amortizacaoCent === null || jurosCent === null || totalCent === null || typeof l.data_vencimento !== "string") {
       throw new Error(`fin_divida_parcelas ${company}: parcela ilegível — DRE não é gravado com juros incertos.`);
     }
-    return { vencimento: l.data_vencimento, amortizacaoCent, jurosCent, totalCent, estimada: l.estimado !== false };
+    return { vencimento: l.data_vencimento, amortizacaoCent, jurosCent, totalCent, estimada: l.estimado !== false, foraDoCp: foraDoCp.has(l.divida_id) };
   });
   if (parcelas.length === 0) return new Map();
 
+  // Toda empresa tem contraparte semeada pela migration: lista vazia é cadastro perdido, e sem ela o veto
+  // de empréstimo entre empresas falharia aberto.
+  const doGrupo = exigirLinhas(
+    await db.from<Record<string, unknown>>("fin_ic_contrapartes").select("omie_codigo_cliente").eq("empresa", company),
+    `fin_ic_contrapartes ${company}`,
+  );
+  const fornecedoresDoGrupo = new Set(doGrupo.map((g) => String(g.omie_codigo_cliente)));
+
   const brutos = await paginarComTeto(
-    db, "fin_contas_pagar", "omie_codigo_lancamento, data_vencimento, valor_documento",
+    db, "fin_contas_pagar",
+    "omie_codigo_lancamento, omie_codigo_cliente_fornecedor, data_vencimento, valor_documento, ausente_omie_desde, excluido_omie_em",
     (q) =>
       q.eq("company", company).neq("status_titulo", "CANCELADO")
         .in("categoria_codigo", [...CODIGOS_PARCELA_EMPRESTIMO]),
@@ -166,7 +212,13 @@ export async function carregarAberturas(db: BancoTitulos, company: string): Prom
     const valorCent = centavos(b.valor_documento);
     // Título sem código, valor ou vencimento não casa com nada; segue em `fora_dre`.
     if (b.omie_codigo_lancamento == null || valorCent === null || typeof b.data_vencimento !== "string") continue;
-    titulos.push({ codigo: Number(b.omie_codigo_lancamento), vencimento: b.data_vencimento, valorCent });
+    const veto: MotivoPendente | null = b.ausente_omie_desde != null || b.excluido_omie_em != null
+      ? "titulo_ausente_no_omie"
+      // Os juros seriam despesa aqui sem a receita espelhada na credora: o consolidado perderia dinheiro.
+      : fornecedoresDoGrupo.has(String(b.omie_codigo_cliente_fornecedor))
+      ? "emprestimo_entre_empresas"
+      : null;
+    titulos.push({ codigo: Number(b.omie_codigo_lancamento), vencimento: b.data_vencimento, valorCent, veto });
   }
   return abrirParcelas(titulos, parcelas);
 }

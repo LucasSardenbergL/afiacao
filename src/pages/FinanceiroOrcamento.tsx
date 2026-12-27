@@ -11,7 +11,7 @@ import { useQuery } from '@tanstack/react-query';
 import { getDRE, DRE_LINHAS, getCategoryMappings, type FinDRE } from '@/services/financeiroService';
 import { getOrcamento, upsertOrcamento, getCategoriasCompetenciaRaw, getTitulosEntidadeRaw, type OrcamentoLinha } from '@/services/financeiroV2Service';
 import { projetarDRE, seedOrcamento, mesesFechados, LINHAS_INPUT, type MesDRE, type LinhaInput } from '@/lib/financeiro/orcamento-forecast-helpers';
-import { drillLinha, fontesDaLinha, codigosDaLinha } from '@/lib/financeiro/orcamento-drill-helpers';
+import { jurosSeparadosNoDRE, drillLinha, fontesDaLinha, codigosDaLinha } from '@/lib/financeiro/orcamento-drill-helpers';
 import { regimeVigente } from '@/lib/financeiro/dre-helpers';
 import { entidadeDaLinha, concentrarPorEntidade, combinarOrigensEntidade } from '@/lib/financeiro/orcamento-entidade-helpers';
 import { DrillVarianciaPanel } from '@/components/financeiro/DrillVarianciaPanel';
@@ -237,8 +237,12 @@ const FinanceiroOrcamento = () => {
       realizadoSnapshot: fl.realizado_fechado,
       forecastRestante: fl.forecast_restante,
       varianciaAnual: fl.variancia,
+      jurosSeparados: {
+        ano: jurosSeparadosNoDRE(dre, mesesFechadosArr),
+        anoAnterior: jurosSeparadosNoDRE(dreAnoAnterior, mesesFechadosArr),
+      },
     });
-  }, [expandedLinha, drillBaseQuery.data, forecast.linhas, company, ano, mesesFechadosArr]);
+  }, [expandedLinha, drillBaseQuery.data, forecast.linhas, company, ano, mesesFechadosArr, dre, dreAnoAnterior]);
 
   // ── Drill v2: lente "Por fornecedor·cliente" (só em linhas puras) ──
   const [drillLente, setDrillLente] = useState<'categoria' | 'entidade'>('categoria');

@@ -2301,6 +2301,7 @@ async function calcularDRE(
   const periodo = { company, inicioMes, fimMes };
   const planosCR = new Map<number, PlanoCaixa>();
   const planosCP = new Map<number, PlanoCaixa>();
+  const baixaIntegralCP = new Set<number>();
   async function buscarCR() {
     if (regime === "competencia") {
       return await buscarTitulosCompetencia(dbTitulos, {
@@ -2336,6 +2337,7 @@ async function calcularDRE(
       lado: "CP", ...periodo, select: SEL_CP, statuses: ST_CP, titulosDoMes: doMes, baixaDerivada: baixaMapCP,
     });
     for (const [c, pl] of cpb.planos) planosCP.set(c, pl);
+    for (const c of cpb.baixaIntegral) baixaIntegralCP.add(c);
     return [...doMes, ...cpb.titulosExtras];
   }
   const receitas = await buscarCR();
@@ -2416,7 +2418,7 @@ async function calcularDRE(
           if (row.status_titulo === "PAGTO PARCIAL") resumoCpb.parciais_por_baixa += 1;
           if (decisao.ressalva) resumoCpb.com_ressalva[decisao.ressalva] = (resumoCpb.com_ressalva[decisao.ressalva] ?? 0) + 1;
           caixaValor += val;
-          acumularTitulo(val, cod, desc, isReceita, codLanc);
+          acumularTitulo(val, cod, desc, isReceita, row);
           continue;
         }
         const baixaMap = isReceita ? baixaMapCR : baixaMapCP;
@@ -2432,16 +2434,22 @@ async function calcularDRE(
         caixaValor += val;
         if (usouFallback) fallbackValor += val;
       }
-      acumularTitulo(val, cod, desc, isReceita, row.omie_codigo_lancamento as number | null);
+      acumularTitulo(val, cod, desc, isReceita, row);
     }
   }
 
   // Título: parcela de empréstimo com principal × juros CONHECIDOS entra como dois valores da mesma chave
   // do detalhamento; todo o resto segue inteiro para a linha do mapa.
-  function acumularTitulo(val: number, cod: string, desc: string, isReceita: boolean, codLanc: number | null) {
+  function acumularTitulo(val: number, cod: string, desc: string, isReceita: boolean, row: Record<string, unknown>) {
     const c = classificarLinhaDRE({ categoria_codigo: cod, categoria_descricao: desc, isReceita, regime: regimeTrib, mapping });
     if (!isReceita && c.linha === "fora_dre" && val !== 0 && CODIGOS_PARCELA_EMPRESTIMO.has(cod)) {
-      const partes = separarValorDoMes(codLanc != null ? aberturas.get(Number(codLanc)) : undefined, val, parcelasDivida);
+      const codLanc = Number(row.omie_codigo_lancamento ?? 0);
+      const partes = separarValorDoMes(aberturas.get(codLanc), {
+        valor: val,
+        documento: row.valor_documento,
+        vencimento: row.data_vencimento,
+        baixaConfere: regime === "competencia" || baixaIntegralCP.has(codLanc),
+      }, parcelasDivida);
       if (partes) {
         if (partes.principal !== 0) acumular(partes.principal, cod, desc, isReceita, { ...c, linha: "nao_resultado" });
         if (partes.juros !== 0) acumular(partes.juros, cod, desc, isReceita, { ...c, linha: "despesas_financeiras" });

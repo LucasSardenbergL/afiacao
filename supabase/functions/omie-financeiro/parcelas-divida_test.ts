@@ -12,13 +12,13 @@ import {
 const igual = (a: unknown, b: unknown, msg = "valor") => conferir(a, b, msg);
 
 const P = (o: Partial<ParcelaCadastrada> = {}): ParcelaCadastrada => ({
-  vencimento: "2026-03-28", amortizacaoCent: 80_000, jurosCent: 20_000, totalCent: 100_000, estimada: false, ...o,
+  vencimento: "2026-03-28", amortizacaoCent: 80_000, jurosCent: 20_000, totalCent: 100_000, estimada: false, foraDoCp: false, ...o,
 });
-const T = (o: Partial<TituloEmprestimo> = {}): TituloEmprestimo => ({ codigo: 1, vencimento: "2026-03-28", valorCent: 100_000, ...o });
+const T = (o: Partial<TituloEmprestimo> = {}): TituloEmprestimo => ({ codigo: 1, vencimento: "2026-03-28", valorCent: 100_000, veto: null, ...o });
 const motivo = (a: Abertura | undefined) => (a?.tipo === "pendente" ? a.motivo : a?.tipo);
 
 Deno.test("casamento único separa principal e juros", () => {
-  igual(abrirParcelas([T()], [P()]).get(1), { tipo: "separar", principalCent: 80_000, jurosCent: 20_000, totalCent: 100_000 });
+  igual(abrirParcelas([T()], [P()]).get(1), { tipo: "separar", principalCent: 80_000, jurosCent: 20_000, totalCent: 100_000, vencimento: "2026-03-28" });
 });
 
 Deno.test("vencimento: 7 dias de diferença casam, 8 não", () => {
@@ -54,20 +54,31 @@ Deno.test("estimada e soma que não fecha seguem pendentes", () => {
   igual(motivo(abrirParcelas([T()], [P({ amortizacaoCent: 100_000 })]).get(1)), "soma_nao_fecha");
 });
 
-Deno.test("empréstimo sem juros: principal inteiro é uma resposta válida", () => {
-  igual(motivo(abrirParcelas([T()], [P({ amortizacaoCent: 100_000, jurosCent: 0 })]).get(1)), "separar");
+Deno.test("juros zero não prova empréstimo sem juros (o banco grava branco como 0)", () => {
+  igual(motivo(abrirParcelas([T()], [P({ amortizacaoCent: 100_000, jurosCent: 0 })]).get(1)), "juros_zerados");
 });
 
-Deno.test("valor do mês diferente da parcela não é rateado", () => {
-  const a: Abertura = { tipo: "separar", principalCent: 80_000, jurosCent: 20_000, totalCent: 100_000 };
+Deno.test("título vetado não abre, mas ainda torna o gêmeo ambíguo", () => {
+  igual(motivo(abrirParcelas([T({ veto: "titulo_ausente_no_omie" })], [P()]).get(1)), "titulo_ausente_no_omie");
+  igual(motivo(abrirParcelas([T(), T({ codigo: 2, veto: "titulo_ausente_no_omie" })], [P()]).get(1)), "casamento_ambiguo");
+});
+
+Deno.test("dívida declarada fora do contas a pagar não explica título nenhum", () => {
+  igual(motivo(abrirParcelas([T()], [P({ foraDoCp: true })]).get(1)), "divida_fora_do_cp");
+});
+
+Deno.test("separarValorDoMes: só abre com valor, documento, vencimento e baixa conferindo", () => {
+  const a: Abertura = { tipo: "separar", principalCent: 80_000, jurosCent: 20_000, totalCent: 100_000, vencimento: "2026-03-28" };
+  const ok = { valor: 1000, documento: 1000, vencimento: "2026-03-28", baixaConfere: true };
   const r = novoResumoParcelasDivida();
-  igual(separarValorDoMes(a, 500, r), null);
-  igual(separarValorDoMes(a, 1010, r), null);
-  igual(separarValorDoMes(undefined, 1000, r), null);
-  igual(separarValorDoMes(a, 1000, r), { principal: 800, juros: 200 });
+  igual(separarValorDoMes(a, ok, r), { principal: 800, juros: 200 });
+  for (const troca of [{ valor: 500 }, { valor: 1015 }, { vencimento: "2026-04-28" }, { documento: 1000.01 }, { documento: null }, { baixaConfere: false }]) {
+    igual(separarValorDoMes(a, { ...ok, ...troca }, r), null, JSON.stringify(troca));
+  }
+  igual(separarValorDoMes(undefined, ok, r), null);
   igual(r, {
     contrato: "parcelas-divida-v1", separadas: 1, principal: 800, juros: 200,
-    pendentes: { valor_do_mes_difere: 2, sem_parcela_cadastrada: 1 },
+    pendentes: { valor_do_mes_difere: 2, titulo_mudou_na_leitura: 3, baixa_nao_confere: 1, sem_parcela_cadastrada: 1 },
   });
 });
 

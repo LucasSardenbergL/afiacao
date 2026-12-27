@@ -205,6 +205,8 @@ export type CaixaPorBaixaCarregado = {
   titulosExtras: Linha[];
   /** Plano por código, para TODO título do universo (os do mês + os extras). */
   planos: Map<number, PlanoCaixa>;
+  /** Liquidados cujas baixas bancárias somam EXATAMENTE o documento (sem desconto, mora nem falta). */
+  baixaIntegral: Set<number>;
 };
 
 /**
@@ -330,7 +332,14 @@ export async function carregarCaixaPorBaixa(
   }
 
   const planos = new Map<number, PlanoCaixa>();
+  const baixaIntegral = new Set<number>();
   for (const [c, t] of conhecidos) {
+    const documento = paraCentavos(t.valor_documento);
+    const doTitulo = baixas.get(c) ?? [];
+    if (
+      doTitulo.length > 0 && STATUS_LIQUIDADO.has(String(t.status_titulo)) &&
+      doTitulo.reduce((s, b) => s + b.centavos, 0) === documento
+    ) baixaIntegral.add(c);
     planos.set(c, planejarCaixaTitulo({
       status: String(t.status_titulo ?? ""),
       documentoCentavos: paraCentavos(t.valor_documento),
@@ -340,7 +349,7 @@ export async function carregarCaixaPorBaixa(
       dataBaixaDerivada: p.baixaDerivada.get(c) ?? null,
     }, baixas.get(c) ?? []));
   }
-  return { titulosExtras, planos };
+  return { titulosExtras, planos, baixaIntegral };
 }
 
 /** Contagem por modo/motivo para o detalhamento (o que entrou por baixa e o que degradou). */
