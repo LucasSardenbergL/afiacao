@@ -115,3 +115,26 @@ teste("conferência com erro do banco → não chama o portal e volta à fila", 
   const u = s.patches.at(-1)!;
   igual([s.browserless, u.corpo.status_envio_portal, u.filtro.includes("status_envio_portal=eq.enviando_portal")], [0, "erro_retentavel", true], "nada enviado, e só volta à fila se ainda é deste run");
 });
+
+teste("watchdog não marca o pedido que renovou o carimbo depois da leitura", async () => {
+  for (const [marcados, esperado] of [[[], 0], [[{ id: 700 }], 1]] as const) {
+    h.limpar();
+    let filtro = "", tentativas = 0;
+    h.responderForaDoGate((r) => {
+      const u = new URL(r.url);
+      const rota = u.pathname.replace("/rest/v1/", "");
+      if (rota === "pedidos_portal_tentativas") tentativas++;
+      if (rota === "pedido_compra_sugerido" && r.method === "PATCH") {
+        filtro = decodeURIComponent(u.search);
+        return json(marcados);
+      }
+      return json(rota === "pedido_compra_sugerido" ? [{ id: 700 }] : []);
+    });
+    const r = await h.handler()(new Request(`${ENV_TESTE.SUPABASE_URL}/functions/v1/enviar-pedido-portal-sayerlack`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-cron-secret": ENV_TESTE.CRON_SECRET },
+      body: JSON.stringify({ watchdog: true }),
+    }));
+    igual([(await r.json()).conciliacao, tentativas > 0, filtro.includes("atualizado_em=lt.")], [esperado, esperado === 1, true], `marcados=${marcados.length}`);
+  }
+});
