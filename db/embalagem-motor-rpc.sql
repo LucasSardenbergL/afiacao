@@ -3,7 +3,8 @@
 --
 -- O guard src/lib/reposicao/__tests__/embalagem-motor-paridade.test.ts exige que este arquivo, do CREATE OR
 -- REPLACE até o FIM, seja IGUAL ao trecho da ÚLTIMA migration que recria a função (a que vence em prod).
--- Desde 2026-12-26 essa migration é a 20261226010000_reposicao_motor_nota_recebida_nao_conta.sql (horizonte de 30 dias e
+-- Desde 2026-12-27 essa migration é a 20261227200000_reposicao_sayerlack_portal_fechado.sql (Sayerlack sem sugestão com o portal
+-- fechado); antes, a 20261226040000 (nada novo do item em envio no portal); antes, a 20261226010000_reposicao_motor_nota_recebida_nao_conta.sql (horizonte de 30 dias e
 -- chave já recebida fora da nota a caminho); antes, a 20261226000000 (pedido em falha que
 -- está em envio no portal conta como a caminho); antes, a 20261225220000 (nota emitida e não
 -- recebida, sem pedido no Omie, conta como a caminho); antes, a 20261224210000 (soma o saldo
@@ -809,6 +810,8 @@ BEGIN
            CASE WHEN sn.preco_unitario IS NOT NULL THEN sn.qtde_final * sn.preco_unitario END
     FROM skus_necessitando sn
     WHERE sn.qtde_sugerida > 0 AND sn.qtde_final > 0 AND NOT sn.suprimido AND sn.compra_suspensa_id IS NOT NULL
+      -- [PORTAL FECHADO] sem a suspensão também não seria comprada agora: não é compra evitada por ela.
+      AND NOT public.reposicao_portal_fechado_para(sn.empresa, sn.fornecedor_nome, now())
     RETURNING 1
   ),
   -- [TETO cobertura] Filtro ÚNICO dos dois INSERTs (Codex P0: divergência entre cabeçalho e item geraria pedido
@@ -818,6 +821,8 @@ BEGIN
     SELECT * FROM skus_necessitando sn
     WHERE sn.qtde_sugerida > 0 AND sn.qtde_final > 0 AND NOT sn.suprimido AND sn.compra_suspensa_id IS NULL
       AND sn.estoque_efetivo <= sn.ponto_pedido   -- [RETRATO VELHO ALTO] 2ª camada: linha admitida só para o log nunca vira pedido
+      -- [PORTAL FECHADO] sem como enviar, não sugere (Lucas, 2026-12-27). now() e não p_data_ciclo: vale a hora de quem pede.
+      AND NOT public.reposicao_portal_fechado_para(sn.empresa, sn.fornecedor_nome, now())
   ),
   pedidos_por_fornecedor_grupo AS (
     INSERT INTO pedido_compra_sugerido (
@@ -1269,3 +1274,50 @@ BEGIN
   RAISE NOTICE 'BLOQUEIO-EM-ENVIO-OK';
 END
 $pos_bq$;
+
+-- ── [PORTAL FECHADO] a janela, lida pelos dois geradores. Na cauda porque as provas irmãs carregam daqui para baixo.
+-- Espelha portalSayerlackFechado (supabase/functions/disparar-pedidos-aprovados/janela-portal.ts); a prova compara hora a hora.
+CREATE OR REPLACE FUNCTION public.reposicao_portal_fechado_para(p_empresa text, p_fornecedor_nome text, p_momento timestamptz)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  -- dow: 0 domingo · 1 segunda · 6 sábado. NULL em qualquer entrada = não bloqueia, como na edge.
+  SELECT COALESCE(p_empresa = 'OBEN' AND p_fornecedor_nome ILIKE '%SAYERLACK%'
+                  AND CASE extract(dow FROM sp.t) WHEN 0 THEN true
+                                                  WHEN 6 THEN extract(hour FROM sp.t) >= 12
+                                                  WHEN 1 THEN extract(hour FROM sp.t) < 6
+                                                  ELSE false END, false)
+    FROM (SELECT p_momento AT TIME ZONE 'America/Sao_Paulo' AS t) sp
+$function$;
+REVOKE ALL ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) TO authenticated, service_role;
+COMMENT ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) IS
+  'true = o portal deste fornecedor está fora do ar no momento dado (Sayerlack: sábado 12:00 a segunda 06:00, SP), então os geradores não sugerem compra dele.';
+
+-- PÓS, autocontida: o motor consulta a janela no filtro único de cabeçalho e item, e a janela responde certo.
+DO $pos_pf$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+  v_filtro text := 'AND NOT public.reposicao_portal_fechado_para(sn.empresa, sn.fornecedor_nome, now())';
+BEGIN
+  IF (length(v_cod) - length(replace(v_cod, v_filtro, ''))) / length(v_filtro) IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION 'POS-PF1 FALHOU: o motor sugere Sayerlack com o portal fechado, ou a conta como evitada pela suspensão';
+  END IF;
+  IF has_function_privilege('anon', 'public.reposicao_portal_fechado_para(text, text, timestamptz)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.reposicao_portal_fechado_para(text, text, timestamptz)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.reposicao_portal_fechado_para(text, text, timestamptz)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'POS-PF2 FALHOU: acesso errado em reposicao_portal_fechado_para';
+  END IF;
+  IF (SELECT string_agg(public.reposicao_portal_fechado_para(e.emp, e.forn, e.t::timestamptz)::text, ' ' ORDER BY e.n)
+        FROM (VALUES (1, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-26 11:59:59-03'), (2, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-26 12:00:00-03'),
+                     (3, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-28 05:59:59-03'), (4, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-28 06:00:00-03'),
+                     (5, 'OBEN', 'MIRKA BRASIL LTDA', '2026-12-27 12:00:00-03')) AS e(n, emp, forn, t))
+     IS DISTINCT FROM 'false true true false false' THEN
+    RAISE EXCEPTION 'POS-PF3 FALHOU: a janela do portal responde errado (libera fechado ou trava aberto)';
+  END IF;
+  RAISE NOTICE 'PORTAL-FECHADO-MOTOR-OK';
+END
+$pos_pf$;

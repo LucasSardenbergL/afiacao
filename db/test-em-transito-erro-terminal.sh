@@ -28,6 +28,9 @@ MIG_PROD="$REPO_ROOT/supabase/migrations/20260904232555_reposicao_qtde_multiplo_
 MIG_NULLSAFE="$REPO_ROOT/supabase/migrations/20260925210332_reposicao_em_transito_guarda_fantasma_null_safe.sql"  # a viva na PROD depois (sem disparado_simulado, JOIN com COALESCE)
 MIG="$REPO_ROOT/supabase/migrations/20260925225004_reposicao_em_transito_simulado_e_join_grupo_null_safe.sql"
 FIXTURE="$REPO_ROOT/db/embalagem-motor-rpc.sql"
+# shellcheck disable=SC1091  # helper versionado ao lado
+. "$REPO_ROOT/db/lib/portal-aberto.sh"
+FIXTURE="$(portal_aberto "$FIXTURE")" || exit 1   # a Sayerlack é o fornecedor de teste: sem isto, vermelho todo fim de semana
 
 [ -x "$PGBIN/initdb" ] || { echo "postgresql@${PGVER} ausente"; exit 1; }
 CELLAR="$(brew --prefix "postgresql@${PGVER}")"

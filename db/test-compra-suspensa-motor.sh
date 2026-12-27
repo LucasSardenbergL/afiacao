@@ -17,6 +17,9 @@ DATA="$(mktemp -d "/tmp/pgtest-${SLUG}.XXXXXX")/data"
 : "${LC_ALL:=C}"; export LC_ALL LANG="$LC_ALL"
 MIG="$REPO_ROOT/supabase/migrations/20261101090000_reposicao_compra_suspensa.sql"
 FIXTURE="$REPO_ROOT/db/embalagem-motor-rpc.sql"
+# shellcheck disable=SC1091  # helper versionado ao lado
+. "$REPO_ROOT/db/lib/portal-aberto.sh"
+FIXTURE="$(portal_aberto "$FIXTURE")" || exit 1   # a Sayerlack é o fornecedor de teste: sem isto, vermelho todo fim de semana
 
 [ -x "$PGBIN/initdb" ] || { echo "postgresql@${PGVER} ausente"; exit 1; }
 CELLAR="$(brew --prefix "postgresql@${PGVER}")"

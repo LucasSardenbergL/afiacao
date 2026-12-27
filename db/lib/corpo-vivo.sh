@@ -242,6 +242,8 @@ CV_PREDECESSORAS=(
 #   · 20261226040000 (reposição · nada novo do item enquanto o pedido dele está em envio no portal) recria a MESMA função; a
 #     PRE exige o corpo da 20261226010000 (md5 dd258be0…), que está FORA (acima). Prova: db/test-bloqueio-em-envio.sh, 70
 #     asserts, 13 sabotagens com controle, 1 PRE e 2 PÓS, nos dois locales.
+#   · 20261227200000 (reposição · Sayerlack sem sugestão com o portal fechado) recria a MESMA função; a PRE exige o corpo da
+#     20261226040000 (md5 0d8550be…), que está FORA (acima). Prova: db/test-sayerlack-portal-fechado.sh, 34 asserts.
 CV_FORA=(
   "20261111100000_radar_acompanhamento_pacote_g.sql"
   "20261111134000_radar_posse_pacote_l.sql"
@@ -262,6 +264,7 @@ CV_FORA=(
   "20261226000000_reposicao_portal_em_envio_conta_a_caminho.sql"
   "20261226010000_reposicao_motor_nota_recebida_nao_conta.sql"
   "20261226040000_reposicao_bloqueio_item_em_envio.sql"
+  "20261227200000_reposicao_sayerlack_portal_fechado.sql"
 )
 _cv_fora() {
   local x

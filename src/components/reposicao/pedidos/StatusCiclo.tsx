@@ -1,7 +1,7 @@
 import { format, isSameDay } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { CalendarClock, Calculator, Store } from 'lucide-react';
-import { proximaRodadaMotor, rodadaNaoRegistrada, portalSayerlackFechado, reaberturaPortal } from './ciclo-agenda';
+import { proximaRodadaMotor, rodadaNaoRegistrada, portalSayerlackFechado, reaberturaPortal, sayerlackForaDaLista } from './ciclo-agenda';
 import type { Leitura } from './contadores';
 
 const hhmm = (d: Date) => format(d, 'HH:mm', { locale: ptBR });
@@ -27,6 +27,8 @@ export function StatusCiclo({ ultimoCalculo, agora }: { ultimoCalculo: Leitura<s
   const fechado = portalSayerlackFechado(agora);
   const reabre = reaberturaPortal(agora);
   const iso = ultimoCalculo.estado === 'ok' ? ultimoCalculo.valor : null;
+  const foraDaLista = sayerlackForaDaLista(iso);
+  const volta = reabre ? proximaRodadaMotor(reabre) : null;
 
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1" data-testid="status-ciclo">
@@ -46,10 +48,12 @@ export function StatusCiclo({ ultimoCalculo, agora }: { ultimoCalculo: Leitura<s
         Próxima rodada automática: {isSameDay(proxima, agora) ? hhmm(proxima) : `amanhã ${hhmm(proxima)}`}
         {naoRegistrada ? ` · a das ${hhmm(naoRegistrada)} não registrou` : ''}
       </span>
-      <span className={`${ITEM} ${fechado ? 'text-status-warning' : 'text-muted-foreground'}`} data-testid="status-ciclo-portal">
+      <span className={`${ITEM} ${fechado || foraDaLista ? 'text-status-warning' : 'text-muted-foreground'}`} data-testid="status-ciclo-portal">
         <Store className="h-3.5 w-3.5" aria-hidden />
         {fechado
-          ? `Portal Sayerlack fechado${reabre ? ` até ${format(reabre, "EEE HH:mm", { locale: ptBR })}` : ''} — disparo novo espera`
+          ? `Portal Sayerlack fechado${reabre ? ` até ${format(reabre, "EEE HH:mm", { locale: ptBR })}` : ''} — ${
+            foraDaLista ? `volta ao cálculo${volta ? ` ${format(volta, "EEE HH:mm", { locale: ptBR })}` : ' quando reabrir'}` : 'disparo novo espera'}`
+          : foraDaLista ? 'Portal Sayerlack aberto — a Sayerlack volta no próximo cálculo'
           : 'Portal Sayerlack aberto'}
       </span>
     </div>

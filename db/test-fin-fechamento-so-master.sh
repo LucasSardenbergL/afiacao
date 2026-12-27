@@ -201,7 +201,8 @@ case "$CICLO" in travado=2026-02*reaberto=livre) ok "master fecha e trava; reabr
 echo "── estados que a migration recusa ──"
 recusa() { # nome | sql de preparo | marca
   local s; s=$(P -q --single-transaction -c "$2" -f "$MIG" 2>&1) && { falha "$1 (aplicou)"; return; }
-  if printf '%s' "$s" | grep -qF "$3"; then ok "$1"; else falha "$1: $s"; fi
+  if [[ "$s" == *"$3"* ]]; then   # sem pipe: `grep -q` sai no 1º acerto e, com pipefail, o printf cortado (141) reprovava
+    ok "$1"; else falha "$1: $s"; fi
 }
 recusa "PRE policy desconhecida" "CREATE POLICY outra ON public.fin_fechamentos FOR INSERT WITH CHECK (true)" "outra desconhecida"
 recusa "PRE fin_fech_write mudou" "CREATE POLICY fin_fech_write ON public.fin_fechamentos FOR UPDATE USING (true)" "fin_fech_write mudou"
@@ -213,7 +214,7 @@ recusa "POS has_role inacessivel" "REVOKE EXECUTE ON FUNCTION public.has_role(uu
 sed 's/^DROP POLICY IF EXISTS fin_fech_write .*//' "$MIG" > "$RODADA/sab.sql"
 P -q -f "$RODADA/policies-prod.sql"
 if S=$(P -q --single-transaction -f "$RODADA/sab.sql" 2>&1); then falha "POS via antiga viva (aplicou)"
-elif printf '%s' "$S" | grep -qF "POS FALHOU: quem escreve"; then ok "POS via antiga viva"; else falha "POS via antiga: $S"; fi
+elif [[ "$S" == *"POS FALHOU: quem escreve"* ]]; then ok "POS via antiga viva"; else falha "POS via antiga: $S"; fi
 
 echo "── SABOTAGENS (a PÓS sai do caminho: aqui quem acusa é a bateria) ──"
 # shellcheck disable=SC2016  # o $post$ é literal do SQL
