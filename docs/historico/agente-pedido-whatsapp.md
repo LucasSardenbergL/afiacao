@@ -248,6 +248,22 @@ produção o `private` tem privilégio padrão de `SELECT` para o `claude_ro`, o
 reproduzia. A PÓS passou a aceitar só esse `SELECT`, sem repasse; outro papel ou escrita continua derrubando (caso A9), e a
 base da prova nasce com o mesmo privilégio. Para as próximas: relação nova no `private` nasce legível pelo `claude_ro`.
 
+## F1.8 — a fila, só leitura (2026-12-27)
+
+`/vendas/pedidos-whatsapp` mostra o que o agente leu: a mensagem de um lado, o rascunho por empresa do outro. Não há botão
+que leve ao Omie. Lê `public.agente_pedido_fila(p_dias)`, um jsonb só (o PostgREST cortaria em 1.000 linhas), e
+`public.agente_pedido_fila_vista()` grava `fila_aberta` a cada abertura: é o sensor de uso.
+
+- **Releitura que falhou não esconde pedido.** "Obrigado" vira `nao_pedido`; depois chega "manda 10 caixas" e a leitura
+  falha. O veredito velho fica na linha, com `motivo`. A fila só descarta `nao_pedido` **sem** motivo.
+- **Erro nunca é fila vazia.** Forma inesperada também é erro. Quem perde o papel com a tela aberta para de ver os dados.
+- **O texto da mensagem sai inteiro, de propósito:** lê-lo é a razão da tela. Telefone sai com 4 dígitos, documento não sai,
+  e a razão social perde o CPF que a de MEI carrega.
+- **Sem item no menu.** Com o agente desligado a fila é vazia; o item entra quando ele ligar.
+
+**Codex (1 rodada, high):** 3 P1, 6 P2, 3 P3. Não aplicados: censurar o texto da mensagem (acima); paginar mensagens (a
+conversa fecha com 30 min de silêncio) e indexar `whatsapp_messages` (vazia hoje; a mesma view já roda todo minuto na triagem).
+
 ## F1.4 — a política `agente` no núcleo da extração (2026-12-27)
 
 **O que entrou.** `extrairPedido(entrada, deps, "agente")` devolve `{classe, linhas}`, a interface do plano. Dentro do
