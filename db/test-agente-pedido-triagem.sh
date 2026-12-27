@@ -476,7 +476,7 @@ troca() {
 SELECT set_config('s.f', :'f', false), set_config('s.de', :'de', false), set_config('s.para', :'para', false);
 DO $x$ DECLARE d text := pg_get_functiondef(current_setting('s.f')::regprocedure); de text := current_setting('s.de'); n int; BEGIN
   n := (length(d) - length(replace(d, de, ''))) / length(de);
-  IF n <> 1 THEN RAISE EXCEPTION 'trecho aparece % vezes', n; END IF;
+  IF n IS DISTINCT FROM 1 THEN RAISE EXCEPTION 'trecho aparece % vezes', n; END IF;
   EXECUTE replace(d, de, current_setting('s.para'));
 END $x$;
 SQL
