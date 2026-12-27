@@ -514,3 +514,36 @@ Deno.test("Codex F1.4 r2: linha desdobrada não mascara item da foto que se perd
   igual((await foto([escova, escova], lido({ products: [p("3 escovas de aço")] }))).classe, "incerto", "dois itens iguais viraram um");
   igual((await foto([dupla], bases)).classe, "pedido", "controle");
 });
+
+Deno.test("Codex F1.4 r3: número que não é o código interno não traz produto alheio de código igual", async () => {
+  const alheio = { ...ALHEIO_COLACOR, id: "co9", codigo: LATA_OBEN.codigo };
+  CATALOGO.push(alheio);
+  try {
+    const cands = async (t: string) => (await ler(t, [p(t, ["ob1"], 2)])).linhas[0].candidatosProduto;
+    igual((await cands("2 latas de 4403")).includes("co9"), false, "4403 é do nome, não do código");
+    for (const t of ["2 PRD00326", "2 prd326", "2 PRD 326"]) igual((await cands(t)).includes("co9"), true, t);
+  } finally {
+    CATALOGO.splice(CATALOGO.indexOf(alheio), 1);
+  }
+});
+
+Deno.test("Codex F1.4 r3: na foto, só a quantidade em comum não junta dois produtos", async () => {
+  const linhas = lido({ products: [p("Escova de aço 3 un"), p("3 un base poliéster", ["co3"])] });
+  const escova = { descricao: "escova de aço", codigo: null };
+  const duas = await foto([escova, { descricao: "base poliéster", codigo: null }], linhas);
+  igual([duas.classe, ...qtds(duas)], ["pedido", 3, 3], "duas linhas da foto");
+  const uma = await foto([{ descricao: "escova de aço 3 un base poliéster", codigo: null }], linhas);
+  igual([uma.classe, ...qtds(uma)], ["incerto", null, null], "uma linha só: de quem são as 3?");
+  const mesmo = await foto([escova, escova], lido({ products: [p("Escova de aço 3 un"), p("3 un escova")] }));
+  igual([mesmo.classe, ...qtds(mesmo)], ["incerto", null, null], "mesmo produto");
+});
+
+Deno.test("Codex F1.4 r3: código abreviado na foto é o mesmo código", async () => {
+  for (const codigo of ["PRD701", "PRD00701", "prd 701"]) {
+    const r = await foto([{ descricao: "escova de aço", codigo }], lido({ products: [p("Escova de aço 3 un")] }));
+    igual([r.classe, r.linhas[0].quantidade], ["pedido", 3], codigo);
+  }
+  for (const outro of ["PRD7010", "PRD70"]) {
+    igual((await foto([{ descricao: "escova de aço", codigo: outro }], lido({ products: [p("Escova de aço 3 un")] }))).classe, "incerto", outro);
+  }
+});

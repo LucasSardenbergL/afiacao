@@ -255,7 +255,7 @@ núcleo, a política separa-se da `tela` no prompt (`montarSystemBlocksAgente`),
 campo de preço, empresa, cliente nem sugestão) e na saída (`montarRespostaAgente`). Leituras, ranking, transcrição de
 foto e chamada à IA são os mesmos. Nada a chama ainda: quem chama é a F1.6. `VERSAO` `v1.28-politica-agente`.
 
-**Prova.** 38 testes novos, vistos falhando antes; 31 sabotagens vermelhas com controle verde. A caracterização da tela
+**Prova.** 41 testes novos, vistos falhando antes; 36 sabotagens vermelhas com controle verde. A caracterização da tela
 passou sem edição, e o prompt da tela tem o SHA-256 medido na `main` pinado (`prompt_tela_continua_byte_a_byte`),
 porque as regras de código e embalagem agora são um trecho compartilhado.
 
@@ -296,3 +296,7 @@ criados pelas correções da 1ª. Todos fechados com teste ("Codex F1.4 r2"):
 - na foto, trechos que se emendam contam como a mesma ocorrência, e cada item transcrito tem de reaparecer na análise.
 
 O preço é mais `incerto` em foto e mais linha pendente em pedido só com código. A Sombra mede quanto.
+
+**Codex, 3ª rodada (max), de fechamento.** Tela sem achado; os seis casos fechados; nenhum P0 ou P1. Três P2 de revisão
+humana à toa, corrigidos com teste ("Codex F1.4 r3"): "4403" do nome não conta como código interno; "3 un" em comum não
+junta dois produtos distintos da foto; "PRD701" na foto é o mesmo que "PRD00701". Esta última correção não voltou ao Codex.

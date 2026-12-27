@@ -632,7 +632,7 @@ interface LinhaLida {
  * que o cliente tenha escrito duas vezes. Cada trecho ocupa um lugar no texto, os longos primeiro; quem não acha
  * lugar livre disputa com quem o ocupou. Trecho que não está no texto (veio da foto) se compara com os outros.
  */
-function linhasDaMesmaOcorrencia(lidas: readonly LinhaLida[], texto: string): Set<LinhaLida> {
+function linhasDaMesmaOcorrencia(lidas: readonly LinhaLida[], texto: string, itensDaFoto: number): Set<LinhaLida> {
   const alvo = ` ${normalizarParaBusca(texto)} `;
   const disputadas = new Set<LinhaLida>();
   const colocadas: Array<{ lida: LinhaLida; de: number; ate: number }> = [];
@@ -654,7 +654,9 @@ function linhasDaMesmaOcorrencia(lidas: readonly LinhaLida[], texto: string): Se
     }
     if (livre) continue;
     if (!achou) {
-      ocupantes.push(...fora.filter((f) => ` ${f.trecho} `.includes(` ${trecho} `) || sobrepoe(f.trecho, trecho)).map((f) => f.lida));
+      ocupantes.push(...fora.filter((f) => ` ${f.trecho} `.includes(` ${trecho} `) ||
+        // Produtos distintos, e a foto tem um item para cada linha: dividir só "3 un" não é dividir o pedido.
+        sobrepoe(f.trecho, trecho, itensDaFoto >= lidas.length && ![...f.lida.citados].some((id) => lida.citados.has(id)))).map((f) => f.lida));
       fora.push({ lida, trecho });
       if (ocupantes.length === 0) continue;
     }
@@ -663,14 +665,36 @@ function linhasDaMesmaOcorrencia(lidas: readonly LinhaLida[], texto: string): Se
   return disputadas;
 }
 
-/** As palavras do fim de um são o começo do outro ("quero 3 escovas" e "3 escovas de aco"), 2 ou mais. */
-function sobrepoe(a: string, b: string): boolean {
+/** Palavras que só medem: "3 un" em comum não diz que dois trechos falam do mesmo item. */
+const PALAVRA_DE_MEDIDA = /^(\d+|un|und|unid|unidades?|pcs?|pecas?|latas?|galao|galoes|baldes?|litros?|lts?|l|ml|kgs?|cx|caixas?|folhas?|rolos?|pacotes?|pct|pares|par|de)$/;
+
+/**
+ * As palavras do fim de um são o começo do outro ("quero 3 escovas" e "3 escovas de aco"), 2 ou mais?
+ * Com `ignorarMedida`, a emenda precisa ter alguma palavra que não seja quantidade nem unidade.
+ */
+function sobrepoe(a: string, b: string, ignorarMedida: boolean): boolean {
   const [x, y] = [a.split(" "), b.split(" ")];
   const emenda = (p: string[], q: string[]) => {
-    for (let n = 2; n <= Math.min(p.length, q.length); n++) if (p.slice(-n).join(" ") === q.slice(0, n).join(" ")) return true;
+    for (let n = 2; n <= Math.min(p.length, q.length); n++) {
+      const comum = q.slice(0, n);
+      if (p.slice(-n).join(" ") === comum.join(" ") && !(ignorarMedida && comum.every((t) => PALAVRA_DE_MEDIDA.test(t)))) return true;
+    }
     return false;
   };
   return emenda(x, y) || emenda(y, x);
+}
+
+/** Código sem espaço, e PRD sem os zeros que o cliente costuma omitir ("PRD701" é "PRD00701"). */
+function compactarCodigo(texto: string): string {
+  return normalizarParaBusca(texto).replace(/ /g, "").replace(/prd0+(?=\d)/g, "prd");
+}
+
+/** O trecho cita o código interno, inteiro ou abreviado? */
+function trechoCitaCodigo(trecho: string, codigo: string): boolean {
+  const alvo = compactarCodigo(codigo);
+  const palavras = normalizarParaBusca(trecho).split(" ").map(compactarCodigo);
+  const citados = palavras.map((t, i) => t === "prd" ? compactarCodigo(`prd${palavras[i + 1] ?? ""}`) : t);
+  return alvo !== "" && citados.includes(alvo);
 }
 
 /** Alguma palavra (não número) da descrição está INTEIRA no trecho, no singular ou no plural? */
@@ -683,9 +707,10 @@ function trechoNomeiaProduto(trecho: string, descricao: string): boolean {
 /** O item transcrito da foto aparece em alguma linha? Pelo código, se ele tem um; senão, por alguma palavra. */
 function transcritoReaparece(cru: unknown, evidencias: readonly string[]): boolean {
   const { descricao, codigo } = (cru && typeof cru === "object" ? cru : {}) as { descricao?: unknown; codigo?: unknown };
-  const juntas = evidencias.map((e) => normalizarParaBusca(e).replace(/ /g, ""));
-  const cod = normalizarParaBusca(textoDaIA(codigo) ?? "").replace(/ /g, "");
-  if (cod !== "") return juntas.some((e) => e.includes(cod));
+  const juntas = evidencias.map((e) => compactarCodigo(e));
+  const cod = compactarCodigo(textoDaIA(codigo) ?? "");
+  // O código não pode continuar em outro dígito: PRD701 não é PRD7010.
+  if (cod !== "") return juntas.some((e) => e.split(cod).slice(1).some((resto) => !/^\d/.test(resto)));
   // Item ilegível não tem palavra nenhuma: não reaparece, e a leitura fica incerta.
   return termos(textoDaIA(descricao) ?? "").some((t) => juntas.some((e) => e.includes(t)));
 }
@@ -712,7 +737,7 @@ export function montarRespostaAgente(bruto: unknown, cadastro: CadastroDoAgente)
    * Os candidatos do cadastro. O mesmo produto em outra empresa entra SEMPRE, mesmo que o modelo tenha
    * devolvido um só: senão ele escolheria a empresa por omissão. "Mesmo produto" é a mesma DESCRIÇÃO, não o
    * código, que é sequência por conta (prod, 2026-12-27: 15 pares com códigos diferentes, e 373 códigos
-   * iguais em produtos diferentes). Mas se o trecho não NOMEIA o produto ("3 PRD701"), o mesmo código na outra
+   * iguais em produtos diferentes). Mas se o trecho só cita o CÓDIGO, sem nomear o produto ("3 PRD701"), o mesmo código na outra
    * empresa é tão provável quanto ele, e entra também.
    */
   const candidatosDe = (ids: readonly unknown[], trecho: string): { candidatos: ProdutoDoAgente[]; perdeu: boolean } => {
@@ -724,7 +749,7 @@ export function montarRespostaAgente(bruto: unknown, cadastro: CadastroDoAgente)
       todos.set(p.id, p);
       const descricao = normalizarParaBusca(p.descricao ?? "");
       const codigo = compacto(p.codigo);
-      const soPeloCodigo = codigo !== "" && !trechoNomeiaProduto(trecho, descricao);
+      const soPeloCodigo = trechoCitaCodigo(trecho, p.codigo) && !trechoNomeiaProduto(trecho, descricao);
       for (const q of cadastro.catalogo) {
         if (q.account === p.account) continue;
         const mesmaDescricao = descricao !== "" && normalizarParaBusca(q.descricao ?? "") === descricao;
@@ -788,7 +813,7 @@ export function montarRespostaAgente(bruto: unknown, cadastro: CadastroDoAgente)
 
   // Contradição ("3 escovas… não manda a escova") ou a mesma ocorrência lida em duas linhas: nenhuma some, e
   // nenhuma fica com quantidade firme. Recusa de item que o cadastro não reconhece vale para todas do tipo.
-  const contraditas = linhasDaMesmaOcorrencia(lidas, cadastro.texto);
+  const contraditas = linhasDaMesmaOcorrencia(lidas, cadastro.texto, cadastro.transcritos.length);
   for (const r of lidas.filter((l) => l.recusada)) {
     for (const l of lidas) {
       if (l.linha.tipo !== r.linha.tipo) continue;
