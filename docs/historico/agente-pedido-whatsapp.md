@@ -94,7 +94,9 @@ esquecesse `anon` passaria verde.
 
 ## F1.1 — tabelas, configuração dormente, cliente com origem e expurgo dos campos novos (2026-12-26)
 
-**Estado.** Migration PENDENTE: não está em produção. O apply espera o OK do founder.
+**Estado.** Em produção desde 2026-12-27, com o OK do founder: `db:aplicar`, recibo 2180, sha256 `a5eba3f7…`, depois de
+um ensaio com rollback. Validada por `psql-ro`: os três corpos pelo md5, 8 tabelas com RLS e uma policy de leitura cada,
+configuração desligada em `sombra`, zero linhas e nenhum cron do agente. O expurgo diário das 04:40 segue ativo.
 
 **O que mudou.** Oito tabelas `agente_pedido_*` (configuração e o histórico dela, telefones internos, entrada, destino
 da mensagem, rascunho, linha e evento), todas com RLS, leitura só para a equipe e nenhuma escrita pelo app. A
