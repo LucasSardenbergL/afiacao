@@ -38,6 +38,8 @@ Duas migrations (PR #4868), aplicadas em produção em 26/12 por `bun run db:apl
 3. Em `reposicao_cancelamento_pos_disparo_audit`, `executado_por` é texto do navegador; o uid real fica ao lado.
 4. A classe ampla das "125 tabelas" com histórico reescrevível pela equipe ficou fora do escopo.
 
+Em 26/12 o Codex revisou estas correções e achou dois P1 novos nas RPCs de cancelamento, corrigidos na `20261226205000`: ver [codex-retroativo-6-migrations-2612.md](codex-retroativo-6-migrations-2612.md). As pendências 1 e 2 acima continuam abertas.
+
 ## Lições
 
 - **Timestamp de migration é disputado até o push.** A main ganhou outra `20261226010000` enquanto a prova rodava; as três foram renumeradas para depois da última da main antes de abrir o PR.
