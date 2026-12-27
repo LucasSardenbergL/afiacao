@@ -131,6 +131,8 @@ interface OmieClienteCadastro {
 
 interface PortalAsyncResponseBody {
   accepted?: boolean;
+  /** Quem a edge do portal RESERVOU neste pedido; ausente ou sem o id = nada foi enviado. */
+  pedido_ids?: unknown;
   [key: string]: unknown;
 }
 
@@ -447,6 +449,7 @@ type PortalDispatchResult =
   | { state: "queued"; accepted: boolean }
   | { state: "needs_reconciliation"; status: string }
   | { state: "portal_fechado" }
+  | { state: "nao_reservado" }
   | { state: "recusa_definitiva"; erro: string | null };
 
 function isSayerlackOben(pedido: PedidoRow): boolean {
@@ -697,7 +700,7 @@ async function iniciarEnvioPortalSayerlack(
   }
   if (!claimed) {
     console.warn(`[disparar-pedidos] Pedido ${pedidoId}: pré-claim do portal perdido (concorrência/estado) — não re-enfileirado`);
-    return { state: "queued", accepted: true };
+    return { state: "nao_reservado" };
   }
 
   const SUPA_URL = Deno.env.get("SUPABASE_URL")!;
@@ -733,6 +736,12 @@ async function iniciarEnvioPortalSayerlack(
     throw new Error(
       `Portal Sayerlack não aceitou processamento assíncrono (${resp.status}): ${JSON.stringify(body).slice(0, 300)}`,
     );
+  }
+
+  // 202 não basta: a reserva recusa quem já está em voo ou foi recomprado depois da última pergunta, e responde 202 com a lista vazia.
+  if (!Array.isArray(body.pedido_ids) || !body.pedido_ids.some((id) => Number(id) === pedidoId)) {
+    console.warn(`[disparar-pedidos] Pedido ${pedidoId}: o portal não reservou o pedido, nada foi enviado por este run`);
+    return { state: "nao_reservado" };
   }
 
   console.log(`[disparar-pedidos] Pedido ${pedidoId}: portal aceito em background`);
@@ -1366,6 +1375,16 @@ async function processarPedido(
           .eq("id", pedido.id);
         result.status_final = "aguardando_portal_sayerlack";
         result.canal = "portal_sayerlack";
+        return result;
+      }
+      if (portal.state === "nao_reservado") {
+        // Recomprado entre a trava acima e a reserva? A resposta é a mesma da trava. Senão, outro envio deste pedido está em
+        // curso. Nos dois casos sem write: o estado é de quem reservou.
+        const recompradoNaReserva = await barrarRecomprado(db, pedido, modo, result);
+        if (recompradoNaReserva) return recompradoNaReserva;
+        result.status_final = "nao_disparado";
+        result.canal = "portal_sayerlack";
+        result.aviso = "O portal não reservou este pedido: outro envio dele já está em curso ou o estado mudou. Este disparo não enviou nada; confira a linha do pedido.";
         return result;
       }
       if (portal.state === "recusa_definitiva") {

@@ -62,7 +62,10 @@ async function clicar(rpc: () => Response, pedido: Record<string, unknown> = {},
       return json([{ key: "reposicao_alerta_pedido_valor_minimo", value: "3000" }, { key: "reposicao_alerta_pedido_fornecedor_ilike", value: "%SAYERLACK%" }]);
     }
     if (rota === "pedido_compra_item") leuItens = true;
-    if (rota.endsWith("/enviar-pedido-portal-sayerlack")) portal++;
+    if (rota.endsWith("/enviar-pedido-portal-sayerlack")) {
+      portal++;
+      if (fluxo[rota]) return json(fluxo[rota], 202); // o status real do modo async
+    }
     const resposta = fluxo[rota];
     if (resposta !== undefined) return json((r.headers.get("accept") ?? "").includes("vnd.pgrst.object") ? (resposta as unknown[])[0] : resposta);
     return json([]);
@@ -239,7 +242,7 @@ const ATE_O_FIM: Record<string, unknown> = {
   "rpc/reposicao_claim_disparo": { claimed: true, desde: QUARTA },
   "rpc/iniciar_envio_portal_pre_claim": true,
   sync_state: [{ status: "complete", last_sync_at: QUARTA }],
-  "/functions/v1/enviar-pedido-portal-sayerlack": { accepted: true },
+  "/functions/v1/enviar-pedido-portal-sayerlack": { accepted: true, pedido_ids: [501] },
 };
 const SAYERLACK = { fornecedor_nome: "RENNER SAYERLACK S/A", valor_total: 5000 };
 /** A n-ésima pergunta da trava em diante responde `depois`; antes, livre. */
@@ -261,6 +264,41 @@ teste("v1.24 CONTROLE: sem recompra, o run chega ao IncluirPedCompra e ao portal
   igual([s.omie.filter((c) => c.startsWith("IncluirPedCompra")).length, s.corpo.disparados, s.perguntas], [1, 1, 2], "criou o PO, com a trava refeita");
   const p = await ateOFim(livre, SAYERLACK);
   igual([portal, p.corpo.aguardando_portal_sayerlack, p.omie], [1, 1, []], "enviou ao portal");
+});
+
+/** O portal responde 202 com `corpo`; `naReserva` é o que a trava diz quando é refeita depois da recusa. */
+async function comPortal(corpo: unknown, naReserva: () => Response = livre, preClaim = true) {
+  fluxo = { ...ATE_O_FIM, "/functions/v1/enviar-pedido-portal-sayerlack": corpo, "rpc/iniciar_envio_portal_pre_claim": preClaim };
+  try {
+    return await clicar(mudaNa(3, naReserva), SAYERLACK);
+  } finally {
+    fluxo = {};
+  }
+}
+const naoIniciou = (s: Saida) => [s.corpo.aguardando_portal_sayerlack, s.corpo.nao_disparados, s.escritas.filter((e) => e === "PATCH pedido_compra_sugerido").length];
+
+teste("v1.26: reserva vazia sem recompra = não disparado, sem gravar 'envio iniciado'", async () => {
+  igual(naoIniciou(await comPortal({ accepted: true, pedido_ids: [], ja_em_voo: 1 })), [0, 1, 0], "resposta da edge anterior");
+  igual(naoIniciou(await comPortal({ accepted: false, pedido_ids: [], nao_reservados: [501] })), [0, 1, 0], "resposta nova");
+  igual(naoIniciou(await comPortal({ accepted: true, pedido_ids: [999] })), [0, 1, 0], "reservou OUTRO pedido");
+  igual(naoIniciou(await comPortal({ accepted: true })), [0, 1, 0], "sem a lista não há prova");
+  igual(portal, 1, "o portal foi chamado uma vez em cada");
+});
+
+teste("v1.26: reserva vazia porque recompraram no meio = diz qual pedido recomprou", async () => {
+  const s = await comPortal({ accepted: false, pedido_ids: [] }, travado);
+  igual([s.corpo.recomprado_em_outro_pedido, s.corpo.pedidos_novos, s.corpo.aguardando_portal_sayerlack], [1, [777], 0], "recomprado");
+});
+
+teste("v1.26: pré-claim perdido não vira 'envio iniciado' nem chama o portal", async () => {
+  const s = await comPortal({ accepted: true, pedido_ids: [501] }, livre, false);
+  igual([...naoIniciou(s), portal], [0, 1, 0, 0], "não disparado");
+});
+
+teste("v1.26 CONTROLE: com o próprio pedido reservado, o envio é registrado", async () => {
+  const s = await comPortal({ accepted: true, pedido_ids: ["501"] });
+  igual(naoIniciou(s).slice(0, 2), [1, 0], "aguardando o portal");
+  igual(s.patch.canal_usado, "portal_sayerlack", "gravou o envio");
 });
 
 teste("portal fechado (domingo): o mesmo run não chama o portal nem abre o pré-claim", async () => {

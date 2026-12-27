@@ -60,9 +60,13 @@ DECLARE
   -- [DATA IMPOSSÍVEL] acima daqui a data não diz quando o número foi lido: vale como sem data (época desconhecida). A 1 h é
   -- folga: now() é o início da transação, e o sync pode gravar enquanto o motor espera a trava; edge e banco também divergem.
   v_retrato_teto timestamptz;
+  -- [EM ENVIO, BLOQUEIO] SKUs do que está sendo digitado no portal agora (reposicao_skus_em_envio). Contar como a caminho
+  -- não bastava: o mínimo forçado, o arredondamento e o código substituído ainda compravam. Nada novo até o desfecho.
+  v_em_envio text[];
 BEGIN
   -- [INTRADAY 1/4] serializa execuções concorrentes (cron 2/2h × botão "Recalcular" × retry).
   PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(p_empresa)));
+  v_em_envio := ARRAY(SELECT e.sku FROM public.reposicao_skus_em_envio(p_empresa) e);
 
   -- [RELÓGIO ADIANTADO] data no futuro em MINORIA das linhas recentes é linha isolada: a referência para em agora, e ela não
   -- suprime as outras. Em MAIORIA, quem adiantou foi o relógio do sync: vale o max cru, porque o desvio é igual para todas e
@@ -644,9 +648,11 @@ BEGIN
            -- confirmação do grupo; pela linha, a da linha. Suprime quando a fonte é só seed (ausente≠zero, precisão>recall).
            -- [RETRATO FORA DO SYNC] mesmo caminho: no grupo (não-NULL) decide o grupo; sem grupo (NULL OR NULL = NULL)
            -- cai na linha. O motivo segue a mesma ordem, então o suprimido sempre leva o motivo do caminho que decidiu.
-           COALESCE(b.grupo_nao_confirmado OR b.grupo_retrato_fora_do_sync,
-                    b.linha_nao_confirmada OR b.linha_retrato_fora_do_sync) AS suprimido,
-           CASE WHEN b.grupo_nao_confirmado THEN 'grupo_membro_seed_only'
+           -- [EM ENVIO, BLOQUEIO] vale para a âncora e para a embalagem escolhida, seja qual for a quantidade.
+           (e.em_envio OR COALESCE(b.grupo_nao_confirmado OR b.grupo_retrato_fora_do_sync,
+                    b.linha_nao_confirmada OR b.linha_retrato_fora_do_sync)) AS suprimido,
+           CASE WHEN e.em_envio THEN 'pedido_em_envio_portal'
+                WHEN b.grupo_nao_confirmado THEN 'grupo_membro_seed_only'
                 WHEN b.grupo_retrato_fora_do_sync THEN 'grupo_membro_retrato_fora_do_sync'
                 WHEN b.linha_nao_confirmada THEN 'linha_seed_only'
                 WHEN b.linha_retrato_fora_do_sync THEN 'linha_retrato_fora_do_sync'
@@ -700,6 +706,8 @@ BEGIN
         FROM sku_base sb
       ) b0
     ) b
+    CROSS JOIN LATERAL (SELECT b.ancora_sku = ANY (v_em_envio)
+                               OR (COALESCE(b.trocou, false) AND COALESCE(b.sku_troca = ANY (v_em_envio), false)) AS em_envio) e
     -- [P1-d] [INTRADAY 4/4] anti-dup de oportunidade sobre o SKU FINAL (o que SERÁ gravado: âncora ou galão).
     -- Aqui já se sabe "trocou", então não bloqueia o quartinho mantido por uma oportunidade do galão não-usado.
     WHERE NOT EXISTS (
@@ -1055,7 +1063,8 @@ ALTER TABLE public.reposicao_estoque_nao_confirmado_log
 ALTER TABLE public.reposicao_estoque_nao_confirmado_log
   ADD CONSTRAINT reposicao_estoque_nao_confirmado_log_motivo_check
   CHECK (motivo = ANY (ARRAY['linha_seed_only', 'grupo_membro_seed_only',
-                             'linha_retrato_fora_do_sync', 'grupo_membro_retrato_fora_do_sync']));
+                             'linha_retrato_fora_do_sync', 'grupo_membro_retrato_fora_do_sync',
+                             'pedido_em_envio_portal']));
 
 -- PÓS do retrato fora do sync, autocontida: a referência é lida do retrato e o gate chega ao suprimido, no CÓDIGO.
 DO $pos_rf$
@@ -1065,7 +1074,7 @@ DECLARE
 BEGIN
   IF position($c$WHERE empresa = p_empresa AND fonte_sync LIKE 'ListarPosEstoque%'$c$ IN v_cod) = 0
      OR position($c$COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false) AS linha_retrato_fora_do_sync$c$ IN v_cod) = 0
-     OR position('b.linha_nao_confirmada OR b.linha_retrato_fora_do_sync) AS suprimido' IN v_cod) = 0
+     OR position('b.linha_nao_confirmada OR b.linha_retrato_fora_do_sync)) AS suprimido' IN v_cod) = 0
      OR position('COALESCE(b.grupo_nao_confirmado OR b.grupo_retrato_fora_do_sync,' IN v_cod) = 0
      OR position($c$bool_or(COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)$c$ IN v_cod) = 0 THEN
     RAISE EXCEPTION 'POS-RF1 FALHOU: o motor não suprime a linha com retrato fora do sync (número de outra época vira estoque confirmado)';
@@ -1191,3 +1200,66 @@ BEGIN
   RAISE NOTICE 'MOTOR-EM-ENVIO-OK';
 END
 $pos_ev$;
+
+-- ── [EM ENVIO, BLOQUEIO] o que o motor e a oportunidade leem. Na cauda porque as provas irmãs carregam daqui para baixo.
+CREATE OR REPLACE FUNCTION public.reposicao_skus_em_envio(p_empresa text)
+ RETURNS TABLE(sku text)
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  -- UNION (não ALL): cada SKU entra uma vez, então cadeia e ciclo de substituição terminam.
+  WITH RECURSIVE alcance(sku) AS (
+    SELECT i.sku_codigo_omie::text
+      FROM public.pedido_compra_sugerido p
+      JOIN public.pedido_compra_item i ON i.pedido_id = p.id
+     WHERE p.empresa = p_empresa
+       AND p.status_envio_portal = 'enviando_portal'
+       AND p.status NOT IN ('cancelado', 'expirado_sem_aprovacao')
+       -- com nº no Omie o portal já respondeu e o pedido está no pendente do Omie
+       AND NULLIF(btrim(p.omie_pedido_compra_numero), '') IS NULL
+    UNION
+    SELECT v.para
+      FROM alcance a
+      JOIN (
+        -- o código antigo e o que o substituiu atendem a mesma demanda, nos dois sentidos
+        SELECT btrim(s.sku_codigo_antigo) AS de, btrim(s.sku_codigo_novo) AS para
+          FROM public.sku_substituicao s
+         WHERE s.empresa = p_empresa AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
+        UNION ALL
+        SELECT btrim(s.sku_codigo_novo), btrim(s.sku_codigo_antigo)
+          FROM public.sku_substituicao s
+         WHERE s.empresa = p_empresa AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
+        UNION ALL
+        -- embalagens do mesmo grupo (inclui a política WP)
+        SELECT meu.sku_codigo_omie::text, par.sku_codigo_omie::text
+          FROM public.sku_embalagem_equivalencia meu
+          JOIN public.sku_embalagem_equivalencia par ON par.empresa = meu.empresa AND par.grupo_id = meu.grupo_id AND par.ativo
+         WHERE meu.empresa = lower(p_empresa) AND meu.ativo
+      ) v ON v.de = a.sku
+  )
+  SELECT alcance.sku FROM alcance WHERE alcance.sku IS NOT NULL
+$function$;
+REVOKE ALL ON FUNCTION public.reposicao_skus_em_envio(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reposicao_skus_em_envio(text) TO authenticated, service_role;
+COMMENT ON FUNCTION public.reposicao_skus_em_envio(text) IS
+  'SKUs que não podem ser comprados agora: os do pedido que está sendo digitado no portal, os códigos que os substituem (ou substituíram) e as embalagens do mesmo grupo. Lida pelos dois geradores depois da trava.';
+
+-- PÓS do bloqueio no motor, autocontida: lê os SKUs em envio e o resultado chega ao suprimido, no CÓDIGO.
+DO $pos_bq$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF position('v_em_envio := ARRAY(SELECT e.sku FROM public.reposicao_skus_em_envio(p_empresa) e);' IN v_cod) = 0
+     OR position('(e.em_envio OR COALESCE(b.grupo_nao_confirmado' IN v_cod) = 0
+     OR to_regprocedure('public.reposicao_skus_em_envio(text)') IS NULL THEN
+    RAISE EXCEPTION 'POS-BQ1 FALHOU: o motor não bloqueia o item em envio no portal';
+  END IF;
+  IF has_function_privilege('anon', 'public.reposicao_skus_em_envio(text)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.reposicao_skus_em_envio(text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'POS-BQ2 FALHOU: acesso errado em reposicao_skus_em_envio';
+  END IF;
+  RAISE NOTICE 'BLOQUEIO-EM-ENVIO-OK';
+END
+$pos_bq$;
