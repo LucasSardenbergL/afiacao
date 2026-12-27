@@ -255,7 +255,7 @@ núcleo, a política separa-se da `tela` no prompt (`montarSystemBlocksAgente`),
 campo de preço, empresa, cliente nem sugestão) e na saída (`montarRespostaAgente`). Leituras, ranking, transcrição de
 foto e chamada à IA são os mesmos. Nada a chama ainda: quem chama é a F1.6. `VERSAO` `v1.28-politica-agente`.
 
-**Prova.** 24 testes novos, vistos falhando antes; 16 sabotagens vermelhas com controle verde. A caracterização da tela
+**Prova.** 32 testes novos, vistos falhando antes; 25 sabotagens vermelhas com controle verde. A caracterização da tela
 passou sem edição, e o prompt da tela tem o SHA-256 medido na `main` pinado (`prompt_tela_continua_byte_a_byte`),
 porque as regras de código e embalagem agora são um trecho compartilhado.
 
@@ -267,9 +267,15 @@ porque as regras de código e embalagem agora são um trecho compartilhado.
 | Nome do campo | a ferramenta traz `quantidade_explicita`; `quantidade_inferida` é a marca derivada. Só `quantidade_explicita: true` grava quantidade |
 | Número do próprio produto | "lixa 120" lida como 120 unidades sai como sugestão, a regra da tela (#4413 P0-3) |
 | Linhas que se contradizem | quantidade recusada ("não manda"), ou duas linhas do mesmo item vindas do mesmo trecho: nenhuma some, nenhuma tem quantidade firme |
+| Uma ocorrência, duas linhas | cada trecho ocupa um lugar no texto do cliente; linha que não acha lugar livre disputa, e as duas ficam sem quantidade firme |
 | Leitura incompleta | o contrato não tem campo para ela. Foto recusada, lista malformada, produto ou serviço que não existe, trecho ausente ou `pedido` sem linha rebaixam a classe para `incerto` |
 | Falha ao ler `omie_servicos` | lança. Na tela segue como estava, com lista vazia |
 | Embalagem não dita | quem devolve todas é a IA, por instrução; o núcleo não acrescenta irmãos, para não deixar toda linha pendente. A Sombra mede |
+
+**Codex (gpt-6.3-astra, max): nenhum achado na tela; na política `agente`, 6 P0, 2 P1 e 1 P2, todos corrigidos com teste.**
+Os que ensinam: o cliente que só manda o código deixa o modelo escolher entre dois produtos (entram os dois); `"1.000"` em
+texto é mil para o cliente e 1 para o `Number`; candidato inválido que some faz sobrar um, e um só o banco dá por resolvido
+(a linha sai sem candidato); a segunda leitura da foto pode perder o que a transcrição leu (menos linhas = `incerto`).
 
 **Para a F1.6.**
 

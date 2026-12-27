@@ -416,6 +416,9 @@ Deno.test("Codex F1.4 P0-3: 1.000 não vira 1", async () => {
     igual(qtds(r), [null], `quantity ${JSON.stringify(quantity)}`);
   }
   igual(qtds(await ler("1.000 escovas", [p("1.000 escovas", ["p1"], 1000)])), [1000], "controle");
+  // Por extenso o trecho não denuncia o milhar: texto com ponto não se lê sem adivinhar.
+  const porExtenso = await ler("mil escovas", [p("mil escovas", ["p1"], "1.000")]);
+  igual([porExtenso.classe, ...qtds(porExtenso)], ["incerto", null], "por extenso");
 });
 
 Deno.test("Codex F1.4 P0-4: candidato perdido não resolve a linha no que sobrou", async () => {
