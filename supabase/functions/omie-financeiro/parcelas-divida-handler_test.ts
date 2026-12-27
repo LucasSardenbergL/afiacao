@@ -120,6 +120,7 @@ const PENDENTES_CAIXA: Array<[string, Parameters<typeof banco>[0], string]> = [
   ["baixa com mora (1.015)", { baixas: [baixa({ valor: 1015 })] }, "baixa_nao_confere"],
   ["parcial que soma quase o total", { titulos: [titulo({ status_titulo: "PAGTO PARCIAL", valor_pago: 999.99 })] }, "baixa_nao_confere"],
   ["mora numa baixa sem identidade (líquido 1.015)", { liquido: 1015 }, "baixa_nao_confere"],
+  ["falta baixa bancária (500 de 1.000 liquidados)", { baixas: [baixa({ valor: 500 })], liquido: 1000 }, "baixa_nao_confere"],
   ["pago sem baixa bancária", { baixas: [] }, "baixa_nao_confere"],
 ];
 for (const [caso, dados, motivo] of PENDENTES_CAIXA) {
