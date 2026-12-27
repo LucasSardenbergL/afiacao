@@ -13,9 +13,11 @@ Relação com o que já estava anotado: o P1-1 é o limite "b" do cabeçalho da 
 
 Prova: `db/test-pedido-sugerido-cancelamento-um-acontecimento.sh` (24, nos dois locales). Cada sabotagem declara a saída exata dos casos que devem divergir, e os outros têm de ficar iguais ao verde; nenhuma rodada aceita erro inesperado como acerto.
 
+Aplicada em produção em 27/12 por `bun run db:aplicar` (ensaio antes, aprovação do founder), recibo #2193, PR #4869. Validada depois por `psql-ro`: md5 dos dois corpos igual ao provado, `anon` sem EXECUTE, gatilho de carimbo ativo, contagens intactas (17 `cancelado`, 71 `cancelado_humano`, 2 linhas na trilha).
+
 ### Segunda rodada: o Codex revisou a correção
 
-Antes do PR o Codex revisou a correção (832 s, 100.240 tokens): sem P0, P1-1 fechado, e um P1 residual no P1-2. A RPC lia o e-mail antes de travar o pedido e o gatilho lia de novo durante o UPDATE; se o e-mail do master mudasse nesse intervalo, os autores ainda divergiam. Corrigido no mesmo PR: a RPC confere o que ficou gravado (`RETURNING`) e aborta tudo com `[CANCEL-POS-DISPARO-AUTOR]` se os dois campos não forem o mesmo autor. A prova simula a divergência com um gatilho que carimba outro autor (sem duas sessões).
+Antes do PR o Codex revisou a correção (832 s, 100.240 tokens): sem P0, P1-1 fechado, e um P1 residual no P1-2. A RPC lia o e-mail antes de travar o pedido e o gatilho lia de novo durante o UPDATE; se o e-mail do master mudasse nesse intervalo, os autores ainda divergiam. Corrigido no mesmo PR: a RPC confere o que ficou gravado (`RETURNING`) e aborta tudo com `[CANCEL-POS-DISPARO-AUTOR]` se os dois campos não forem o mesmo autor. A prova simula a divergência com um gatilho que carimba outro autor (sem duas sessões). A reconferência do delta (817 s, 49.924 tokens) veio sem P0/P1 e deixou três P3 de prova não corrigidos: comparar `ctid` além dos valores na recusa, uma variante da S9 que troque os dois autores juntos, e uma sabotagem `FOR EACH STATEMENT`.
 
 Também entraram, do mesmo parecer: a PÓS exige o gatilho de carimbo por linha, em todo INSERT e UPDATE, sem `WHEN` e sem lista de colunas (o md5 do corpo do gatilho fica de fora de propósito, porque é contrato da migration que o cria); a TRAVA deixou de mexer em `SECURITY DEFINER` e a PRE confere esse atributo; a prova ganhou um status `cancelad%` que só o prefixo reconhece, a comparação da linha inteira antes e depois da recusa, e a igualdade das três datas.
 
