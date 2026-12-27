@@ -26,7 +26,7 @@ BEGIN
   UPDATE public.company_config SET value = 'true', updated_at = now()
    WHERE key = 'reposicao_preco_portal_automatico';
   GET DIAGNOSTICS v_n = ROW_COUNT;
-  IF v_n <> 1 OR NOT EXISTS (SELECT 1 FROM public.company_config
+  IF v_n IS DISTINCT FROM 1 OR NOT EXISTS (SELECT 1 FROM public.company_config
                               WHERE key = 'reposicao_preco_portal_automatico' AND value = 'true') THEN
     RAISE EXCEPTION 'LIGAR_NAO_PEGOU: % linha(s)', v_n;
   END IF;
