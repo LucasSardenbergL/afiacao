@@ -263,6 +263,390 @@ export type Database = {
         }
         Relationships: []
       }
+      agente_pedido_config: {
+        Row: {
+          ativo: boolean
+          desligado_em: string | null
+          id: boolean
+          idade_maxima_mensagem_min: number
+          ligado_em: string | null
+          modo: string
+          prazo_leitura_min: number
+          sentinela_min: number
+          silencio_fechamento_min: number
+          silencio_inicial_seg: number
+          telefone_da_conta: string | null
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          ativo?: boolean
+          desligado_em?: string | null
+          id?: boolean
+          idade_maxima_mensagem_min?: number
+          ligado_em?: string | null
+          modo?: string
+          prazo_leitura_min?: number
+          sentinela_min?: number
+          silencio_fechamento_min?: number
+          silencio_inicial_seg?: number
+          telefone_da_conta?: string | null
+          updated_at?: string
+        }
+        Update: {
+          ativo?: boolean
+          desligado_em?: string | null
+          id?: boolean
+          idade_maxima_mensagem_min?: number
+          ligado_em?: string | null
+          modo?: string
+          prazo_leitura_min?: number
+          sentinela_min?: number
+          silencio_fechamento_min?: number
+          silencio_inicial_seg?: number
+          telefone_da_conta?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      agente_pedido_config_historico: {
+        Row: {
+          ativo: boolean
+          em: string
+          id: number
+        }
+        ComputedFields: never
+        Insert: {
+          ativo: boolean
+          em?: string
+          id?: never
+        }
+        Update: {
+          ativo?: boolean
+          em?: string
+          id?: never
+        }
+        Relationships: []
+      }
+      agente_pedido_entrada: {
+        Row: {
+          cliente_escolhido_em: string | null
+          cliente_origem: string | null
+          cliente_user_id: string | null
+          contato_nome: string | null
+          conversation_id: string
+          criada_em: string
+          estado: string
+          fechada_em: string | null
+          id: string
+          lease_ate: string | null
+          mensagens_seq: number
+          motivo: string | null
+          primeira_mensagem_em: string
+          processada_em: string | null
+          resultado: string | null
+          rodada_desde: string | null
+          run_id: string | null
+          telefone_chave: string
+          tentativas: number
+          ultima_mensagem_em: string
+          versao: number
+        }
+        ComputedFields: never
+        Insert: {
+          cliente_escolhido_em?: string | null
+          cliente_origem?: string | null
+          cliente_user_id?: string | null
+          contato_nome?: string | null
+          conversation_id: string
+          criada_em?: string
+          estado: string
+          fechada_em?: string | null
+          id?: string
+          lease_ate?: string | null
+          mensagens_seq?: number
+          motivo?: string | null
+          primeira_mensagem_em: string
+          processada_em?: string | null
+          resultado?: string | null
+          rodada_desde?: string | null
+          run_id?: string | null
+          telefone_chave: string
+          tentativas?: number
+          ultima_mensagem_em: string
+          versao?: number
+        }
+        Update: {
+          cliente_escolhido_em?: string | null
+          cliente_origem?: string | null
+          cliente_user_id?: string | null
+          contato_nome?: string | null
+          conversation_id?: string
+          criada_em?: string
+          estado?: string
+          fechada_em?: string | null
+          id?: string
+          lease_ate?: string | null
+          mensagens_seq?: number
+          motivo?: string | null
+          primeira_mensagem_em?: string
+          processada_em?: string | null
+          resultado?: string | null
+          rodada_desde?: string | null
+          run_id?: string | null
+          telefone_chave?: string
+          tentativas?: number
+          ultima_mensagem_em?: string
+          versao?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agente_pedido_entrada_conversation_id_fkey"
+            columns: ["conversation_id"]
+            isOneToOne: false
+            referencedRelation: "whatsapp_conversations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      agente_pedido_evento: {
+        Row: {
+          ator: string
+          criado_em: string
+          de: string | null
+          detalhe: NonNullable<Json>
+          entrada_id: string | null
+          id: number
+          message_id: string | null
+          para: string | null
+          rascunho_id: string | null
+          tipo: string
+        }
+        ComputedFields: never
+        Insert: {
+          ator: string
+          criado_em?: string
+          de?: string | null
+          detalhe?: NonNullable<Json>
+          entrada_id?: string | null
+          id?: never
+          message_id?: string | null
+          para?: string | null
+          rascunho_id?: string | null
+          tipo: string
+        }
+        Update: {
+          ator?: string
+          criado_em?: string
+          de?: string | null
+          detalhe?: NonNullable<Json>
+          entrada_id?: string | null
+          id?: never
+          message_id?: string | null
+          para?: string | null
+          rascunho_id?: string | null
+          tipo?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agente_pedido_evento_entrada_id_fkey"
+            columns: ["entrada_id"]
+            isOneToOne: false
+            referencedRelation: "agente_pedido_entrada"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agente_pedido_evento_message_id_fkey"
+            columns: ["message_id"]
+            isOneToOne: false
+            referencedRelation: "whatsapp_messages"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "apev_rascunho_da_entrada"
+            columns: ["rascunho_id", "entrada_id"]
+            isOneToOne: false
+            referencedRelation: "agente_pedido_rascunho"
+            referencedColumns: ["id", "entrada_id"]
+          },
+        ]
+      }
+      agente_pedido_linha: {
+        Row: {
+          candidatos: string[]
+          entrada_id: string
+          id: string
+          ordem: number
+          pendencia: string | null
+          product_id: string | null
+          quantidade: number | null
+          quantidade_sugerida: number | null
+          rascunho_id: string | null
+          servico_id: string | null
+          tipo: string
+          trecho_original: string | null
+          versao: number
+        }
+        ComputedFields: never
+        Insert: {
+          candidatos?: string[]
+          entrada_id: string
+          id?: string
+          ordem: number
+          pendencia?: string | null
+          product_id?: string | null
+          quantidade?: number | null
+          quantidade_sugerida?: number | null
+          rascunho_id?: string | null
+          servico_id?: string | null
+          tipo: string
+          trecho_original?: string | null
+          versao: number
+        }
+        Update: {
+          candidatos?: string[]
+          entrada_id?: string
+          id?: string
+          ordem?: number
+          pendencia?: string | null
+          product_id?: string | null
+          quantidade?: number | null
+          quantidade_sugerida?: number | null
+          rascunho_id?: string | null
+          servico_id?: string | null
+          tipo?: string
+          trecho_original?: string | null
+          versao?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agente_pedido_linha_entrada_id_fkey"
+            columns: ["entrada_id"]
+            isOneToOne: false
+            referencedRelation: "agente_pedido_entrada"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agente_pedido_linha_product_id_fkey"
+            columns: ["product_id"]
+            isOneToOne: false
+            referencedRelation: "omie_products"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agente_pedido_linha_servico_id_fkey"
+            columns: ["servico_id"]
+            isOneToOne: false
+            referencedRelation: "omie_servicos"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "apl_rascunho_da_entrada"
+            columns: ["rascunho_id", "entrada_id"]
+            isOneToOne: false
+            referencedRelation: "agente_pedido_rascunho"
+            referencedColumns: ["id", "entrada_id"]
+          },
+        ]
+      }
+      agente_pedido_mensagem_destino: {
+        Row: {
+          criado_em: string
+          destino: string
+          entrada_id: string | null
+          message_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          criado_em?: string
+          destino: string
+          entrada_id?: string | null
+          message_id: string
+        }
+        Update: {
+          criado_em?: string
+          destino?: string
+          entrada_id?: string | null
+          message_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agente_pedido_mensagem_destino_entrada_id_fkey"
+            columns: ["entrada_id"]
+            isOneToOne: false
+            referencedRelation: "agente_pedido_entrada"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agente_pedido_mensagem_destino_message_id_fkey"
+            columns: ["message_id"]
+            isOneToOne: true
+            referencedRelation: "whatsapp_messages"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      agente_pedido_rascunho: {
+        Row: {
+          atualizado_em: string
+          criado_em: string
+          empresa: string
+          entrada_id: string
+          estado: string
+          id: string
+          versao: number
+        }
+        ComputedFields: never
+        Insert: {
+          atualizado_em?: string
+          criado_em?: string
+          empresa: string
+          entrada_id: string
+          estado: string
+          id?: string
+          versao: number
+        }
+        Update: {
+          atualizado_em?: string
+          criado_em?: string
+          empresa?: string
+          entrada_id?: string
+          estado?: string
+          id?: string
+          versao?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agente_pedido_rascunho_entrada_id_fkey"
+            columns: ["entrada_id"]
+            isOneToOne: false
+            referencedRelation: "agente_pedido_entrada"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      agente_pedido_telefone_interno: {
+        Row: {
+          criado_em: string
+          nome: string
+          papel: string
+          telefone_chave: string
+        }
+        ComputedFields: never
+        Insert: {
+          criado_em?: string
+          nome: string
+          papel: string
+          telefone_chave: string
+        }
+        Update: {
+          criado_em?: string
+          nome?: string
+          papel?: string
+          telefone_chave?: string
+        }
+        Relationships: []
+      }
       ai_decision_audit_log: {
         Row: {
           action: string
@@ -9531,6 +9915,7 @@ export type Database = {
       }
       fornecedor_condicao_pagamento_padrao: {
         Row: {
+          definido_por: string | null
           empresa: string
           fonte_omie_pedido_id: string | null
           fornecedor_nome: string
@@ -9542,6 +9927,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          definido_por?: string | null
           empresa: string
           fonte_omie_pedido_id?: string | null
           fornecedor_nome: string
@@ -9552,6 +9938,7 @@ export type Database = {
           ultimos_dias_parcelas?: string | null
         }
         Update: {
+          definido_por?: string | null
           empresa?: string
           fonte_omie_pedido_id?: string | null
           fornecedor_nome?: string
@@ -14143,6 +14530,11 @@ export type Database = {
           pedido_id: number
           politica_wp_id: number | null
           ponto_pedido: number | null
+          preco_portal_captura_id: number | null
+          preco_portal_condicao: string | null
+          preco_portal_lido_em: string | null
+          preco_portal_motivo: string | null
+          preco_portal_unitario: number | null
           preco_sem_desconto: number | null
           preco_unitario: number | null
           preco_unitario_sem_ipi_portal: number | null
@@ -14183,6 +14575,11 @@ export type Database = {
           pedido_id: number
           politica_wp_id?: number | null
           ponto_pedido?: number | null
+          preco_portal_captura_id?: number | null
+          preco_portal_condicao?: string | null
+          preco_portal_lido_em?: string | null
+          preco_portal_motivo?: string | null
+          preco_portal_unitario?: number | null
           preco_sem_desconto?: number | null
           preco_unitario?: number | null
           preco_unitario_sem_ipi_portal?: number | null
@@ -14222,6 +14619,11 @@ export type Database = {
           pedido_id?: number
           politica_wp_id?: number | null
           ponto_pedido?: number | null
+          preco_portal_captura_id?: number | null
+          preco_portal_condicao?: string | null
+          preco_portal_lido_em?: string | null
+          preco_portal_motivo?: string | null
+          preco_portal_unitario?: number | null
           preco_sem_desconto?: number | null
           preco_unitario?: number | null
           preco_unitario_sem_ipi_portal?: number | null
@@ -14324,6 +14726,8 @@ export type Database = {
           disparo_claim_por: string | null
           empresa: string
           enviado_portal_em: string | null
+          fornecedor_avisado_em: string | null
+          fornecedor_avisado_por: string | null
           fornecedor_nome: string | null
           grupo_codigo: string | null
           horario_corte_planejado: string | null
@@ -14401,6 +14805,8 @@ export type Database = {
           disparo_claim_por?: string | null
           empresa: string
           enviado_portal_em?: string | null
+          fornecedor_avisado_em?: string | null
+          fornecedor_avisado_por?: string | null
           fornecedor_nome?: string | null
           grupo_codigo?: string | null
           horario_corte_planejado?: string | null
@@ -14477,6 +14883,8 @@ export type Database = {
           disparo_claim_por?: string | null
           empresa?: string
           enviado_portal_em?: string | null
+          fornecedor_avisado_em?: string | null
+          fornecedor_avisado_por?: string | null
           fornecedor_nome?: string | null
           grupo_codigo?: string | null
           horario_corte_planejado?: string | null
@@ -22369,6 +22777,7 @@ export type Database = {
       }
       sku_preco_captura_run_item: {
         Row: {
+          condicao_portal: string | null
           criado_em: string
           detalhe: string | null
           empresa: string
@@ -22382,6 +22791,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          condicao_portal?: string | null
           criado_em?: string
           detalhe?: string | null
           empresa: string
@@ -22394,6 +22804,7 @@ export type Database = {
           sku_portal: string
         }
         Update: {
+          condicao_portal?: string | null
           criado_em?: string
           detalhe?: string | null
           empresa?: string
@@ -22418,6 +22829,7 @@ export type Database = {
       sku_preco_fornecedor_capturado: {
         Row: {
           capturado_em: string
+          condicao_portal: string | null
           criado_em: string
           criado_por: string | null
           empresa: string
@@ -22430,12 +22842,14 @@ export type Database = {
           preco_tipo: string
           run_id: string | null
           sku_codigo_omie: string
+          sku_portal: string | null
           status: string
           validade_operacional_ate: string | null
         }
         ComputedFields: never
         Insert: {
           capturado_em?: string
+          condicao_portal?: string | null
           criado_em?: string
           criado_por?: string | null
           empresa: string
@@ -22448,11 +22862,13 @@ export type Database = {
           preco_tipo?: string
           run_id?: string | null
           sku_codigo_omie: string
+          sku_portal?: string | null
           status?: string
           validade_operacional_ate?: string | null
         }
         Update: {
           capturado_em?: string
+          condicao_portal?: string | null
           criado_em?: string
           criado_por?: string | null
           empresa?: string
@@ -22465,6 +22881,7 @@ export type Database = {
           preco_tipo?: string
           run_id?: string | null
           sku_codigo_omie?: string
+          sku_portal?: string | null
           status?: string
           validade_operacional_ate?: string | null
         }
@@ -32928,6 +33345,10 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: number
       }
+      fin_mes_travado_por: {
+        Args: { p_ano: number; p_company: string; p_mes: number }
+        Returns: string
+      }
       fin_movimentacoes_marcar_ausencia: {
         Args: {
           p_ate: string
@@ -32954,6 +33375,23 @@ export type Database = {
       fin_rateio_folha_mes: {
         Args: { p_ano: number; p_mes: number }
         Returns: Json
+      }
+      fin_recorrente_ocorrencias: {
+        Args: {
+          p: Omit<
+            Database["public"]["Tables"]["fin_eventos_recorrentes"]["Row"],
+            Database["public"]["Tables"]["fin_eventos_recorrentes"]["ComputedFields"]
+          >
+          p_ate: string
+        }
+        Returns: {
+          categoria_dre: string
+          company: string
+          data: string
+          is_folha: boolean
+          tipo: string
+          valor: number
+        }[]
       }
       fin_refresh_analise_dimensoes: {
         Args: Record<PropertyKey, never>
@@ -35238,6 +35676,20 @@ export type Database = {
           nao_elegivel: number
         }[]
       }
+      reposicao_aplicar_preco_portal: {
+        Args: { p_pedido_ids?: number[] }
+        Returns: Json
+      }
+      reposicao_captura_portal_reservar: {
+        Args: {
+          p_criado_por: string
+          p_disparo: string
+          p_empresa?: string
+          p_modo: string
+          p_total: number
+        }
+        Returns: Json
+      }
       reposicao_claim_disparo: {
         Args: { p_origem: string; p_pedido_id: number }
         Returns: Json
@@ -35463,8 +35915,20 @@ export type Database = {
         Args: { p_itens: Json; p_run: Json }
         Returns: number
       }
+      reposicao_portal_fechado_para: {
+        Args: {
+          p_empresa: string
+          p_fornecedor_nome: string
+          p_momento: string
+        }
+        Returns: boolean
+      }
       reposicao_portal_nao_recebeu: {
-        Args: { p_estado_visto: string; p_justificativa: string; p_pedido_id: number }
+        Args: {
+          p_estado_visto: string
+          p_justificativa: string
+          p_pedido_id: number
+        }
         Returns: Json
       }
       reposicao_pos_candidatos: {
@@ -35502,6 +35966,15 @@ export type Database = {
           marcador_finalizado_em: string
           marcador_run_id: string
           marcador_seq: number
+        }[]
+      }
+      reposicao_preco_portal_valido: {
+        Args: { p_sku: string; p_sku_portal: string }
+        Returns: {
+          capturado_em: string
+          condicao_portal: string
+          id: number
+          preco: number
         }[]
       }
       reposicao_publicar_run_completo: {
@@ -35548,9 +36021,34 @@ export type Database = {
         Returns: string
       }
       reposicao_selo_itens: { Args: { p_pedido_id: number }; Returns: string }
+      reposicao_sem_preco_portal_alvo: {
+        Args: { p_pedido_ids?: number[] }
+        Returns: {
+          aliquota_pct: number
+          fator: number
+          impedimento: string
+          item_id: number
+          pedido_id: number
+          sku_codigo_omie: string
+          sku_portal: string
+        }[]
+      }
+      reposicao_sem_preco_portal_skus: {
+        Args: { p_automatico?: boolean; p_pedido_ids?: number[] }
+        Returns: {
+          sku_codigo_omie: string
+          sku_portal: string
+        }[]
+      }
       reposicao_sincronizar_embalagem_wp: {
         Args: { p_empresa?: string }
         Returns: Json
+      }
+      reposicao_skus_em_envio: {
+        Args: { p_empresa: string }
+        Returns: {
+          sku: string
+        }[]
       }
       reposicao_tentativa_encerrados_omie: {
         Args: {
