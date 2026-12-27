@@ -91,3 +91,35 @@ esquecesse `anon` passaria verde.
 
 **Próxima fatia que não depende do número fixo:** F0.4 (tela de venda: condição de pagamento e celular), F0.5
 (LGPD) ou F1.1 (tabelas do agente).
+
+## F1.3 — o núcleo da extração sai da edge da tela e vira função compartilhada (2026-12-26)
+
+**O que mudou.** O miolo da `analyze-unified-order` foi para `supabase/functions/_shared/extracao-pedido.ts`
+(`extrairPedido(entrada, deps, politica)`), e nove módulos auxiliares para `_shared/extracao-pedido-*.ts`. A edge
+ficou com CORS, autenticação, sonda, canária, montagem das imagens, histórico e tradução para `Response`. A
+resposta da tela é a mesma de antes. `politica: "agente"` lança erro: é a F1.4.
+[PR 4871](https://github.com/LucasSardenbergL/afiacao/pull/4871), `VERSAO` `v1.27-nucleo-compartilhado`.
+
+**Prova.** `caracterizacao_test.ts` (92 casos: status, headers, corpo, HTTP em ordem, argumentos da IA, log) foi
+commitada antes da extração. Depois só mudou nela o marcador `contrato` da canária (`v3` → `v4`), exigido pelo
+`canaria:bump` porque as funções medidas mudaram de arquivo. Oito sabotagens ficaram vermelhas, com controle verde.
+
+**Desvios do plano (valem para a F1.4).**
+
+| Ponto | Como ficou, e por quê |
+|---|---|
+| Lugar da caracterização | arquivo próprio, não `index_test.ts`, que precisava trocar imports |
+| `buscarClientesOmie` | devolve `{clientes, consultado, falhas}`: `consultado: null` é o que avisa que o Omie não respondeu. O agente passa `null` na dependência |
+| `ItemHistorico` | união produto/serviço; `produto: null` é produto que saiu do cadastro |
+| IA sem chamar a ferramenta | `ok: false` com status **200**, como já era. Erro inesperado LANÇA |
+| `deps.iniciadoEm` (novo, opcional) | o orçamento de tempo conta desde a chegada da requisição |
+| Sabotagem `\|\| 1` → `\|\| 2` do plano | inócua: a saneadora já preenche a quantidade antes. A que pega é na saneadora |
+
+**O que a caracterização não viu e o Codex viu.** `db`, IA e credenciais do Omie têm de ser lidos sob demanda (os
+`get` do handler): antecipar troca 400 e 429 por 500 quando a configuração falha. O relógio também tinha passado a
+contar mais tarde, e histórico malformado derrubava o de serviços. Corrigido, com teste. Diferença aceita: o
+cliente da IA agora é criado antes do cliente do banco, sem efeito em resposta nem em chamada externa.
+
+**Duas armadilhas ao mover código para `_shared/`.** (1) `.from<T>("tabela")` fica invisível para os gates que casam
+`.from("tabela")`: o tipo vai na leitura do resultado. (2) O `canaria:bump` resolve função por NOME, e a primeira em
+ordem alfabética vence: um `texto` ou `falha` novo em `_shared/` sombreia o de outra edge e acusa a canária dela.
