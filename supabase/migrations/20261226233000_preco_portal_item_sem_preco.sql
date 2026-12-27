@@ -18,7 +18,6 @@
 -- Ordem de deploy: esta migration → as duas edges → tela → ligar reposicao_preco_portal_automatico = 'true'. Nasce 'false' porque a edge
 -- anterior não conhece o modo 'sem_preco' e o trataria como captura completa.
 
-BEGIN;
 SET LOCAL lock_timeout = '10s';
 
 -- ── Rastro ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -509,4 +508,3 @@ BEGIN
 END
 $pos$;
 
-COMMIT;
