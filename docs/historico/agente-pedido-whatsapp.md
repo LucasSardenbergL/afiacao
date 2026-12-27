@@ -242,3 +242,35 @@ sem nova rodada do Codex. Fora desta fatia ou recusados:
 - F1.6: trave a configuração antes da entrada, se precisar das duas. `private.agente_pedido_desistir` já aplica a regra
   "falha depois de uma leitura boa mantém o resultado".
 - F1.6: reação e aviso técnico chegam como `system` sem texto nem mídia e hoje abrem entrada como qualquer mensagem.
+
+## F1.4 — a política `agente` no núcleo da extração (2026-12-27)
+
+**O que entrou.** `extrairPedido(entrada, deps, "agente")` devolve `{classe, linhas}`, a interface do plano. Dentro do
+núcleo, a política separa-se da `tela` no prompt (`montarSystemBlocksAgente`), na ferramenta (`TOOL_AGENTE`, sem
+campo de preço, empresa, cliente nem sugestão) e na saída (`montarRespostaAgente`). Leituras, ranking, transcrição de
+foto e chamada à IA são os mesmos. Nada a chama ainda: quem chama é a F1.6. `VERSAO` `v1.28-politica-agente`.
+
+**Prova.** 24 testes novos, vistos falhando antes; 16 sabotagens vermelhas com controle verde. A caracterização da tela
+passou sem edição, e o prompt da tela tem o SHA-256 medido na `main` pinado (`prompt_tela_continua_byte_a_byte`),
+porque as regras de código e embalagem agora são um trecho compartilhado.
+
+**O que o plano não dizia, e como ficou.**
+
+| Ponto | Como ficou, e por quê |
+|---|---|
+| "Duas contas" | o par é a mesma **descrição**, não o mesmo código. Prod, 2026-12-27: 47 pares com código e descrição iguais, 15 com a mesma descrição e código diferente, 373 com o mesmo código em produtos diferentes |
+| Nome do campo | a ferramenta traz `quantidade_explicita`; `quantidade_inferida` é a marca derivada. Só `quantidade_explicita: true` grava quantidade |
+| Número do próprio produto | "lixa 120" lida como 120 unidades sai como sugestão, a regra da tela (#4413 P0-3) |
+| Linhas que se contradizem | quantidade recusada ("não manda"), ou duas linhas do mesmo item vindas do mesmo trecho: nenhuma some, nenhuma tem quantidade firme |
+| Leitura incompleta | o contrato não tem campo para ela. Foto recusada, lista malformada, produto ou serviço que não existe, trecho ausente ou `pedido` sem linha rebaixam a classe para `incerto` |
+| Falha ao ler `omie_servicos` | lança. Na tela segue como estava, com lista vazia |
+| Embalagem não dita | quem devolve todas é a IA, por instrução; o núcleo não acrescenta irmãos, para não deixar toda linha pendente. A Sombra mede |
+
+**Para a F1.6.**
+
+- **A conferência de empresa por `codigo` (passo 5 de `agente_pedido_gravar_resultado`) erra nos dois sentidos.** Deixa
+  passar os 15 pares de código diferente (que o núcleo já devolve com os dois candidatos) e manda para pendência os 373
+  códigos que são produtos diferentes. Decidir antes de escrever a migration.
+- Foto recusada pelo núcleo só aparece como `incerto`: `p_midia_parcial` não a enxerga.
+- Com texto **e** foto, os candidatos saem só do texto ("segue o pedido" + foto da lista não traz candidato nenhum e as
+  linhas ficam sem produto). É o comportamento da tela, herdado. Só foto funciona, porque transcreve antes.
