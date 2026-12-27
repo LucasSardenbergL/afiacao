@@ -20,13 +20,14 @@ function exigirOk(data: unknown): void {
   throw new Error(typeof d.error === 'string' ? d.error : 'resposta sem confirmação: reabra o pedido e confira');
 }
 
-export function NaoRecebidoPortal({ pedidoId, onCancelado }: { pedidoId: number; onCancelado: () => void }) {
+export function NaoRecebidoPortal({ pedidoId, estadoVisto, onCancelado }: { pedidoId: number; estadoVisto: string; onCancelado: () => void }) {
   const [open, setOpen] = useState(false);
   const [texto, setTexto] = useState('');
   const mutation = useMutation({
     mutationFn: async () => {
       const { data, error } = await supabase.rpc('reposicao_portal_nao_recebeu', {
         p_pedido_id: pedidoId,
+        p_estado_visto: estadoVisto,
         p_justificativa: texto.trim(),
       });
       if (error) throw error;
@@ -34,7 +35,7 @@ export function NaoRecebidoPortal({ pedidoId, onCancelado }: { pedidoId: number;
     },
     onSuccess: () => {
       track('reposicao.portal_nao_recebeu', { pedido_id: pedidoId });
-      toast.success(`Pedido #${pedidoId} cancelado. O item volta a ser comprado na próxima geração de pedidos.`);
+      toast.success(`Pedido #${pedidoId} cancelado. Ele não segura mais a compra do item.`);
       setOpen(false);
       setTexto('');
       onCancelado();

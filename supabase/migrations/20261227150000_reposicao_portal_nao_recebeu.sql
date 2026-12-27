@@ -6,6 +6,8 @@
 --
 -- O que faz: o master, depois de conferir no portal, cancela o pedido com justificativa. O item volta a ser comprado pelo
 -- próximo ciclo. Guard e escrita são UMA instrução (como em cancelar_pedido_sugerido).
+-- Recusa se o robô registrou protocolo em qualquer lugar (resposta ou tentativas): a gravação pode ter falhado no meio e a
+-- compra existir. Recusa também se o estado mudou desde o que a tela mostrou.
 -- Espera 15 min desde a última gravação: o robô que ainda estiver rodando grava o desfecho sem conferir o estado.
 -- ============================================================================================================
 DO $pre$
@@ -16,7 +18,7 @@ BEGIN
 END
 $pre$;
 
-CREATE OR REPLACE FUNCTION public.reposicao_portal_nao_recebeu(p_pedido_id bigint, p_justificativa text)
+CREATE OR REPLACE FUNCTION public.reposicao_portal_nao_recebeu(p_pedido_id bigint, p_estado_visto text, p_justificativa text)
  RETURNS jsonb
  LANGUAGE plpgsql
  SET search_path TO 'public', 'pg_temp'
@@ -24,12 +26,24 @@ AS $function$
 DECLARE
   v_id  bigint;
   v_ped record;
+  v_prova text;
 BEGIN
   IF NOT private.cap_compras_escrever(auth.uid()) THEN
     RAISE EXCEPTION 'Só o master pode declarar que a fábrica não recebeu o pedido' USING ERRCODE = '42501';
   END IF;
   IF length(btrim(COALESCE(p_justificativa, ''))) < 10 THEN
     RETURN jsonb_build_object('error', 'escreva como você conferiu no portal (mínimo de 10 letras)');
+  END IF;
+
+  SELECT COALESCE(jsonb_path_query_first(e.doc, '$.**.protocolo ? (@ != null && @ != "")') #>> '{}', 'sem número')
+    INTO v_prova
+    FROM (SELECT p.portal_resposta AS doc, NULL::text AS resultado FROM public.pedido_compra_sugerido p WHERE p.id = p_pedido_id
+          UNION ALL
+          SELECT t.evidence, t.status_resultado FROM public.pedidos_portal_tentativas t WHERE t.pedido_id = p_pedido_id) e
+   WHERE jsonb_path_exists(e.doc, '$.**.protocolo ? (@ != null && @ != "")') OR e.resultado IN ('sucesso_portal', 'enviado_portal')
+   LIMIT 1;
+  IF v_prova IS NOT NULL THEN
+    RETURN jsonb_build_object('error', 'o portal confirmou este pedido (protocolo ' || v_prova || '): a fábrica recebeu. Concilie com esse número');
   END IF;
 
   UPDATE public.pedido_compra_sugerido p
@@ -43,6 +57,7 @@ BEGIN
    WHERE p.id = p_pedido_id
      AND p.status IN ('aprovado_aguardando_disparo', 'falha_envio')
      AND p.status_envio_portal IN ('indeterminado_requer_conciliacao', 'aceito_portal_sem_protocolo')
+     AND p.status_envio_portal = p_estado_visto
      AND NULLIF(btrim(p.portal_protocolo), '') IS NULL
      AND COALESCE(NULLIF(btrim(p.omie_pedido_compra_id), ''), '0') = '0'
      AND COALESCE(NULLIF(btrim(p.omie_pedido_compra_numero), ''), '0') = '0'
@@ -64,6 +79,9 @@ BEGIN
   END IF;
   IF v_ped.status_envio_portal IN ('indeterminado_requer_conciliacao', 'aceito_portal_sem_protocolo')
      AND v_ped.status IN ('aprovado_aguardando_disparo', 'falha_envio') THEN
+    IF v_ped.status_envio_portal IS DISTINCT FROM p_estado_visto THEN
+      RETURN jsonb_build_object('error', 'o resultado do portal mudou depois que você abriu esta tela. Reabra o pedido e confira de novo');
+    END IF;
     RETURN jsonb_build_object('error', 'o robô mexeu neste pedido há menos de 15 minutos e ainda pode gravar o resultado. Espere, confira no portal de novo e repita');
   END IF;
   RETURN jsonb_build_object('error', 'só vale para pedido com resultado incerto no portal (este está em ' ||
@@ -71,15 +89,15 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.reposicao_portal_nao_recebeu(bigint, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.reposicao_portal_nao_recebeu(bigint, text) TO authenticated;
-COMMENT ON FUNCTION public.reposicao_portal_nao_recebeu(bigint, text) IS
+REVOKE ALL ON FUNCTION public.reposicao_portal_nao_recebeu(bigint, text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reposicao_portal_nao_recebeu(bigint, text, text) TO authenticated;
+COMMENT ON FUNCTION public.reposicao_portal_nao_recebeu(bigint, text, text) IS
   'Só master. Cancela o pedido com resultado incerto no portal que a fábrica não recebeu e libera a compra do item (reposicao_skus_em_envio).';
 
 DO $pos$
 BEGIN
-  IF has_function_privilege('anon', 'public.reposicao_portal_nao_recebeu(bigint,text)', 'EXECUTE')
-     OR NOT has_function_privilege('authenticated', 'public.reposicao_portal_nao_recebeu(bigint,text)', 'EXECUTE') THEN
+  IF has_function_privilege('anon', 'public.reposicao_portal_nao_recebeu(bigint,text,text)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.reposicao_portal_nao_recebeu(bigint,text,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'POS FALHOU: acesso errado em reposicao_portal_nao_recebeu';
   END IF;
   RAISE NOTICE 'PORTAL-NAO-RECEBEU-OK';

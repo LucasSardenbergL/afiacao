@@ -27,7 +27,7 @@ MIG_RECOMPRA="$M/20261224233000_reposicao_falha_recomprada_disparo_sem_desfecho.
 MIG_IMPORTA="$M/20261116130000_sayerlack_cancelado_antes_do_pedido.sql"
 MIG_PILOTO="$M/20261206180000_tint_politica_wp_pre_piloto.sql"
 MIG_NAO="$M/20261227150000_reposicao_portal_nao_recebeu.sql"
-TOTAL_ESPERADO=101
+TOTAL_ESPERADO=112
 
 # shellcheck disable=SC1091  # helper versionado ao lado
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -133,7 +133,7 @@ cruzada() {
 # "A fábrica não recebeu", como usuário real: $1 papel | $2 justificativa. Devolve ok, NEGADO, o início do erro.
 declara() {
   local u=00000000-0000-0000-0000-0000000000a1; [ "$1" = master ] || u=00000000-0000-0000-0000-0000000000b2
-  P -At -v VERBOSITY=verbose -c "SET request.jwt.claim.sub='$u'; SET ROLE authenticated; SELECT COALESCE(r->>'status', left(r->>'error', 14)) FROM public.reposicao_portal_nao_recebeu(700, '${2-conferi a lista do portal}') r;" 2>&1 | grep -v '^SET$' | sed -E 's/.*42501: Só o master.*/NEGADO/' | head -1
+  P -At -v VERBOSITY=verbose -c "SET request.jwt.claim.sub='$u'; SET ROLE authenticated; SELECT COALESCE(r->>'status', left(r->>'error', 14)) FROM public.reposicao_portal_nao_recebeu(700, '${3:-$(estado)}', '${2-conferi a lista do portal}') r;" 2>&1 | grep -v '^SET$' | sed -E 's/.*42501: Só o master.*/NEGADO/' | head -1
 }
 velho() { P -q -c "UPDATE public.pedido_compra_sugerido SET atualizado_em=now()-interval '16 minutes' WHERE id=700" >/dev/null; }
 LOTE="SELECT COALESCE(string_agg(id::text,','),'nenhum') FROM public.envio_portal_lock_candidatos(5);"
@@ -203,6 +203,11 @@ caso() {
     N6) cena falha_envio indeterminado_requer_conciliacao $A $A 1 4321; velho; echo "$(declara master) $(estado)" ;;
     N7) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; echo "$(declara master curto) $(estado)" ;;
     N8) cena disparado indeterminado_requer_conciliacao $A $A; velho; echo "$(declara master) $(estado)" ;;
+    N9) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; P -q -c "UPDATE public.pedido_compra_sugerido SET portal_resposta='{\"status\":\"sucesso_portal\",\"protocolo\":\"777\"}', atualizado_em=now()-interval '16 minutes' WHERE id=700" >/dev/null; echo "$(declara master) $(estado)" ;;
+    N10) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; P -q -c "INSERT INTO public.pedidos_portal_tentativas (pedido_id, iniciado_em, status_resultado, evidence) VALUES (700, now()-interval '1 hour', 'sucesso_portal', '{\"protocolo\":\"777\"}')" >/dev/null; echo "$(declara master) $(estado)"; P -q -c "DELETE FROM public.pedidos_portal_tentativas WHERE pedido_id=700" >/dev/null ;;
+    N11) cena falha_envio aceito_portal_sem_protocolo $A $A; velho; echo "$(declara master 'conferi a lista do portal' indeterminado_requer_conciliacao) $(estado)" ;;
+    N12) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; P -q -c "UPDATE public.pedido_compra_sugerido SET portal_resposta='{\"protocolo\":null}', atualizado_em=now()-interval '16 minutes' WHERE id=700" >/dev/null; echo "$(declara master) $(estado)" ;;
+    U5) cena aprovado_aguardando_disparo erro_nao_retentavel $A $A; P -q -c "UPDATE public.pedido_compra_sugerido SET omie_pedido_compra_id='0' WHERE id=700" >/dev/null; echo "$(roda "$MOTOR") $(tenta "$LIBERA")" ;;
     C1) cena falha_envio erro_retentavel $A $A 10; echo "$(dupla "$MOTOR" "$CLAIM") $(novos) $(estado)" ;;
     C2) cena falha_envio erro_retentavel $A $A 10; echo "$(dupla "$CLAIM" "$MOTOR") $(novos) $(estado)" ;;
     C3) cena falha_envio erro_retentavel $A $A 10; echo "$(dupla "$OPORT" "$CLAIM") $(novos) $(estado)" ;;
@@ -264,7 +269,7 @@ eq R4 "reenvio e reagrupamento juntos: sem travamento mútuo" "$(caso R4)" "linh
 P -q >/dev/null <<'SQL'
 INSERT INTO auth.users (id, email) VALUES ('00000000-0000-0000-0000-0000000000a1','m@x'),('00000000-0000-0000-0000-0000000000b2','e@x') ON CONFLICT DO NOTHING;
 -- os grants de prod que o snapshot não traz (conferidos em 2026-12-27)
-GRANT USAGE ON SCHEMA private, public, auth TO authenticated;
+GRANT USAGE ON SCHEMA private, public, auth TO authenticated; GRANT SELECT ON public.pedidos_portal_tentativas TO authenticated;
 GRANT EXECUTE ON FUNCTION private.cap_compras_escrever(uuid), private.cap_compras_ler(uuid), public.has_role(uuid, public.app_role) TO authenticated;
 GRANT SELECT, UPDATE ON public.pedido_compra_sugerido TO authenticated;
 SET session_replication_role=replica;
@@ -279,6 +284,11 @@ eq N5 "em envio agora: não" "$(caso N5)" "só vale para p enviando_portal"
 eq N6 "com nº no Omie: não" "$(caso N6)" "o pedido já te indeterminado_requer_conciliacao"
 eq N7 "sem justificativa: não" "$(caso N7)" "escreva como v indeterminado_requer_conciliacao"
 eq N8 "já disparado: não" "$(caso N8)" "só vale para p indeterminado_requer_conciliacao"
+eq N9 "protocolo na resposta do robô: não" "$(caso N9)" "o portal confi indeterminado_requer_conciliacao"
+eq N10 "protocolo só na tentativa: não" "$(caso N10)" "o portal confi indeterminado_requer_conciliacao"
+eq N11 "estado mudou desde a tela: não" "$(caso N11)" "o resultado do aceito_portal_sem_protocolo"
+eq N12 "protocolo nulo na resposta não é prova" "$(caso N12)" "ok nao_aplicavel"
+eq U5 "PO '0' é sem PO: recomprado não volta" "$(caso U5)" "14 REENVIO-RECOMPRADO"
 eq C1 "motor primeiro: envio recusado" "$(caso C1)" "nenhum 14 erro_retentavel"
 eq C2 "envio primeiro: motor não compra" "$(caso C2)" "1 0 enviando_portal"
 eq C3 "oportunidade primeiro: envio recusado" "$(caso C3)" "nenhum 30 erro_retentavel"
@@ -327,6 +337,9 @@ NR=reposicao_portal_nao_recebeu; MIG_BLOQ="$MIG"; MIG="$MIG_NAO"
 sabota S20 $NR "IF NOT private.cap_compras_escrever(auth.uid()) THEN" "IF false THEN" N3 "ok nao_aplicavel" N1 "ok 14 cancelado_humano nao_aplicavel true true"
 sabota S21 $NR "AND p.atualizado_em < now() - interval '15 minutes'" "" N4 "ok nao_aplicavel" N5 "só vale para p enviando_portal"
 sabota S22 $NR "AND COALESCE(NULLIF(btrim(p.omie_pedido_compra_numero), ''), '0') = '0'" "" N6 "ok nao_aplicavel" N4 "o robô mexeu n indeterminado_requer_conciliacao"
+sabota S23 $NR "SELECT p.portal_resposta AS doc" "SELECT NULL::jsonb AS doc" N9 "ok nao_aplicavel" N10 "o portal confi indeterminado_requer_conciliacao"
+sabota S24 $NR "WHERE t.pedido_id = p_pedido_id" "WHERE false" N10 "ok nao_aplicavel" N9 "o portal confi indeterminado_requer_conciliacao"
+sabota S25 $NR "     AND p.status_envio_portal = p_estado_visto" "" N11 "ok nao_aplicavel" N4 "o robô mexeu n indeterminado_requer_conciliacao"
 MIG="$MIG_BLOQ"
 sabota S11 sayerlack_importar_pedido_portal "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:oben'));" "" I1 "700 enviando_portal" I3 "600"
 sabota S12 envio_portal_claim_ids "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:oben'));" "" C3 "700 30 enviando_portal" M1 "0 810001=pedido_em_envio_portal"

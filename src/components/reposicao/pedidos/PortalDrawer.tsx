@@ -268,6 +268,7 @@ export function PortalDrawer({
           {acao.kind === 'conciliar' && podeEscrever && (
             <NaoRecebidoPortal
               pedidoId={pedido.id}
+              estadoVisto={status}
               onCancelado={() => {
                 invalidate();
                 onOpenChange(false);

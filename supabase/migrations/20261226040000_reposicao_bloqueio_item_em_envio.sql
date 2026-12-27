@@ -54,7 +54,7 @@ BEGIN
         ('public.gerar_pedidos_oportunidade_ciclo(text, date, text[])', ARRAY['a05891feb1b53c61c9306008c6c1aec0', '0da0a0a7e589a7818161c831c7710f9d']),
         ('public.envio_portal_claim_ids(bigint[])', ARRAY['de58b286123fb2fb77d86d573953e502', '12fd70c853e88751fee734f5e5245f5e']),
         ('public.envio_portal_lock_candidatos(integer)', ARRAY['74852d15e6006ad816ac7e743f00ee4e', '1945a8d41e3d3157f77dc12560a59814']),
-        ('public.reposicao_falha_recomprada(bigint[])', ARRAY['60489c412c1f6c07a508391e99fbab40', '9e7bbd476e76ba70d2162d0bcbe9d42d']),
+        ('public.reposicao_falha_recomprada(bigint[])', ARRAY['60489c412c1f6c07a508391e99fbab40', '3d9362c231bc214b264917de7832b0e6']),
         ('public.sayerlack_importar_pedido_portal(text, date, numeric, jsonb, uuid, text, timestamptz)', ARRAY['ce4556cbc79994b1061fd64332dd1bc3', 'adabba6f9bd4db4e5325173da9287ec4'])
       ) AS e(assinatura, aceitos)
   LOOP
@@ -105,7 +105,7 @@ AS $function$
           OR (f.status = 'aprovado_aguardando_disparo' AND f.status_envio_portal = 'erro_nao_retentavel'))
      AND NULLIF(btrim(f.portal_protocolo), '') IS NULL
      AND NULLIF(btrim(f.omie_pedido_compra_numero), '') IS NULL
-     AND NULLIF(btrim(f.omie_pedido_compra_id), '') IS NULL
+     AND COALESCE(NULLIF(btrim(f.omie_pedido_compra_id), ''), '0') = '0'   -- '0' também é sem PO
      AND COALESCE(f.status_envio_portal, 'nao_aplicavel') IN
          ('nao_aplicavel', 'pendente_envio_portal', 'erro_retentavel', 'erro_nao_retentavel', 'falha_envio_portal')
   WHERE f.id = ANY(p_pedido_ids)
@@ -813,7 +813,7 @@ BEGIN
         ('public.envio_portal_claim_ids(bigint[])', '12fd70c853e88751fee734f5e5245f5e', true, true, false),
         ('public.envio_portal_lock_candidatos(integer)', '1945a8d41e3d3157f77dc12560a59814', true, true, false),
         ('public.gerar_pedidos_oportunidade_ciclo(text, date, text[])', '0da0a0a7e589a7818161c831c7710f9d', false, false, true),
-        ('public.reposicao_falha_recomprada(bigint[])', '9e7bbd476e76ba70d2162d0bcbe9d42d', false, false, true),
+        ('public.reposicao_falha_recomprada(bigint[])', '3d9362c231bc214b264917de7832b0e6', false, false, true),
         ('public.sayerlack_importar_pedido_portal(text, date, numeric, jsonb, uuid, text, timestamptz)', 'adabba6f9bd4db4e5325173da9287ec4', true, false, false)
       ) AS e(assinatura, esperado, definer, espera_curta, usuario)
       JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.assinatura)

@@ -25,7 +25,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "carteira-rebuild": "2547f0a61b03d7b2ba9946743dcc0a6e7a2e16b6cd0b645b09964d5781e3f2cf",
   "claude-spin-analyze": "466be44c7cc3ce6039a2db7747186ff8f999204238f1fe2fefb1d891d11a7616",
   "cmc-snapshot-backfill": "54eb8349ef8a4d7f6b4da53df30fb46e0011bbd431feccbbaa406dc2c37630e2",
-  "conciliar-pedido-portal": "4782e83c3aede14f72d952c9f19592350b0a59fb9de46a7736eb117d4451b50c",
+  "conciliar-pedido-portal": "775f1ef8669e23a2c2f09841daa1280baa1a766f6320176e520ba7470d1204af",
   "copilot-analyze": "5c06fb485d78db8b5d00cdf607b2e1e129f96acab5c02be6b0c0b8a6e3f8694d",
   "credito-fila-recomendar": "bb3078fa7db18ea9071dd7ae70d57f3fdbee9e9746cfbdafea4959632d3fef65",
   "credito-ia-avaliar": "e720434bdbf951aa6360ef8af93d565e21d561baf03f24e608eae2f7c1bcf776",

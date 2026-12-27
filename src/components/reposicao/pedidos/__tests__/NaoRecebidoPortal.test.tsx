@@ -73,7 +73,7 @@ describe('A fábrica não recebeu', () => {
     preencher(' conferi a lista do portal ');
     fireEvent.click(confirmar());
     await waitFor(() => expect(fechou).toHaveBeenCalledWith(false));
-    expect(rpc).toHaveBeenCalledWith('reposicao_portal_nao_recebeu', { p_pedido_id: 9, p_justificativa: 'conferi a lista do portal' });
+    expect(rpc).toHaveBeenCalledWith('reposicao_portal_nao_recebeu', { p_pedido_id: 9, p_estado_visto: 'indeterminado_requer_conciliacao', p_justificativa: 'conferi a lista do portal' });
     expect(toast.success).toHaveBeenCalledTimes(1);
   });
 

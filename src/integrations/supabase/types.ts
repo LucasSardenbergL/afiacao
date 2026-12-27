@@ -35464,7 +35464,7 @@ export type Database = {
         Returns: number
       }
       reposicao_portal_nao_recebeu: {
-        Args: { p_justificativa: string; p_pedido_id: number }
+        Args: { p_estado_visto: string; p_justificativa: string; p_pedido_id: number }
         Returns: Json
       }
       reposicao_pos_candidatos: {
