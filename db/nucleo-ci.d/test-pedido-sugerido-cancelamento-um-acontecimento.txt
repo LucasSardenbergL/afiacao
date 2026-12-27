@@ -1,5 +1,5 @@
 # P1 1 e 2 do Codex retroativo de 26/12 (20261226205000): cancelar_pedido_sugerido trata todo cancelad% como já
 # cancelado (não mistura autor/data antigos com justificativa nova), e corrigir_cancelamento_pos_disparo grava UM autor,
 # resolvido no servidor, em cancelado_por, cancelamento_pos_disparo_por e na trilha. Estado de prod por fixture + a
-# migration do gatilho; 7 recusas de PRE/PÓS; 8 sabotagens com a saída EXATA dos casos que divergem e o resto igual.
-db/test-pedido-sugerido-cancelamento-um-acontecimento.sh 18
+# migration do gatilho; 10 recusas de PRE/PÓS; 11 sabotagens com a saída EXATA dos casos que divergem e o resto igual.
+db/test-pedido-sugerido-cancelamento-um-acontecimento.sh 24

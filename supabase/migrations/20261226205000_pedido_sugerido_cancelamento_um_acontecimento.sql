@@ -10,6 +10,7 @@
 --    na trilha reposicao_cancelamento_pos_disparo_audit, enquanto o gatilho gravava o e-mail de quem está logado em
 --    cancelado_por — e a trilha guardava o nome informado ao lado do uid real. Agora o autor é resolvido uma vez no
 --    servidor e usado nos três lugares. Sem usuário (service_role, a edge de varredura) continua valendo p_usuario.
+--    A RPC confere o que ficou gravado: se o gatilho carimbou outro autor (e-mail trocado no meio da operação), aborta.
 --
 -- Fora daqui: UPDATE direto de justificativa_cancelamento e de cancelamento_pos_disparo_por/_em por quem tem
 -- cap_compras_escrever (pendência 1 de docs/historico/seg-p2-revisao-retroativa-2512.md), e o campo usuario de
@@ -29,7 +30,7 @@ BEGIN
     ALTER FUNCTION public.cancelar_pedido_sugerido(bigint,text,text) VOLATILE;
   END IF;
   IF to_regprocedure('public.corrigir_cancelamento_pos_disparo(bigint,text,text,text,text)') IS NOT NULL THEN
-    ALTER FUNCTION public.corrigir_cancelamento_pos_disparo(bigint,text,text,text,text) SECURITY DEFINER;
+    ALTER FUNCTION public.corrigir_cancelamento_pos_disparo(bigint,text,text,text,text) VOLATILE;
   END IF;
 END
 $trava$;
@@ -42,8 +43,13 @@ BEGIN
   IF v_can IS NULL OR v_can NOT IN ('6d4ef95b20095a5571a07ee751932d64', '4f3d456e73284c6aedf54c5d4e750887') THEN
     RAISE EXCEPTION 'PRE: cancelar_pedido_sugerido viva nao e a revisada (md5 %)', COALESCE(v_can, 'ausente');
   END IF;
-  IF v_cor IS NULL OR v_cor NOT IN ('88f59e91896243080c126038d2382548', '722fcd46041685db46fbb5a25fe602e6') THEN
+  IF v_cor IS NULL OR v_cor NOT IN ('88f59e91896243080c126038d2382548', 'daa9738de872e99881e7c8b97de4f82b') THEN
     RAISE EXCEPTION 'PRE: corrigir_cancelamento_pos_disparo viva nao e a revisada (md5 %)', COALESCE(v_cor, 'ausente');
+  END IF;
+  -- A TRAVA acima não mexe em privilégio: quem roda como quem tem de ser o que foi revisado.
+  IF (SELECT prosecdef FROM pg_proc WHERE oid = to_regprocedure('public.cancelar_pedido_sugerido(bigint,text,text)'))
+     OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = to_regprocedure('public.corrigir_cancelamento_pos_disparo(bigint,text,text,text,text)')) THEN
+    RAISE EXCEPTION 'PRE: SECURITY DEFINER fora do revisado (cancelar e INVOKER, corrigir e DEFINER)';
   END IF;
   -- O gatilho que congela autor e data precisa estar no ar: é com ele que as duas funções combinam o autor.
   IF to_regprocedure('private.pedido_sugerido_carimba_cancelamento()') IS NULL THEN
@@ -153,6 +159,8 @@ DECLARE
   v_omie     text;
   v_valor    numeric;
   v_quem     text;
+  v_gravado  text;
+  v_pos      text;
 BEGIN
   -- GATE. SECURITY DEFINER bypassa RLS ⇒ a autorização tem de ser explícita, na fronteira.
   -- A FORMA importa tanto quanto a semântica. `NOT COALESCE(gate(), false)` — o que estava aqui —
@@ -236,13 +244,21 @@ BEGIN
          portal_proximo_retry_em            = NULL,
          atualizado_em                      = v_agora
    WHERE id = p_pedido_id
-     AND status IN ('disparado', 'disparado_simulado', 'concluido_recebido');  -- redundante sob o lock; barato e fail-closed
+     AND status IN ('disparado', 'disparado_simulado', 'concluido_recebido')  -- redundante sob o lock; barato e fail-closed
+  RETURNING cancelado_por, cancelamento_pos_disparo_por INTO v_gravado, v_pos;
 
   IF NOT FOUND THEN
     -- Sob o lock isto é inalcançável. Se acontecer, algo mudou a linha sem respeitar o lock:
     -- abortar é a única resposta honesta — jamais devolver "ok" sobre zero linhas (#2231).
     RAISE EXCEPTION '[CANCEL-POS-DISPARO-ZERO-LINHAS] o UPDATE do pedido % nao pegou nenhuma linha sob lock', p_pedido_id
       USING ERRCODE = 'P0001';
+  END IF;
+
+  -- O gatilho de carimbo resolve o autor por conta própria, numa leitura posterior à de v_quem. Se o que ficou gravado
+  -- (RETURNING devolve a linha já passada pelos gatilhos) não é o mesmo autor, a operação inteira volta: nunca dois nomes.
+  IF v_gravado IS DISTINCT FROM v_quem OR v_pos IS DISTINCT FROM v_quem THEN
+    RAISE EXCEPTION '[CANCEL-POS-DISPARO-AUTOR] o autor gravado no pedido % nao e o mesmo nos dois campos - nada foi alterado, tente de novo', p_pedido_id
+      USING ERRCODE = '40001';
   END IF;
 
   -- Fecha a porta ANTES da trilha: nada depois deste ponto precisa dela, e uma função futura que
@@ -295,7 +311,7 @@ BEGIN
   END IF;
 
   v_md5 := (SELECT md5(prosrc) FROM pg_proc WHERE oid = f_cor);
-  IF v_md5 <> '722fcd46041685db46fbb5a25fe602e6' THEN
+  IF v_md5 <> 'daa9738de872e99881e7c8b97de4f82b' THEN
     RAISE EXCEPTION 'POS: corrigir_cancelamento_pos_disparo com corpo diferente do provado (md5 %)', v_md5;
   END IF;
   IF NOT (SELECT prosecdef FROM pg_proc WHERE oid = f_cor) THEN
@@ -321,10 +337,13 @@ BEGIN
           AND has_column_privilege(p.proowner, c.oid, 'email', 'SELECT')) THEN
     RAISE EXCEPTION 'POS: o dono de corrigir_cancelamento_pos_disparo nao le auth.users (id, email)';
   END IF;
-  -- O gatilho com que as duas funções combinam segue ativo no INSERT e no UPDATE.
+  -- O gatilho com que as duas funções combinam segue ativo: por linha, antes, no INSERT e em TODO UPDATE (tgtype 23 =
+  -- ROW + BEFORE + INSERT + UPDATE), sem WHEN e sem lista de colunas. O corpo dele é contrato da migration que o cria,
+  -- não desta: aqui não se confere o md5. A correção pós-disparo se protege sozinha (confere o autor gravado).
   IF f_car IS NULL OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.pedido_compra_sugerido') AND tgfoid = f_car
-                   AND NOT tgisinternal AND tgenabled IN ('O', 'A') AND (tgtype & 2) = 2 AND (tgtype & 4) = 4 AND (tgtype & 16) = 16) THEN
-    RAISE EXCEPTION 'POS: public.pedido_compra_sugerido sem o gatilho de carimbo do cancelamento ativo antes do INSERT e do UPDATE';
+                   AND NOT tgisinternal AND tgenabled IN ('O', 'A') AND tgtype = 23 AND tgqual IS NULL
+                   AND cardinality(tgattr::int2[]) = 0) THEN
+    RAISE EXCEPTION 'POS: public.pedido_compra_sugerido sem o gatilho de carimbo do cancelamento ativo por linha, antes de todo INSERT e UPDATE';
   END IF;
 END
 $post$;
