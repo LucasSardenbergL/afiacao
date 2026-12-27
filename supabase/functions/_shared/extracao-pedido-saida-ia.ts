@@ -525,9 +525,9 @@ export function quantidadeEcoaProduto(
 // é escolhido nem completado. A empresa sai do cadastro, no banco (F1.6); aqui saem CANDIDATOS. O que se perdeu
 // ou se contradisse na leitura não tem campo próprio no contrato: rebaixa a classe para `incerto`.
 
-export type ClasseEntrada = "pedido" | "nao_pedido" | "incerto";
+type ClasseEntrada = "pedido" | "nao_pedido" | "incerto";
 
-export interface LinhaExtraidaAgente {
+interface LinhaExtraidaAgente {
   tipo: "produto" | "servico";
   /** O pedaço da mensagem que originou a linha, como a IA o devolveu: quem chama confere que ele está lá. */
   trecho: string;

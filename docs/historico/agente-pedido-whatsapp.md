@@ -282,6 +282,8 @@ texto é mil para o cliente e 1 para o `Number`; candidato inválido que some fa
 - **A conferência de empresa por `codigo` (passo 5 de `agente_pedido_gravar_resultado`) erra nos dois sentidos.** Deixa
   passar os 15 pares de código diferente (que o núcleo já devolve com os dois candidatos) e manda para pendência os 373
   códigos que são produtos diferentes. Decidir antes de escrever a migration.
+- `ClasseEntrada` e `LinhaExtraidaAgente` estão sem `export` (o knip recusa tipo sem consumidor): exporte ao usar, ou
+  chegue a elas por `RespostaAgente`.
 - Foto recusada pelo núcleo só aparece como `incerto`: `p_midia_parcial` não a enxerga.
 - Com texto **e** foto, os candidatos saem só do texto ("segue o pedido" + foto da lista não traz candidato nenhum e as
   linhas ficam sem produto). É o comportamento da tela, herdado. Só foto funciona, porque transcreve antes.
