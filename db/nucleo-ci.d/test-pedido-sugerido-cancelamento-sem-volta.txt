@@ -1,0 +1,4 @@
+# P2 do revisor do #4858 (20261226210000): quem está logado não muda o status de pedido cancelado, e a justificativa e os
+# campos pós-disparo só são gravados na entrada em cancelado* (os pós-disparo, só pela porta do master). Estado de prod
+# por fixture + 20261226030100; 14 sabotagens com controle na mesma rodada (divergentes = conjunto que devia divergir).
+db/test-pedido-sugerido-cancelamento-sem-volta.sh 20
