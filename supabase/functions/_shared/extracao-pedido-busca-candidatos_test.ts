@@ -1,5 +1,5 @@
-// Testa o CÓDIGO REAL de busca-candidatos.ts no runtime real (Deno).
-// Roda com: deno test --no-remote supabase/functions/analyze-unified-order/
+// Testa o CÓDIGO REAL de extracao-pedido-busca-candidatos.ts no runtime real (Deno).
+// Roda com: deno test --no-remote supabase/functions/_shared/extracao-pedido-busca-candidatos_test.ts
 //
 // Foco (PR 3.3): (1) o produto pedido é achado em QUALQUER posição do catálogo — o "150 primeiros"
 // da v1.16 não volta; (2) TODOS os termos do texto são buscados — o corte de 5 não volta; (3) a
@@ -11,8 +11,8 @@ import {
   ocorrenciasDoTexto,
   pontuarTermo,
   TOP_K_POR_TERMO,
-} from "./busca-candidatos.ts";
-import type { ProdutoCatalogoMinimo } from "./transcricao.ts";
+} from "./extracao-pedido-busca-candidatos.ts";
+import type { ProdutoCatalogoMinimo } from "./extracao-pedido-transcricao.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   const ja = JSON.stringify(a), jb = JSON.stringify(b);

@@ -26,8 +26,8 @@ import {
   textoDasMensagens,
   textoDoSystem,
 } from "../_shared/harness-ia_test.ts";
-import { montarSystemBlocks } from "./prompt-sistema.ts";
-import { NOME_TOOL_TRANSCRICAO } from "./transcricao.ts";
+import { montarSystemBlocks } from "../_shared/extracao-pedido-prompt-sistema.ts";
+import { NOME_TOOL_TRANSCRICAO } from "../_shared/extracao-pedido-transcricao.ts";
 
 // Credencial FALSA do Omie: a busca de cliente sai, e o harness responde sem corpo do Omie — o caso
 // "Omie não respondeu direito" (falha legível como "não sei", não "nenhum cliente").

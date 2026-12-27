@@ -19,7 +19,7 @@
 // `limit` por consulta ordenada por descrição ainda cortaria no eixo errado).
 //
 // Módulo sem import remoto: a suíte de edge roda `--no-remote`. O banco entra por tipo estrutural.
-import { type BancoPostgrest, fetchAllKeyset } from "../_shared/paginate.ts";
+import { type BancoPostgrest, fetchAllKeyset } from "./paginate.ts";
 
 /**
  * Teto de itens transcritos. ACIMA dele o caller RECUSA (422, "divida o pedido") — nunca segue

@@ -1,5 +1,5 @@
-// Testa o CÓDIGO REAL de prazo-ia.ts no runtime real (Deno).
-// Roda com: deno test --no-remote supabase/functions/analyze-unified-order/
+// Testa o CÓDIGO REAL de extracao-pedido-prazo-ia.ts no runtime real (Deno).
+// Roda com: deno test --no-remote supabase/functions/_shared/extracao-pedido-prazo-ia_test.ts
 //
 // Foco (PR 3.3): (1) as DUAS chamadas do só-imagem cabem juntas no orçamento (abaixo do kill de
 // ~150s); (2) sem tempo viável a chamada não é feita; (3) cancelamento do vendedor e prazo vencido
@@ -13,7 +13,7 @@ import {
   sinalDaChamada,
   TETO_ANALISE_MS,
   TETO_TRANSCRICAO_MS,
-} from "./prazo-ia.ts";
+} from "./extracao-pedido-prazo-ia.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   const ja = JSON.stringify(a), jb = JSON.stringify(b);

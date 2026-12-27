@@ -23,7 +23,7 @@
 // O top-K é o único corte, e ele é POR TERMO e na ordem da relevância para aquele trecho do pedido.
 //
 // Módulo sem import remoto: a suíte de edge roda `--no-remote`.
-import { normalizar, type ProdutoCatalogoMinimo, termos } from "./transcricao.ts";
+import { normalizar, type ProdutoCatalogoMinimo, termos } from "./extracao-pedido-transcricao.ts";
 
 /** Candidatos por ocorrência de termo (empates no corte entram além dele — `TETO_COM_EMPATE`). */
 export const TOP_K_POR_TERMO = 10;

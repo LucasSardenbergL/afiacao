@@ -1,5 +1,5 @@
-// Testa o CÓDIGO REAL de imagem-helpers.ts (não uma cópia) no runtime real (Deno).
-// Roda com: deno test --no-remote supabase/functions/analyze-unified-order/
+// Testa o CÓDIGO REAL de extracao-pedido-imagem-helpers.ts (não uma cópia) no runtime real (Deno).
+// Roda com: deno test --no-remote supabase/functions/_shared/extracao-pedido-imagem-helpers_test.ts
 //
 // Foco: a detecção por magic bytes. O frontend aceita qualquer `image/*` e o
 // código antigo rotulava TUDO como image/jpeg — o gateway sniffava e tolerava,
@@ -11,7 +11,7 @@ import {
   LIMITE_TOTAL_BASE64_BYTES,
   montarBlocoImagem,
   prepararImagens,
-} from "./imagem-helpers.ts";
+} from "./extracao-pedido-imagem-helpers.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) {

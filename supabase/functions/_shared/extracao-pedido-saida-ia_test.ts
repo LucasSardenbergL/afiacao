@@ -1,5 +1,5 @@
-// Testa o CÓDIGO REAL de saida-ia.ts no runtime real (Deno).
-// Roda com: deno test --no-remote supabase/functions/analyze-unified-order/
+// Testa o CÓDIGO REAL de extracao-pedido-saida-ia.ts no runtime real (Deno).
+// Roda com: deno test --no-remote supabase/functions/_shared/extracao-pedido-saida-ia_test.ts
 //
 // Foco: a quantidade string que FABRICA número ao somar (challenge do Codex); o
 // tool_use múltiplo, que entregaria pedido parcial completo; e a FRONTEIRA DE
@@ -24,7 +24,7 @@ import {
   sanitizarItemIA,
   sanitizarListaIA,
   quantidadeEcoaProduto,
-} from "./saida-ia.ts";
+} from "./extracao-pedido-saida-ia.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) {

@@ -1,7 +1,7 @@
 // Guards money-path da SAÍDA da IA — puros, sem import remoto (rodam sob
 // `deno test --no-remote`, o `test:edges` do CI).
 
-import { documentoParaCadastro } from "../_shared/cnpj-alfanumerico.ts";
+import { documentoParaCadastro } from "./cnpj-alfanumerico.ts";
 //
 // Por que existe: forced tool-use garante que a ferramenta É USADA, não que os
 // tipos declarados no `input_schema` sejam respeitados — isso só com
