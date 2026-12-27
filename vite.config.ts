@@ -16,6 +16,22 @@ const isLovablePreview = process.env.LOVABLE_PREVIEW === "true";
 // Em 2026-10-18 o Publish (steu.lovable.app) já expunha `__BUILD_SHA__ = 0153e797` =
 // HEAD da main, com ZERO env de SHA (`__BUILD_ENV_KEYS__` = GIT_SSL_CAINFO,LOVABLE,…):
 // o `git rev-parse` do fallback FUNCIONA no builder hoje. Sem nenhum → "dev". Nunca quebra.
+// Quando cai em "dev", `commitFalha` guarda a CATEGORIA do erro do git (27/12: o mesmo commit d3facf3d
+// saiu "dev" num Publish e certo no seguinte, e o catch jogava o motivo fora). Só categoria, nunca o
+// texto do git: vai no index.html, que é público, e a mensagem traz caminho do builder.
+let commitFalha: string | null = null;
+function categoriaFalhaGit(e: unknown): string {
+  const { status, stderr } = (e ?? {}) as { status?: number | null; stderr?: unknown };
+  const txt = String(stderr ?? "");
+  const motivo = /dubious ownership/i.test(txt) ? "dono-suspeito"
+    : /not a git repository/i.test(txt) ? "sem-repo"
+    : /unknown revision|ambiguous argument|needed a single revision/i.test(txt) ? "sem-commit"
+    : status === 127 ? "sem-binario-git"
+    : `exit-${status ?? "nulo"}`;
+  const st = fs.lstatSync(".git", { throwIfNoEntry: false });
+  return `${motivo}/${!st ? "sem-pasta" : st.isDirectory() ? "com-pasta" : "com-arquivo"}`;
+}
+
 function resolveCommitSha(): string {
   const candidates = [
     "VITE_COMMIT_SHA", "COMMIT_SHA", "GITHUB_SHA", "VERCEL_GIT_COMMIT_SHA",
@@ -30,9 +46,11 @@ function resolveCommitSha(): string {
   try {
     return execSync("git rev-parse --short=8 HEAD", {
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, LC_ALL: "C" },
     }).trim();
-  } catch {
+  } catch (e) {
+    commitFalha = categoriaFalhaGit(e);
     return "dev";
   }
 }
@@ -90,6 +108,9 @@ function carimboDeBuild(): Plugin {
       // serve o index.html precacheado, com o commit velho, que é a leitura certa.
       ...(commitSha !== "dev"
         ? [{ tag: "meta", attrs: { name: "app-commit-sha", content: commitSha }, injectTo: "head" as const }]
+        : []),
+      ...(commitFalha
+        ? [{ tag: "meta", attrs: { name: "app-commit-falha", content: commitFalha }, injectTo: "head" as const }]
         : []),
       ...(commitEm
         ? [{ tag: "meta", attrs: { name: "app-commit-em", content: commitEm }, injectTo: "head" as const }]
