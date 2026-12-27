@@ -7,8 +7,9 @@
 #
 # Três cenas de DUAS sessões, cada uma em banco próprio. Quem segura a trava só solta por SINAL (não por sleep):
 #   R1 retenção em voo (pela RPC real e por UPDATE direto), conversa recebendo mensagem, e uma livre
-#   R2 retenção em voo nas tabelas cujo hold está na própria linha: o UPDATE espera e reavalia
-#   R3 retenção pedida DURANTE o expurgo: espera o commit dele; mensagem nova entra sem esperar
+#   R2 retenção em voo nas três tabelas cujo hold está na própria linha: cada UPDATE espera e reavalia
+#   R3 retenção pedida DURANTE o expurgo espera o commit dele e então vale; o FOR UPDATE do whatsapp_inbound_registrar
+#      também espera (só o INSERT solto da mensagem não)
 # FALSIFICAÇÃO: cada sabotagem do corpo tem o retrato EXATO esperado; controle verde na mesma invocação.
 set -euo pipefail
 
@@ -50,12 +51,15 @@ CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT '00000000-0000
 CREATE FUNCTION public.has_role(uuid, public.app_role) RETURNS boolean LANGUAGE sql AS $$ SELECT true $$;
 CREATE TABLE public.legal_hold_auditoria (tabela text, registro_id uuid, hold_antes boolean, hold_depois boolean, motivo text, autor uuid);
 CREATE TABLE public.farmer_calls (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), created_at timestamptz NOT NULL DEFAULT now(),
-  transcript text, legal_hold boolean NOT NULL DEFAULT false, legal_hold_motivo text);
+  transcript text, legal_hold boolean NOT NULL DEFAULT false, legal_hold_motivo text,
+  CHECK (NOT legal_hold OR nullif(btrim(legal_hold_motivo), '') IS NOT NULL));
 CREATE TABLE public.farmer_copilot_sessions (id uuid PRIMARY KEY, started_at timestamptz NOT NULL DEFAULT now(),
-  transcript_summary text, legal_hold boolean NOT NULL DEFAULT false, legal_hold_motivo text);
+  transcript_summary text, legal_hold boolean NOT NULL DEFAULT false, legal_hold_motivo text,
+  CHECK (NOT legal_hold OR nullif(btrim(legal_hold_motivo), '') IS NOT NULL));
 CREATE TABLE public.farmer_copilot_events (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), created_at timestamptz DEFAULT now(),
   session_id uuid NOT NULL REFERENCES public.farmer_copilot_sessions ON DELETE CASCADE, transcript_snippet text);
-CREATE TABLE public.whatsapp_conversations (id uuid PRIMARY KEY, legal_hold boolean NOT NULL DEFAULT false, legal_hold_motivo text);
+CREATE TABLE public.whatsapp_conversations (id uuid PRIMARY KEY, legal_hold boolean NOT NULL DEFAULT false, legal_hold_motivo text,
+  CHECK (NOT legal_hold OR nullif(btrim(legal_hold_motivo), '') IS NOT NULL));
 CREATE TABLE public.whatsapp_messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), created_at timestamptz NOT NULL DEFAULT now(),
   conversation_id uuid NOT NULL REFERENCES public.whatsapp_conversations ON DELETE CASCADE,
   body text, transcript text, media_url text, media_id text);
@@ -65,7 +69,8 @@ CREATE TABLE public.telefonia_prospects (id uuid PRIMARY KEY DEFAULT gen_random_
   telefone_normalizado text, anonimizado_em timestamptz, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE public.call_log (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), display_name text, phone_raw text,
   phone_normalized text, source_payload jsonb, prospect_id uuid, started_at timestamptz NOT NULL DEFAULT now(),
-  legal_hold boolean NOT NULL DEFAULT false, legal_hold_motivo text);
+  legal_hold boolean NOT NULL DEFAULT false, legal_hold_motivo text,
+  CHECK (NOT legal_hold OR nullif(btrim(legal_hold_motivo), '') IS NOT NULL));
 CREATE TABLE public.agente_pedido_entrada (id uuid PRIMARY KEY, conversation_id uuid NOT NULL, criada_em timestamptz NOT NULL, contato_nome text);
 CREATE TABLE public.agente_pedido_linha (entrada_id uuid NOT NULL, trecho_original text);
 CREATE TABLE public.agente_pedido_mensagem_destino (message_id uuid PRIMARY KEY, entrada_id uuid);
@@ -76,7 +81,7 @@ CREATE TABLE public.t_sinal (x int);
 -- (pg_locks e não pg_stat_activity: este fica congelado na transação e não mostraria quem chegou depois)
 CREATE FUNCTION public.t_ate(p_espera boolean) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
-  PERFORM pg_advisory_xact_lock(4711);
+  PERFORM pg_advisory_xact_lock_shared(4711);
   FOR i IN 1..1500 LOOP
     IF (CASE WHEN p_espera THEN EXISTS (SELECT 1 FROM pg_locks l WHERE NOT l.granted AND l.transactionid = pg_current_xact_id()::xid)
             ELSE EXISTS (SELECT 1 FROM public.t_sinal) END) THEN RETURN; END IF;
@@ -127,18 +132,19 @@ eq "A2 reaplica" "$(aplica base)" "POS_EXPURGO_CORRIDA_OK"
 
 # ══ SEM CONCORRÊNCIA: mesmo retorno e mesmo estado que o corpo anterior ═══════════════════════════
 semeia_misto() { sql "$1" >/dev/null <<'SQL'
-INSERT INTO public.whatsapp_conversations (id, legal_hold) SELECT public.u(g), g % 5 = 0 FROM generate_series(1, 40) g;
+INSERT INTO public.whatsapp_conversations (id, legal_hold, legal_hold_motivo) SELECT public.u(g), g % 5 = 0, 'm' FROM generate_series(1, 40) g;
 INSERT INTO public.whatsapp_messages (id, conversation_id, created_at, body, transcript, media_url, media_id)
   SELECT public.u(g), public.u(1 + g % 40), now() - make_interval(days => g % 180, hours => 1), CASE WHEN g % 4 = 0 THEN 'b' END,
          CASE WHEN g % 7 = 0 THEN 't' END, CASE WHEN g % 11 = 0 THEN 'u' END, CASE WHEN g % 3 = 0 THEN 'i' END FROM generate_series(1, 900) g;
-INSERT INTO public.farmer_copilot_sessions (id, started_at, transcript_summary, legal_hold)
-  SELECT public.u(g), now() - make_interval(days => g * 5), CASE WHEN g % 2 = 0 THEN 's' END, g % 6 = 0 FROM generate_series(1, 36) g;
+INSERT INTO public.farmer_copilot_sessions (id, started_at, transcript_summary, legal_hold, legal_hold_motivo)
+  SELECT public.u(g), now() - make_interval(days => g * 5), CASE WHEN g % 2 = 0 THEN 's' END, g % 6 = 0, 'm' FROM generate_series(1, 36) g;
 INSERT INTO public.farmer_copilot_events (id, session_id, created_at, transcript_snippet)
   SELECT public.u(g), public.u(1 + g % 36), CASE WHEN g % 50 > 0 THEN now() - make_interval(days => g % 180, hours => 1) END, CASE WHEN g % 3 > 0 THEN 'e' END FROM generate_series(1, 400) g;
-INSERT INTO public.farmer_calls (id, created_at, transcript, legal_hold) SELECT public.u(g), now() - make_interval(days => g * 10, hours => 1), 'c', g % 4 = 0 FROM generate_series(1, 20) g;
-INSERT INTO public.telefonia_prospects (id, nome, created_at) SELECT public.u(g), 'p', now() - interval '120 days' FROM generate_series(1, 20) g;
-INSERT INTO public.call_log (id, display_name, prospect_id, started_at, legal_hold) SELECT public.u(g), 'd', public.u(g), now() - make_interval(days => g * 10, hours => 1), g % 4 = 0 FROM generate_series(1, 20) g;
-INSERT INTO public.whatsapp_webhook_events (received_at) SELECT now() - make_interval(days => g * 10, hours => 1) FROM generate_series(1, 20) g;
+INSERT INTO public.farmer_calls (id, created_at, transcript, legal_hold, legal_hold_motivo) SELECT public.u(g), now() - make_interval(days => g * 10, hours => 1), 'c', g % 4 = 0, 'm' FROM generate_series(1, 20) g;
+INSERT INTO public.telefonia_prospects (id, nome, empresa, telefone_normalizado, created_at) SELECT public.u(g), 'p', 'q', 't', now() - interval '120 days' FROM generate_series(1, 20) g;
+INSERT INTO public.call_log (id, display_name, phone_raw, phone_normalized, source_payload, prospect_id, started_at, legal_hold, legal_hold_motivo)
+  SELECT public.u(g), 'd', 'r', 'z', '{"a":1}', public.u(g), now() - make_interval(days => g * 10, hours => 1), g % 4 = 0, 'm' FROM generate_series(1, 20) g;
+INSERT INTO public.whatsapp_webhook_events (id, received_at) SELECT public.u(g), now() - make_interval(days => g * 10, hours => 1) FROM generate_series(1, 20) g;
 INSERT INTO public.agente_pedido_entrada SELECT public.u(g), public.u(g), now() - make_interval(days => g * 10, hours => 1), 'n' FROM generate_series(1, 20) g;
 INSERT INTO public.agente_pedido_linha SELECT public.u(g), 'l' FROM generate_series(1, 20) g;
 INSERT INTO public.agente_pedido_mensagem_destino SELECT public.u(g), public.u(g) FROM generate_series(1, 20) g;
@@ -148,8 +154,9 @@ misto() { semeia_misto "$1"
   sql "$1" -c "SELECT private.expurgar_conteudo_conversas(90) - 'corte'" -c "SELECT md5(string_agg(x, '~' ORDER BY x COLLATE \"C\")) FROM (
     SELECT concat_ws('|', 'm', id, body, '.', transcript, '.', media_url, '.', media_id) x FROM public.whatsapp_messages
     UNION ALL SELECT concat_ws('|', 'e', id, transcript_snippet) FROM public.farmer_copilot_events UNION ALL SELECT concat_ws('|', 's', id, transcript_summary) FROM public.farmer_copilot_sessions
-    UNION ALL SELECT concat_ws('|', 'c', id, transcript) FROM public.farmer_calls UNION ALL SELECT concat_ws('|', 'l', id, display_name, prospect_id) FROM public.call_log
-    UNION ALL SELECT concat_ws('|', 'p', id, nome, anonimizado_em IS NULL) FROM public.telefonia_prospects
+    UNION ALL SELECT concat_ws('|', 'c', id, transcript) FROM public.farmer_calls UNION ALL SELECT concat_ws('|', 'l', id, display_name, '.', phone_raw, '.', phone_normalized, '.', source_payload, '.', prospect_id) FROM public.call_log
+    UNION ALL SELECT concat_ws('|', 'w', id) FROM public.whatsapp_webhook_events
+    UNION ALL SELECT concat_ws('|', 'p', id, nome, '.', empresa, '.', telefone_normalizado, '.', anonimizado_em IS NULL) FROM public.telefonia_prospects
     UNION ALL SELECT concat_ws('|', 'a', id, contato_nome) FROM public.agente_pedido_entrada UNION ALL SELECT concat_ws('|', 'i', entrada_id, trecho_original) FROM public.agente_pedido_linha) t"; }
 clona mv antes; clona mn base
 VELHO="$(misto mv)"; NOVO="$(misto mn)"
@@ -161,11 +168,11 @@ eq "B3 p_dias < 90 segue recusado" "$(sql base -c "SELECT public.t_rec('SELECT p
 # mães 1 = retenção em voo pela RPC · 2 = ocupada por outra coisa (FOR UPDATE, como whatsapp_inbound_registrar)
 #      3 = livre · 4 = retenção já confirmada · 5 = retenção em voo por UPDATE direto (SQL Editor)
 semeia() { sql "$1" >/dev/null <<'SQL'
-INSERT INTO public.whatsapp_conversations (id, legal_hold) SELECT public.u(g), g = 4 FROM generate_series(1, 5) g;
+INSERT INTO public.whatsapp_conversations (id, legal_hold, legal_hold_motivo) SELECT public.u(g), g = 4, 'm' FROM generate_series(1, 5) g;
 INSERT INTO public.whatsapp_messages (conversation_id, created_at, body, transcript, media_url, media_id) SELECT public.u(g), now() - interval '100 days', 'texto', 't', 'u', 'i' FROM generate_series(1, 5) g;
 INSERT INTO public.whatsapp_messages (conversation_id, created_at, body) VALUES (public.u(3), now() - interval '10 days', 'nova');
 -- resumo já nulo: o UPDATE da sessão não a trava antes, e só a trava nova protege o evento
-INSERT INTO public.farmer_copilot_sessions (id, started_at, legal_hold) SELECT public.u(g), now() - interval '100 days', g = 4 FROM generate_series(1, 5) g;
+INSERT INTO public.farmer_copilot_sessions (id, started_at, legal_hold, legal_hold_motivo) SELECT public.u(g), now() - interval '100 days', g = 4, 'm' FROM generate_series(1, 5) g;
 INSERT INTO public.farmer_copilot_events (session_id, created_at, transcript_snippet) SELECT public.u(g), now() - interval '100 days', 'texto' FROM generate_series(1, 5) g;
 INSERT INTO public.farmer_copilot_events (session_id, created_at, transcript_snippet) VALUES (public.u(3), now() - interval '10 days', 'nova');
 SQL
@@ -174,7 +181,7 @@ SQL
 sobrou() { sql "$1" -c "SELECT 'msg ' || (SELECT string_agg(CASE num_nonnulls(body, transcript, media_url, media_id) WHEN 0 THEN '-' WHEN CASE body WHEN 'nova' THEN 1 ELSE 4 END THEN '+' ELSE '?' END, '' ORDER BY created_at, conversation_id) FROM public.whatsapp_messages)
   || ' evt ' || (SELECT string_agg(CASE WHEN transcript_snippet IS NULL THEN '-' ELSE '+' END, '' ORDER BY created_at, session_id) FROM public.farmer_copilot_events)"; }
 ate_travar() { local _; for _ in $(seq 1 600); do
-  [ "$(sql "$1" -c "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database WHERE d.datname = current_database() AND l.locktype = 'advisory' AND l.granted")" -gt 0 ] && return 0; sleep 0.05
+  [ "$(sql "$1" -c "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database WHERE d.datname = current_database() AND l.locktype = 'advisory' AND l.granted")" -ge "${2:-1}" ] && return 0; sleep 0.05
   done; echo "SESSAO_CONCORRENTE_NAO_TRAVOU"; return 1; }
 sinal() { sql "$1" -c "INSERT INTO public.t_sinal VALUES (1)"; }
 EXP="SELECT (x->>'whatsapp_messages_conteudo') || '/' || (x->>'copilot_events_snippet') FROM (SELECT private.expurgar_conteudo_conversas(90) x) s"
@@ -188,21 +195,31 @@ cena_r1() { local db=$1 pid r fundo=0; semeia "$db"
     -c "SELECT public.t_ate(false)" -c "COMMIT" >/dev/null 2>&1 & pid=$!
   ate_travar "$db"; r="$(expurga "$db")"; sinal "$db"; wait "$pid" || fundo=$?
   echo "R1 $r $(sobrou "$db") fundo=$fundo"; echo "R1b $(expurga "$db") $(sobrou "$db")"; }
-cena_r2() { local db=$1 pid fundo=0
+cena_r2() { local db=$1 pid pids="" tb fundo=0
   sql "$db" >/dev/null -c "INSERT INTO public.farmer_calls (id, created_at, transcript) SELECT public.u(g), now() - interval '100 days', 'x' FROM generate_series(1, 2) g;
     INSERT INTO public.farmer_copilot_sessions (id, started_at, transcript_summary) SELECT public.u(g), now() - interval '100 days', 'x' FROM generate_series(1, 2) g;
     INSERT INTO public.call_log (id, started_at, display_name) SELECT public.u(g), now() - interval '100 days', 'x' FROM generate_series(1, 2) g"
-  sql "$db" -c "BEGIN" -c "SELECT public.definir_legal_hold(t, public.u(1), true, 'processo') FROM unnest(ARRAY['farmer_calls', 'farmer_copilot_sessions', 'call_log']) t" \
-    -c "SELECT public.t_ate(true)" -c "COMMIT" >/dev/null 2>&1 & pid=$!
-  ate_travar "$db"; sql "$db" -c "SELECT private.expurgar_conteudo_conversas(90)" >/dev/null; wait "$pid" || fundo=$?
+  # uma transação por tabela, e cada uma só confirma quando o expurgo a espera: são três reavaliações, não uma
+  for tb in farmer_calls farmer_copilot_sessions call_log; do
+    sql "$db" -c "BEGIN" -c "SELECT public.definir_legal_hold('$tb', public.u(1), true, 'processo')" -c "SELECT public.t_ate(true)" -c "COMMIT" >/dev/null 2>&1 & pids="$pids $!"
+  done
+  ate_travar "$db" 3; sql "$db" -c "SELECT private.expurgar_conteudo_conversas(90)" >/dev/null
+  for pid in $pids; do wait "$pid" || fundo=$?; done
   echo "R2 $(sql "$db" -c "SELECT concat_ws(' ', (SELECT string_agg(COALESCE(transcript, '-'), '' ORDER BY id) FROM public.farmer_calls),
     (SELECT string_agg(COALESCE(transcript_summary, '-'), '' ORDER BY id) FROM public.farmer_copilot_sessions), (SELECT string_agg(COALESCE(display_name, '-'), '' ORDER BY id) FROM public.call_log))") fundo=$fundo"; }
-cena_r3() { local db=$1 pid r fundo=0; semeia "$db"
+cena_r3() { local db=$1 pid pid2 r fundo=0; semeia "$db"
   sql "$db" -c "BEGIN" -c "$EXP" -c "SELECT public.t_ate(false)" -c "COMMIT" >/dev/null 2>&1 & pid=$!
   ate_travar "$db"
   r="$(sql "$db" -c "SET lock_timeout = '300ms'" -c "SELECT concat_ws(' ', public.t_rec(\$q\$SELECT public.definir_legal_hold('whatsapp_conversations', public.u(3), true, 'p')\$q\$),
-     public.t_rec(\$q\$SELECT public.definir_legal_hold('farmer_copilot_sessions', public.u(3), true, 'p')\$q\$), public.t_rec(\$q\$INSERT INTO public.whatsapp_messages (conversation_id, body) VALUES (public.u(3), 'chegou')\$q\$))")"
-  sinal "$db"; wait "$pid" || fundo=$?; echo "R3 $r fundo=$fundo"; }
+     public.t_rec(\$q\$SELECT public.definir_legal_hold('farmer_copilot_sessions', public.u(3), true, 'p')\$q\$), public.t_rec(\$q\$INSERT INTO public.whatsapp_messages (conversation_id, body) VALUES (public.u(3), 'chegou')\$q\$),
+     public.t_rec(\$q\$SELECT 1 FROM public.whatsapp_conversations WHERE id = public.u(2) FOR UPDATE\$q\$))")"
+  # sem limite de espera: a retenção pedida durante o expurgo é confirmada (e auditada) assim que ele termina
+  sql "$db" -c "SELECT public.definir_legal_hold('whatsapp_conversations', public.u(1), true, 'p')" >/dev/null 2>&1 & pid2=$!
+  for _ in $(seq 1 100); do
+    if [ "$(sql "$db" -c "SELECT count(*) FROM pg_locks WHERE NOT granted")" != 0 ] || ! kill -0 "$pid2" 2>/dev/null; then break; fi; sleep 0.05
+  done
+  sinal "$db"; wait "$pid" || fundo=$?; wait "$pid2" || fundo=$?
+  echo "R3 $r $(sql "$db" -c "SELECT c.legal_hold || '/' || (SELECT count(*) FROM public.legal_hold_auditoria a WHERE a.registro_id = c.id) FROM public.whatsapp_conversations c WHERE c.id = public.u(1)") fundo=$fundo"; }
 # roda <nome> <arquivo sql da função | -> : as três cenas em bancos próprios, ao mesmo tempo
 roda() { local n=$1 c; for c in r1 r2 r3; do cena_"$c" "${n}_$c" > "$DIR/$n.$c" 2>&1 & done; wait; }
 prepara() { local c; for c in r1 r2 r3; do clona "$1_$c" base; [ "$2" = - ] || sql "$1_$c" -f "$2" >/dev/null; done; }
@@ -211,7 +228,7 @@ retrato() { cat "$DIR/$1.r1" "$DIR/$1.r2" "$DIR/$1.r3"; }
 R1OK="R1 1/1 msg ++-+++ evt ++-+++ fundo=0"
 R1BOK="R1b 1/1 msg +--+++ evt +--+++"
 R2OK="R2 x- x- x- fundo=0"
-R3OK="R3 55P03 55P03 OK fundo=0"
+R3OK="R3 55P03 55P03 OK 55P03 true/1 fundo=0"
 
 # sabota <nome> <âncora 1x> <novo> [ocorrência do bloco: conversas|sessoes] → escreve $DIR/<nome>.sql
 sabota() { python3 - "$DIR/novo.sql" "$DIR/$1.sql" "$2" "$3" "$4" <<'PY'
@@ -241,10 +258,10 @@ done
 junta() { printf '%s\n' "$@"; }
 eq "C1 controle: preserva a retenção em voo, não espera a ocupada, apaga a livre, e a ocupada sai na noite seguinte" "$(retrato ok)" "$(junta "$R1OK" "$R1BOK" "$R2OK" "$R3OK")"
 # h0: o DEFEITO reproduzido com o corpo de produção: 1, 2 e 5 perdem o texto; sem trava, a retenção é confirmada no meio (OK)
-eq "H0 corpo anterior: apaga o que está entrando em retenção" "$(retrato h0)" "$(junta "R1 4/4 msg ---+-+ evt ---+-+ fundo=0" "R1b 0/0 msg ---+-+ evt ---+-+" "$R2OK" "R3 OK OK OK fundo=0")"
-eq "H1 mensagens sem trava" "$(retrato h1)" "$(junta "R1 4/1 msg ---+-+ evt ++-+++ fundo=0" "R1b 0/1 msg ---+-+ evt +--+++" "$R2OK" "R3 OK 55P03 OK fundo=0")"
-eq "H2 eventos sem trava" "$(retrato h2)" "$(junta "R1 1/4 msg ++-+++ evt ---+-+ fundo=0" "R1b 1/0 msg +--+++ evt ---+-+" "$R2OK" "R3 55P03 OK OK fundo=0")"
-eq "H3 mensagens: esperar a ocupada derruba a noite inteira" "$(retrato h3)" "$(junta "R1 55P03 msg ++++++ evt ++++++ fundo=0" "R1b 2/2 msg +--+++ evt +--+++" "$R2OK" "$R3OK")"
+eq "H0 corpo anterior: apaga o que está entrando em retenção" "$(retrato h0)" "$(junta "R1 4/4 msg ---+-+ evt ---+-+ fundo=0" "R1b 0/0 msg ---+-+ evt ---+-+" "$R2OK" "R3 OK OK OK OK true/1 fundo=0")"
+eq "H1 mensagens sem trava" "$(retrato h1)" "$(junta "R1 4/1 msg ---+-+ evt ++-+++ fundo=0" "R1b 0/1 msg ---+-+ evt +--+++" "$R2OK" "R3 OK 55P03 OK OK true/1 fundo=0")"
+eq "H2 eventos sem trava" "$(retrato h2)" "$(junta "R1 1/4 msg ++-+++ evt ---+-+ fundo=0" "R1b 1/0 msg +--+++ evt ---+-+" "$R2OK" "R3 55P03 OK OK 55P03 true/1 fundo=0")"
+eq "H3 mensagens: espera a ocupada (com o lock_timeout da prova, a noite inteira cai)" "$(retrato h3)" "$(junta "R1 55P03 msg ++++++ evt ++++++ fundo=0" "R1b 2/2 msg +--+++ evt +--+++" "$R2OK" "$R3OK")"
 eq "H4 eventos: idem" "$(retrato h4)" "$(junta "R1 55P03 msg ++++++ evt ++++++ fundo=0" "R1b 2/2 msg +--+++ evt +--+++" "$R2OK" "$R3OK")"
 eq "H5 trava fraca nas conversas: perde a retenção feita por UPDATE direto" "$(retrato h5)" "$(junta "R1 2/1 msg ++-+-+ evt ++-+++ fundo=0" "R1b 1/1 msg +--+-+ evt +--+++" "$R2OK" "$R3OK")"
 eq "H6 trava fraca nas sessões: idem" "$(retrato h6)" "$(junta "R1 1/2 msg ++-+++ evt ++-+-+ fundo=0" "R1b 1/1 msg +--+++ evt +--+-+" "$R2OK" "$R3OK")"

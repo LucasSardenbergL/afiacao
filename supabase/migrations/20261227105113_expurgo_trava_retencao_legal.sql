@@ -25,7 +25,7 @@ DO $pre$
 DECLARE v_md5 text;
 BEGIN
   SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('private.expurgar_conteudo_conversas(integer)');
-  IF v_md5 IS NULL OR v_md5 NOT IN ('74fe49d483af913234dee13a5647fe3e', 'cf7ca22eb4e3e9c0145a6a4ba6bdf386') THEN
+  IF v_md5 IS NULL OR v_md5 NOT IN ('74fe49d483af913234dee13a5647fe3e', '17f2ef5532c12ff8ba4fcbcf777ac635') THEN
     RAISE EXCEPTION 'PRE_EXPURGO_CORRIDA_FALHOU: corpo alheio ou ausente (md5 %); conciliar antes', v_md5;
   END IF;
 END
@@ -89,7 +89,7 @@ BEGIN
   GET DIAGNOSTICS v_prospects = ROW_COUNT;
 
   -- Conteúdo cujo legal_hold mora na linha-MÃE (sessão, conversa): trava a mãe, depois apaga SÓ os filhos das que
-  -- travou, sem nunca esperar. Mãe ocupada (retenção sendo ativada, mensagem chegando) fica para a próxima noite.
+  -- travou, sem esperar pela mãe. A ocupada (retenção sendo ativada, mensagem chegando) fica para a próxima noite.
   -- Ler o hold sem travar apagava o texto com a retenção prestes a ser confirmada. Nas tabelas acima o hold está na
   -- própria linha: o UPDATE espera e reavalia o WHERE sozinho. Por isso elas vêm antes: o que pode esperar roda
   -- primeiro, e a conversa fica travada só do trecho abaixo até o fim.
@@ -178,7 +178,7 @@ DO $post$
 DECLARE v_papel text;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
-                  WHERE p.oid = to_regprocedure('private.expurgar_conteudo_conversas(integer)') AND md5(p.prosrc) = 'cf7ca22eb4e3e9c0145a6a4ba6bdf386'
+                  WHERE p.oid = to_regprocedure('private.expurgar_conteudo_conversas(integer)') AND md5(p.prosrc) = '17f2ef5532c12ff8ba4fcbcf777ac635'
                     AND NOT p.prosecdef AND p.provolatile = 'v' AND p.proconfig = ARRAY['search_path=public']) THEN
     RAISE EXCEPTION 'POS_EXPURGO_CORRIDA_FALHOU: corpo, SECURITY, volatilidade ou search_path';
   END IF;
