@@ -1,5 +1,5 @@
-// Testa o CÓDIGO REAL de saida-ia.ts no runtime real (Deno).
-// Roda com: deno test --no-remote supabase/functions/analyze-unified-order/
+// Testa o CÓDIGO REAL de extracao-pedido-saida-ia.ts no runtime real (Deno).
+// Roda com: deno test --no-remote supabase/functions/_shared/extracao-pedido-saida-ia_test.ts
 //
 // Foco: a quantidade string que FABRICA número ao somar (challenge do Codex); o
 // tool_use múltiplo, que entregaria pedido parcial completo; e a FRONTEIRA DE
@@ -18,13 +18,13 @@ import {
   MOTIVO_QUANTIDADE_RECUSADA,
   numeroFinito,
   quantidadeFoiInferida,
-  quantidadeValida,
+  quantidadePedidaValida,
   type RespostaAnalise,
   sanitizarClienteIA,
   sanitizarItemIA,
   sanitizarListaIA,
   quantidadeEcoaProduto,
-} from "./saida-ia.ts";
+} from "./extracao-pedido-saida-ia.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) {
@@ -61,24 +61,24 @@ Deno.test("numeroFinito: não-finito e não-escalar degradam para null", () => {
   }
 });
 
-// ────────────────────────────── quantidadeValida ──────────────────────────────
+// ────────────────────────────── quantidadePedidaValida ──────────────────────────────
 
-Deno.test("quantidadeValida: string vira number — fecha o 1 + \"2\" = \"12\"", () => {
-  const q = quantidadeValida("2");
+Deno.test("quantidadePedidaValida: string vira number — fecha o 1 + \"2\" = \"12\"", () => {
+  const q = quantidadePedidaValida("2");
   assertEquals(q, 2);
   assertEquals(typeof q, "number");
   assertEquals(1 + q, 3, "somar com item existente tem de dar 3, não \"12\"");
 });
 
-Deno.test("quantidadeValida: inválida/ausente cai no default 1 do schema", () => {
+Deno.test("quantidadePedidaValida: inválida/ausente cai no default 1 do schema", () => {
   for (const v of [undefined, null, 0, -2, "abc", NaN, {}]) {
-    assertEquals(quantidadeValida(v), 1, `entrada ${JSON.stringify(v)}`);
+    assertEquals(quantidadePedidaValida(v), 1, `entrada ${JSON.stringify(v)}`);
   }
 });
 
-Deno.test("quantidadeValida: fracionário é preservado (litro/kg são legítimos)", () => {
-  assertEquals(quantidadeValida(2.5), 2.5);
-  assertEquals(quantidadeValida("0.5"), 0.5);
+Deno.test("quantidadePedidaValida: fracionário é preservado (litro/kg são legítimos)", () => {
+  assertEquals(quantidadePedidaValida(2.5), 2.5);
+  assertEquals(quantidadePedidaValida("0.5"), 0.5);
 });
 
 // ─────────────────────────────── sanitizarItemIA ───────────────────────────────

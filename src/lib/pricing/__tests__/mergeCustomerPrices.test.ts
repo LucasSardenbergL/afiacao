@@ -9,7 +9,7 @@ import { isValidUnitPrice } from "../mergeCustomerPrices";
 // `analyze-unified-order` deixou de precificar (a IA só identifica; o item nasce pelo `precoPartida`).
 // Os testes dele — e a calibração da canária `praticado-vence-omie-v1` que rodava o merge — saíram
 // junto: o que a canária atesta agora (`ia-nao-precifica-v1`) é provado em
-// supabase/functions/analyze-unified-order/saida-ia_test.ts e src/lib/governanca/__tests__/canaria-preco.test.ts.
+// supabase/functions/_shared/extracao-pedido-saida-ia_test.ts e src/lib/governanca/__tests__/canaria-preco.test.ts.
 
 describe("isValidUnitPrice — guard money-path (finito e > 0)", () => {
   it("aceita número positivo finito", () => {

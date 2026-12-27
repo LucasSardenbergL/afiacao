@@ -1,23 +1,23 @@
-// Testa o CÓDIGO REAL de transcricao.ts no runtime real (Deno).
-// Roda com: deno test --no-remote supabase/functions/analyze-unified-order/
+// Testa o CÓDIGO REAL de extracao-pedido-transcricao.ts no runtime real (Deno).
+// Roda com: deno test --no-remote supabase/functions/_shared/extracao-pedido-transcricao_test.ts
 //
 // Foco: (1) a leitura INTEIRA do catálogo/perfis passa da página de 1.000 (o defeito era o
 // `.limit(1000)` silencioso) e falha de leitura LANÇA em vez de virar "nenhum casou"; (2) o
 // ranking corta por RELEVÂNCIA ao item, não pela ordem alfabética; (3) a transcrição malformada
 // é recusada, não lida como "foto vazia".
-import { FalhaLeituraCritica } from "../_shared/leitura-critica.ts";
-import type { BancoPostgrest } from "../_shared/paginate.ts";
+import { FalhaLeituraCritica } from "./leitura-critica.ts";
+import type { BancoPostgrest } from "./paginate.ts";
 import {
   carregarCatalogoAtivo,
   carregarPerfis,
   interpretarTranscricao,
-  normalizar,
+  normalizarParaBusca,
   type PerfilMinimo,
   type ProdutoCatalogoMinimo,
   rankearClientes,
   rankearProdutos,
   termos,
-} from "./transcricao.ts";
+} from "./extracao-pedido-transcricao.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) {
@@ -170,6 +170,6 @@ Deno.test("transcrição: malformada é RECUSADA (null), vazia é legítima, ite
 });
 
 Deno.test("normalização: acento e pontuação não separam termo de catálogo", () => {
-  assertEquals(normalizar("Grão-120, LIXA"), "grao 120 lixa");
+  assertEquals(normalizarParaBusca("Grão-120, LIXA"), "grao 120 lixa");
   assertEquals(termos("lixa p80 com 3m de"), ["lixa", "p80", "3m"]);
 });

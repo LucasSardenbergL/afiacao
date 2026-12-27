@@ -120,7 +120,7 @@ describe('omie-sync-estoque — o par (físico, pendente) e a semântica fatal d
     expect(fonte).toContain('membros: fisico.membros, membrosIlegiveis: fisico.membrosIlegiveis, membrosErro,');
     // O PAR: o pendente dos membros vem da MESMA varredura (OBEN e COLACOR), e o coletor observa o que o motor conta.
     expect(fonte).toContain('computePendenteViaPedidosCompra(appKey, appSecret, habilitadoMap, ehMembro, conv, supabase, deadline)');
-    expect(fonte).toContain('computePendenteViaSaldoPendente(appKey, appSecret, habilitadoMap, ehMembro, deadline)');
+    expect(fonte).toContain('(sku) => habilitadoMap.has(sku), ehMembro, parseQtd,');
     expect(fonte).toContain('criarColetorObservacao((sku) => habilitadoMap.has(sku) || membro(sku), { parseQtd, parseRecebido })');
     // Item inválido de membro vai para o conjunto à parte, nunca para `problemas` (que barraria os habilitados).
     expect(fonte).toContain('else membrosPendenteIlegiveis.add(sku);');
@@ -286,7 +286,8 @@ describe('omie-sync-estoque — o update do membro ausente só toca a linha noss
   });
 
   it('o run sem a leitura da equivalência não passa o grupo à publicação (nada de ausente é escrito)', () => {
-    expect(fonte).toContain('membrosGrupo: membrosErro === null ? membrosGrupo : undefined },');
+    expect(fonte).toContain('membrosGrupo: membrosErro === null ? membrosGrupo : undefined,');
+    expect(fonte).toContain('habilitadosDoGrupo: membrosErro === null ? habilitadosDoGrupo : undefined },');
   });
 });
 

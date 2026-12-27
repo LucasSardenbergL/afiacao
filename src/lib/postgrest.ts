@@ -24,7 +24,7 @@ import { erroComCausa, mensagemDeErro } from '@/lib/erro-mensagem';
  * URL-encoding do `%`); sem removê-lo, `a*b` viraria o padrão `%a%b%`. O texto
  * restante vira filtro literal — a busca continua sendo ILIKE parcial.
  */
-// MIRROR-START postgrest-or — manter IDÊNTICO (sem `export`) na edge analyze-unified-order/index.ts e no
+// MIRROR-START postgrest-or — manter IDÊNTICO (sem `export`) em supabase/functions/_shared/extracao-pedido.ts e no
 // tool MCP src/lib/mcp/tools/search-customers.ts: os dois rodam em Deno, que não resolve `@/`. A deriva de
 // UMA cópia foi o B1 (o #1051 pôs o `*` só aqui). A paridade — e a descoberta de cópia NOVA fora de bloco —
 // é vigiada pelo CI (edge-money-path-invariants). Dentro do bloco, só código e `//`: o normalizador do
