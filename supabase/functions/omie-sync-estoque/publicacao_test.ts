@@ -497,6 +497,21 @@ Deno.test("membro com PO aberto ausente do retrato: INSERE o par (físico 0, pen
   igual(r.desfecho, "completo", "desfecho dos habilitados");
 });
 
+Deno.test("HABILITADO de grupo ausente do físico: o pendente lido vira par, e a inativação segue", async () => {
+  // 104 é habilitado e não aparece no físico; 101 também é de grupo, mas foi achado (não vira linha de ausente).
+  const p = pendenteComMembros(new Map());
+  p.pendente.set("104", 4);
+  const f = criarFake({ pendente: p });
+  const base = entrada({ membros: [] });
+  const r = await concluirRun(f.ops, { ...base, fisico: { ...base.fisico, habilitadosDoGrupo: new Set(["101", "104"]) } });
+  const pares = f.linhasAusentes.flat().map((l) => [l.sku_codigo_omie, l.estoque_fisico, l.estoque_pendente_entrada]);
+  igual(pares, [["104", 0, 4]], "só o ausente, com o pendente da mesma varredura");
+  igual(r.lista_nao_encontrados, ["104"], "segue inativado");
+  const f2 = criarFake({ pendente: p });
+  await concluirRun(f2.ops, entrada({ membros: [] }));
+  igual(f2.linhasAusentes.flat().length, 0, "habilitado fora de grupo não ganha linha");
+});
+
 Deno.test("membro ausente SEM PO no pendente também ganha o retrato (0, 0): o PO do app é deduplicado dele", async () => {
   const f = criarFake({ pendente: pendenteComMembros(new Map([["555", 0]])) });
   const r = await concluirRun(f.ops, entrada({ membros: ["555", "556"] }));
