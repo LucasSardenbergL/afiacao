@@ -4,8 +4,10 @@
 --   ~/.config/afiacao/psql-ro -v ON_ERROR_STOP=1 -f db/consultas/agente-pedido-sombra.sql
 -- e conferir a última linha SOMBRA-FIM (marcador positivo: sem ela, a consulta não terminou).
 --
--- Período: do dia em que o agente foi ligado pela primeira vez até três dias atrás (a janela do pedido vai até D+2;
--- entrada mais nova ainda pode ganhar pedido). Nunca ligado → tudo zero e acerto NULO, nunca 0% nem 100%.
+-- Período: do dia em que o agente foi ligado pela primeira vez até três dias antes da última sincronização COMPLETA de
+-- pedidos das DUAS contas (fin_sync_log), e não de hoje: a janela do pedido vai até D+2, e pedido digitado que ainda não
+-- chegou do Omie esconderia um faltou e inflaria o acerto. Sem essa prova, ou nunca ligado → acerto NULO, nunca 0% nem
+-- 100%. A sincronização relê os últimos 5 dias: parada por mais que isso deixa buraco que este corte não vê.
 -- Cada proporção sai com numerador e denominador. Quem decide passar à F2a é o founder, lendo os números.
 --
 -- Vieses declarados: só entra telefone com cliente resolvido; pedido digitado no mesmo dia ANTES da mensagem pareia; o
@@ -16,20 +18,30 @@ WITH ligado AS (
   SELECT (min(em) FILTER (WHERE ativo) AT TIME ZONE 'America/Sao_Paulo')::date AS desde,
          (now() AT TIME ZONE 'America/Sao_Paulo')::date AS hoje
     FROM public.agente_pedido_config_historico
+), cobertura AS (  -- o último dia INTEIRO já importado nas duas contas é a véspera da sincronização mais atrasada
+  SELECT CASE WHEN count(x.dia) = 2 THEN min(x.dia) END AS dia
+    FROM (SELECT c.conta, max((f.started_at AT TIME ZONE 'America/Sao_Paulo')::date) AS dia
+            FROM unnest(ARRAY['oben', 'colacor']) AS c(conta)
+            LEFT JOIN public.fin_sync_log f
+                   ON f.action = 'sync_pedidos' AND c.conta = ANY (f.companies) AND f.status = 'complete'
+                  AND f.results ->> 'complete' = 'true' AND f.results ->> 'totalFailed' = '0'
+           GROUP BY c.conta) x
 ), periodo AS (
-  SELECT desde, hoje, hoje - 3 AS ate FROM ligado
+  SELECT l.desde, l.hoje, c.dia - 3 AS ate, c.dia AS sincronizado FROM ligado l CROSS JOIN cobertura c
 ), pedido AS MATERIALIZED (
-  SELECT v.* FROM periodo p JOIN public.agente_pedido_sombra_pedido v ON v.dia BETWEEN p.desde AND p.ate + 2
-), linhas AS (
-  SELECT s.* FROM periodo p CROSS JOIN LATERAL public.agente_pedido_sombra_linhas(p.desde, p.ate) s
-   WHERE p.desde <= p.ate
-), entrada AS (  -- toda entrada fechada do período, com o dia e o cliente canônico
+  SELECT v.* FROM periodo p JOIN public.agente_pedido_sombra_pedido v ON v.dia BETWEEN p.desde AND p.hoje
+), entrada AS (  -- toda entrada fechada, com o dia e o cliente canônico; medida = dentro do período
   SELECT e.id, e.resultado, e.motivo, (e.primeira_mensagem_em AT TIME ZONE 'America/Sao_Paulo')::date AS dia,
-         COALESCE(a.canonical_user_id, e.cliente_user_id) AS cli
+         COALESCE(a.canonical_user_id, e.cliente_user_id) AS cli,
+         COALESCE((e.primeira_mensagem_em AT TIME ZONE 'America/Sao_Paulo')::date <= p.ate, false) AS medida
     FROM public.agente_pedido_entrada e
-    JOIN periodo p ON (e.primeira_mensagem_em AT TIME ZONE 'America/Sao_Paulo')::date BETWEEN p.desde AND p.ate
+    JOIN periodo p ON (e.primeira_mensagem_em AT TIME ZONE 'America/Sao_Paulo')::date BETWEEN p.desde AND p.hoje
     LEFT JOIN public.customer_canonical_alias a ON a.alias_user_id = e.cliente_user_id AND a.status = 'active'
    WHERE e.estado = 'fechada'
+), todas AS MATERIALIZED (
+  SELECT s.* FROM periodo p CROSS JOIN LATERAL public.agente_pedido_sombra_linhas(p.desde, p.hoje) s WHERE p.desde <= p.hoje
+), linhas AS (
+  SELECT s.* FROM todas s JOIN entrada e ON e.id = s.entrada_id WHERE e.medida
 ), t AS (
   SELECT count(*) FILTER (WHERE veredito IS NOT NULL AND veredito <> 'servico_nao_medido') AS n,
          count(*) FILTER (WHERE veredito = 'certo') AS certo,
@@ -47,18 +59,21 @@ WITH ligado AS (
     LEFT JOIN pedido p
            ON p.cliente_canonico = s.cliente_canonico AND p.dia BETWEEN e.dia AND e.dia + 2
    GROUP BY s.situacao
-), pareada AS (
-  SELECT DISTINCT e.cli, e.dia FROM linhas s JOIN entrada e ON e.id = s.entrada_id WHERE s.situacao = 'pareado'
+), pareada AS (  -- também as posteriores ao corte: a entrada de amanhã pode ser a dona do pedido
+  SELECT DISTINCT e.cli, e.dia FROM todas s JOIN entrada e ON e.id = s.entrada_id WHERE s.situacao = 'pareado'
 ), nao_pedido AS (
   SELECT e.cli IS NOT NULL AS com_cliente,
          EXISTS (SELECT 1 FROM pedido p
                   WHERE p.cliente_canonico = e.cli AND p.dia BETWEEN e.dia AND e.dia + 2
                     AND NOT EXISTS (SELECT 1 FROM pareada x WHERE x.cli = e.cli AND p.dia BETWEEN x.dia AND x.dia + 2)) AS perdido
-    FROM entrada e WHERE e.resultado = 'nao_pedido' AND e.motivo IS DISTINCT FROM 'agente_desligado'
+    FROM entrada e WHERE e.medida AND e.resultado = 'nao_pedido' AND e.motivo IS DISTINCT FROM 'agente_desligado'
 ), semanas AS (
   SELECT CASE WHEN desde IS NULL THEN 0 ELSE (hoje - desde) / 7 END AS n FROM periodo
 ), r (ordem, medida, numerador, denominador, valor) AS (
-  SELECT 1, 'periodo', NULL::bigint, NULL::bigint, COALESCE(desde || ' a ' || ate, 'agente nunca ligado') FROM periodo
+  SELECT 1, 'periodo', NULL::bigint, NULL::bigint, CASE WHEN desde IS NULL THEN 'agente nunca ligado'
+                   WHEN sincronizado IS NULL THEN 'sem sincronizacao completa de pedidos nas duas contas: nada a medir'
+                   WHEN desde > ate THEN 'cedo demais: ligado em ' || desde || ', pedidos completos so ate ' || sincronizado - 1
+                   ELSE desde || ' a ' || ate END FROM periodo
   UNION ALL SELECT 2, 'acerto por linha', certo, n, round(100.0 * certo / NULLIF(n, 0), 1) || '%' FROM t
   UNION ALL SELECT 3, 'acerto por linha, Wilson 95%', certo, n,
     round((100 * ((certo::numeric / n + 1.9208 / n) - 1.96 * sqrt(certo::numeric / n * (1 - certo::numeric / n) / n + 0.9604 / (n::numeric * n)))
@@ -75,7 +90,7 @@ WITH ligado AS (
   UNION ALL SELECT 9, 'entradas: ' || situacao, entradas, (SELECT count(DISTINCT entrada_id) FROM linhas),
                    clientes || ' clientes, ' || pedidos || ' pedidos' FROM fora
   UNION ALL SELECT 10, 'entradas fora do universo: ' || CASE WHEN motivo = 'agente_desligado' THEN motivo ELSE resultado END, count(*), NULL, NULL
-             FROM entrada WHERE motivo = 'agente_desligado' OR resultado IN ('nao_pedido', 'antiga') GROUP BY 2
+             FROM entrada WHERE medida AND (motivo = 'agente_desligado' OR resultado IN ('nao_pedido', 'antiga')) GROUP BY 2
   UNION ALL SELECT 11, 'pedido perdido (nao_pedido com pedido na janela)', count(*) FILTER (WHERE perdido), count(*) FILTER (WHERE com_cliente),
                    count(*) FILTER (WHERE NOT com_cliente) || ' nao_pedido sem cliente, sem como medir' FROM nao_pedido
   UNION ALL SELECT 12, 'limiar: 300 linhas e 85% de acerto', certo, n,

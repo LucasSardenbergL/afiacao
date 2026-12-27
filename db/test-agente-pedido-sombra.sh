@@ -55,6 +55,7 @@ CREATE TABLE public.sales_orders (id uuid PRIMARY KEY, customer_user_id uuid NOT
   omie_pedido_id bigint, hash_payload text, order_date_kpi date, deleted_at timestamptz, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE public.order_items (id uuid PRIMARY KEY, sales_order_id uuid NOT NULL REFERENCES public.sales_orders(id),
   product_id uuid REFERENCES public.omie_products(id), quantity numeric NOT NULL);
+CREATE TABLE public.fin_sync_log (id uuid DEFAULT gen_random_uuid(), action text, companies text[], status text, results jsonb, started_at timestamptz);
 CREATE TABLE public.ia_uso_limite (funcao text PRIMARY KEY, limite_hora int, limite_dia int);
 CREATE TABLE public.ia_uso_evento_sistema (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), chamador text, funcao text, criado_em timestamptz DEFAULT now());
 CREATE VIEW private.agente_pedido_mensagem_pendente AS SELECT id FROM public.whatsapp_messages;
@@ -180,9 +181,15 @@ CREATE FUNCTION t.c_m05() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
   -- sem candidato, ou com candidatos que não estão no pedido
   PERFORM t.zera(); PERFORM t.ent(1, 1); PERFORM t.pend(1, 1, 'sem_candidato', '{}'); PERFORM t.pend(1, 2, 'produto', '{3,4}'); PERFORM t.ped(1, 1, 0, '{1,1}');
   PERFORM t.eq('M5b', t.ver(), 'e1:pareado faltoux1 nao_estava_no_pedidox2');
-  -- a de menos candidatos escolhe primeiro: as duas casam
-  PERFORM t.zera(); PERFORM t.ent(1, 1); PERFORM t.pend(1, 1, 'produto', '{1,2,3}'); PERFORM t.pend(1, 2, 'produto', '{1,4}'); PERFORM t.ped(1, 1, 0, '{1,1,2,1}');
-  PERFORM t.eq('M5c', t.ver(), 'e1:pareado pendentex2');
+  -- 'sem_candidato' com candidato residual não consome o item
+  PERFORM t.zera(); PERFORM t.ent(1, 1); PERFORM t.pend(1, 1, 'sem_candidato', '{1}'); PERFORM t.ped(1, 1, 0, '{1,1}');
+  PERFORM t.eq('M5d', t.ver(), 'e1:pareado faltoux1 nao_estava_no_pedidox1');
+  -- a primeira fica com o item que a outra não disputa
+  PERFORM t.zera(); PERFORM t.ent(1, 1); PERFORM t.pend(1, 1, 'produto', '{1,2}'); PERFORM t.pend(1, 2, 'produto', '{1,4}'); PERFORM t.ped(1, 1, 0, '{1,1,2,1}');
+  PERFORM t.eq('M5e', t.ver(), 'e1:pareado pendentex2');
+  -- a de menos candidatos escolhe primeiro: as três casam
+  PERFORM t.zera(); PERFORM t.ent(1, 1); PERFORM t.pend(1, 1, 'produto', '{1,2}'); PERFORM t.pend(1, 2, 'produto', '{1}'); PERFORM t.pend(1, 3, 'produto', '{2,3}'); PERFORM t.ped(1, 1, 0, '{1,1,2,1,3,1}');
+  PERFORM t.eq('M5c', t.ver(), 'e1:pareado pendentex3');
 END $$;
 CREATE FUNCTION t.c_m06() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
   PERFORM t.ent(1, 1); PERFORM t.lin(1, 1, 1); PERFORM t.ped(1, 1, 0, '{11,1}', p_conta => 'colacor');
@@ -226,6 +233,8 @@ END $$;
 CREATE FUNCTION t.c_m11() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
   PERFORM t.ent(1, 1, 0, 'nao_lida', 'cota_negada'); PERFORM t.ped(1, 1, 0, '{1,1,2,1,3,1}');
   PERFORM t.eq('M11', t.ver(), 'e1:pareado faltoux3');
+  -- linha residual numa entrada não lida não vira acerto
+  PERFORM t.lin(1, 1, 1); PERFORM t.eq('M11b', t.ver(), 'e1:pareado faltoux3');
 END $$;
 CREATE FUNCTION t.c_m12() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
   PERFORM t.ent(1, 1); PERFORM t.lin(1, 1, 1); PERFORM t.ped(1, 1, 0, '{1,1}'); PERFORM t.ped(2, 1, 1, '{2,1}');
@@ -258,7 +267,7 @@ END $$;
 SELECT CASE WHEN passou THEN 'PASS ' || caso ELSE 'FAIL ' || caso || ' - esperado [' || COALESCE(esperado, 'NULL') || '], veio [' || COALESCE(veio, 'NULL') || ']' END FROM t.res ORDER BY n;
 SQL
 
-ESPERADOS=34
+ESPERADOS=37
 casos() { PGTZ="${2:-UTC}" sql "$1" -f "$DIR/casos.sql" 2>&1 || echo "FAIL casos_nao_terminaram"; }
 clona real casos; sql casos -f "$DIR/apoio.sql" >/dev/null
 for FUSO in UTC America/Sao_Paulo Asia/Tokyo; do
@@ -290,8 +299,10 @@ eq "R2 saude termina sem dado nenhum" "$(relat rel saude | grep -cE '^(DESLIGADO
 # datas relativas a hoje: a F1.9 lê o relógio só no relatório
 sql rel >/dev/null <<'SQL'
 INSERT INTO public.agente_pedido_config_historico (ativo, em) VALUES (true, now() - interval '20 days');
+INSERT INTO public.fin_sync_log (action, companies, status, results, started_at) SELECT 'sync_pedidos', ARRAY[c], 'complete', '{"complete": true, "totalFailed": 0}', now()
+  FROM unnest(ARRAY['oben', 'colacor']) c;
 CREATE FUNCTION t.h(d int) RETURNS int LANGUAGE sql AS $$ SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date - d - date '2027-03-10' $$;
--- e1: 9 certas de 10; e2: 1 certa e um serviço; e3 (nao_pedido) sem outra entrada: perdido; e4 (nao_pedido) coberto pela e2; e5 nao_pedido sem cliente
+-- e1: 9 certas de 10; e2: 1 certa e um serviço (inserido abaixo); e3 (nao_pedido) sem outra entrada: perdido; e4 (nao_pedido) coberto pela e2; e5 nao_pedido sem cliente
 SELECT t.ent(1, 1, t.h(10)); SELECT t.lin(1, g, g) FROM generate_series(1, 9) g; SELECT t.ped(1, 1, t.h(10), '{1,1,2,1,3,1,4,1,5,1,6,1,7,1,8,1,9,1,1,1}');
 SELECT t.ent(2, 2, t.h(10)); SELECT t.lin(2, 1, 1); SELECT t.ped(2, 2, t.h(9), '{1,1}');
 SELECT t.ent(3, 3, t.h(8), 'nao_pedido'); SELECT t.ped(3, 3, t.h(8), '{1,1}');
@@ -299,15 +310,39 @@ SELECT t.ent(4, 2, t.h(9), 'nao_pedido'); SELECT t.ent(5, 0, t.h(9), 'nao_pedido
 SELECT t.ent(6, 6, t.h(7)); SELECT t.ped(6, 6, t.h(7), '{1,1}'); SELECT t.ped(7, 6, t.h(6), '{2,1}');
 -- dentro dos três dias finais: a janela ainda está aberta
 SELECT t.ent(7, 7, t.h(2)); SELECT t.ped(8, 7, t.h(2), '{1,1}');
+-- nao_pedido no último dia medido; o pedido é da entrada do dia seguinte, que está fora do período: não é perdido
+SELECT t.ent(8, 8, t.h(3), 'nao_pedido'); SELECT t.ent(9, 8, t.h(2)); SELECT t.lin(9, 1, 1); SELECT t.ped(9, 8, t.h(2), '{1,1}');
+INSERT INTO public.agente_pedido_rascunho (id, entrada_id, empresa, estado, versao) VALUES (t.u('9', 1), t.u('e', 2), 'colacor_sc', 'pendente', 1);
+INSERT INTO public.agente_pedido_linha (entrada_id, rascunho_id, versao, ordem, tipo, servico_id, quantidade) VALUES (t.u('e', 2), t.u('9', 1), 1, 9, 'servico', t.u('5', 1), 2);
+-- saúde: uma leitura em 3 minutos e uma desistência em 121
+SELECT t.ent(10, 0, t.h(1)), t.ent(11, 0, t.h(1), 'nao_lida', 'sem_leitura_no_prazo');
+UPDATE public.agente_pedido_entrada SET criada_em = now(), processada_em = primeira_mensagem_em + CASE WHEN motivo IS NULL THEN interval '3 minutes' ELSE interval '121 minutes' END,
+  versao = CASE WHEN motivo IS NULL THEN 1 ELSE 0 END WHERE id::text LIKE 'e000001%';
 SQL
 relat rel sombra > "$DIR/r1.log"
 linha() { grep -F "$1" "$DIR/r1.log" | head -1; }
 eq "R3 acerto por linha 10 de 11" "$(linha 'acerto por linha|')" "acerto por linha|10|11|90.9%"
 eq "R4 Wilson 95% de 10 em 11 (conferido por fora)" "$(linha 'Wilson')" "acerto por linha, Wilson 95%|10|11|62.3% a 98.4%"
 eq "R5 acerto por entrada 1 de 2" "$(linha 'acerto por entrada')" "acerto por entrada|1|2|50.0%"
-eq "R6 pedido perdido: so o que ninguem cobre" "$(linha 'pedido perdido')" "pedido perdido (nao_pedido com pedido na janela)|1|2|1 nao_pedido sem cliente, sem como medir"
+eq "R6 pedido perdido: so o que ninguem cobre" "$(linha 'pedido perdido')" "pedido perdido (nao_pedido com pedido na janela)|1|3|1 nao_pedido sem cliente, sem como medir"
 eq "R7 varios_pedidos com pedidos e clientes fora" "$(linha 'entradas: varios_pedidos')" "entradas: varios_pedidos|1|3|1 clientes, 2 pedidos"
 eq "R8 semanas" "$(linha 'limiar')" "limiar: 300 linhas e 85% de acerto|10|11|atingido: nao; semanas de Sombra: 2 de 6"
+eq "R10 servico fora da conta" "$(linha 'servico_nao_medido')" "servico_nao_medido (fora da conta)|1|(nulo)|(nulo)"
+eq "R11 saude: desistencia nao e leitura" "$(relat rel saude | grep '^leituras')" "leituras|1|3|3"
+# o corte é o da sincronização mais atrasada, e sem prova dela não há número
+corte() { clona rel "$1"; sql "$1" -c "$2" >/dev/null; relat "$1" sombra | grep -E '^(periodo|acerto por linha\|)' | cut -d'|' -f1-3 | tr '\n' ';'; }
+eq "R12 sem sincronizacao completa da colacor nada e medido" "$(corte r12 "UPDATE public.fin_sync_log SET results = '{\"complete\": false, \"totalFailed\": 0}' WHERE 'colacor' = ANY (companies)")" "periodo|(nulo)|(nulo);acerto por linha|0|0;"
+eq "R13 sincronizacao parada ha 7 dias recua o corte" "$(corte r13 "UPDATE public.fin_sync_log SET started_at = now() - interval '7 days' WHERE 'colacor' = ANY (companies)")" "periodo|(nulo)|(nulo);acerto por linha|10|11;"
+eq "R14 sincronizacao parada ha 8 dias tira a entrada de dez dias" "$(corte r14 "UPDATE public.fin_sync_log SET started_at = now() - interval '8 days' WHERE 'colacor' = ANY (companies)")" "periodo|(nulo)|(nulo);acerto por linha|0|0;"
+# o limiar: 85% exato e 300 linhas, com a função trocada por uma de contagem
+limiar() { clona rel "$1"; sql "$1" >/dev/null <<SQL
+CREATE OR REPLACE FUNCTION public.agente_pedido_sombra_linhas(p_de date, p_ate date) RETURNS TABLE (entrada_id uuid, cliente_canonico uuid, situacao text,
+  origem_da_linha text, linha_id uuid, order_item_id uuid, veredito text, pendencia text) LANGUAGE sql STABLE AS \$x\$
+  SELECT t.u('e', 1), t.u('d', 1), 'pareado', 'ambos', NULL::uuid, NULL::uuid, CASE WHEN g <= $2 THEN 'certo' ELSE 'faltou' END, NULL::text FROM generate_series(1, $3) g \$x\$;
+GRANT USAGE ON SCHEMA t TO claude_ro;
+SQL
+  relat "$1" sombra | grep '^limiar' | grep -oE 'atingido: [a-z]+'; }
+eq "R15 limiar" "$(limiar l1 255 300) $(limiar l2 254 300) $(limiar l3 299 299)" "atingido: sim atingido: nao atingido: nao"
 eq "R9 marcador de fim" "$(tail -1 "$DIR/r1.log")" "SOMBRA-FIM"
 
 [ "$FAIL" = 0 ] || { echo "CONTROLE_VERMELHO: $FAIL falha(s); sem controle verde a falsificacao nao vale"; exit 1; }
@@ -326,7 +361,7 @@ PY
   clona base "$b"
   case "$(aplicar "$b" "$f")" in *POS_AGENTE_SOMBRA_OK*) ;; *) nok "S$SN $1: a sabotada nao aplicou"; return;; esac
   sql "$b" -f "$DIR/apoio.sql" >/dev/null
-  vermelhos="$(casos "$b" | grep -v '^PASS ' | sed -nE 's/^FAIL ([^ ]+).*/\1/p' | tr '\n' ' ' | sed 's/ $//')"
+  vermelhos="$(casos "$b" | { grep -v '^PASS ' || true; } | sed -nE 's/^FAIL ([^ ]+).*/\1/p' | tr '\n' ' ' | sed 's/ $//')"
   eq "S$SN $1" "$vermelhos" "$4"
 }
 sabota "sem deduplicar o envio e a gemea" "DISTINCT ON (so.account, COALESCE(so.omie_pedido_id::text, so.id::text))" "" "M1 M1b"
@@ -335,24 +370,42 @@ sabota "sem canonicalizar o pedido" "COALESCE(a.canonical_user_id, u.customer_us
 sabota "sem canonicalizar a entrada" "COALESCE(a.canonical_user_id, en.cliente_user_id)" "en.cliente_user_id" "M2b"
 sabota "alias revertido vale" "a.alias_user_id = u.customer_user_id AND a.status = 'active'" "a.alias_user_id = u.customer_user_id" "M2"
 sabota "D+3 na janela" "p.dia BETWEEN u.dia AND u.dia + 2" "p.dia BETWEEN u.dia AND u.dia + 3" "M4"
-sabota "pendente conta como certo" "ELSE 'pendente' END" "ELSE 'certo' END" "M5 M15 M5c"
-sabota "sem o faltou no denominador" "      veredito := 'faltou';" "      veredito := 'faltou'; v_saiu := true; CONTINUE;" "M5b M10 M10d M11"
-sabota "universo so com resultado pedido" "AND en.resultado IS DISTINCT FROM 'antiga' " "AND en.resultado = 'pedido' " "M11 M18"
+sabota "pendente conta como certo" "ELSE 'pendente' END" "ELSE 'certo' END" "M5 M15 M5e M5c"
+sabota "sem o faltou no denominador" "      veredito := 'faltou';" "      veredito := 'faltou'; v_saiu := true; CONTINUE;" "M5b M5d M10 M10d M11 M11b"
+sabota "universo so com resultado pedido" "AND en.resultado IS DISTINCT FROM 'antiga' " "AND en.resultado = 'pedido' " "M11 M11b M18"
 sabota "sem a regra de um pedido por conta" "WHEN j.max_por_conta > 1 THEN 'varios_pedidos'" "" "M12"
 sabota "sem o nivel da outra conta" "WHEN 3 THEN pp.codigo = pa.codigo AND pp.account <> pa.account" "WHEN 3 THEN false" "M6"
-sabota "sem o nivel dos candidatos" "ELSE oi.product_id = ANY (l.candidatos) END" "ELSE false END" "M5 M15 M5c"
+sabota "sem o nivel dos candidatos" "ELSE oi.product_id = ANY (l.candidatos) END" "ELSE false END" "M5 M15 M5e M5c"
 sabota "servico no denominador" "WHEN 'servico' THEN 'servico_nao_medido'" "WHEN 'servico' THEN 'nao_estava_no_pedido'" "M16"
 sabota "antiga no universo" "AND en.resultado IS DISTINCT FROM 'antiga' " " " "M17a M17b M17c"
 sabota "desligado no universo" "AND en.motivo IS DISTINCT FROM 'agente_desligado' " " " "M17b M17c"
 sabota "nao_pedido no universo" "AND en.resultado IS DISTINCT FROM 'nao_pedido' " " " "M17c"
 sabota "sem ambiguidade" "abs(o.dia - u.dia) <= 2" "false" "M3 M3b"
 sabota "ambiguidade recortada pelo periodo" "WHERE o.cli = u.cli AND" "WHERE o.dia BETWEEN p_de AND p_ate AND o.cli = u.cli AND" "M3b"
-sabota "item casa mais de uma vez" "v_itens_usados := v_itens_usados || v_item.id;" "" "M1 M1d M2 M2b M3c M4 M4b M5 M15 M5c M6 M6b M10 M10b M10c M10d M10e M12 M16 M17a M17b M17c M18"
+sabota "item casa mais de uma vez" "v_itens_usados := v_itens_usados || v_item.id;" "" "M1 M1d M2 M2b M3c M4 M4b M5 M15 M5e M5c M6 M6b M10 M10b M10c M10d M10e M12 M16 M17a M17b M17c M18"
 sabota "quantidade igual nao tem prioridade" "WHEN 1 THEN oi.product_id = l.product_id AND oi.quantity = l.quantidade" "WHEN 1 THEN false" "M1 M1d M2 M2b M3c M4 M4b M6b M10 M10c M10d M10e M12 M16 M17a M17b M17c M18"
-sabota "linha de versao antiga conta" "li.entrada_id = e.id AND li.versao = e.versao AND li.id <> ALL" "li.entrada_id = e.id AND li.id <> ALL" "M10e"
+sabota "linha de versao antiga conta" "li.entrada_id = e.id AND li.versao = e.versao" "li.entrada_id = e.id" "M10e"
+sabota "linha residual de entrada nao lida conta" "AND e.resultado IS DISTINCT FROM 'nao_lida'" "" "M11b"
+sabota "sem_candidato consome o item" "ELSE li.pendencia IN ('empresa', 'produto') END" "ELSE li.product_id IS NULL END" "M5d"
+sabota "sem preferir o item menos disputado" "ORDER BY CASE WHEN v_passo = 4 THEN" "ORDER BY CASE WHEN false THEN" "M5e"
 sabota "pedido sem itens entra na conta" "WHEN j.sem_itens THEN 'pedido_sem_itens'" "" "M1c"
 sabota "dia da entrada em UTC" "(en.primeira_mensagem_em AT TIME ZONE 'America/Sao_Paulo')" "(en.primeira_mensagem_em AT TIME ZONE 'UTC')" "M4b"
 sabota "candidatos sem prioridade" "ORDER BY cardinality(li.candidatos), li.ordem" "ORDER BY li.ordem" "M5c"
+# o relatório tem dente: a mutação é no SQL dele, contra o mesmo banco rel
+REL_ORIG="$REPO_ROOT/db/consultas/agente-pedido-sombra.sql"
+sabota_rel() { # nome, de, para, linha do relatório, valor certo (tem de mudar)
+  SN=$((SN+1)); local v
+  DE="$2" PARA="$3" python3 - "$REL_ORIG" "$DIR/rel$SN.sql" <<'PY'
+import os, sys
+s = open(sys.argv[1], encoding="utf-8").read(); de = os.environ["DE"]
+if s.count(de) != 1: sys.exit(f"SABOTAGEM_SEM_ALVO: {s.count(de)} ocorrencias de [{de}]")
+open(sys.argv[2], "w", encoding="utf-8").write(s.replace(de, os.environ["PARA"]))
+PY
+  v="$(sql "${6:-rel}" -c "SET ROLE claude_ro" -f "$DIR/rel$SN.sql" 2>&1 | grep -F "$4" | head -1 || true)"
+  if [ -n "$v" ] && [ "$v" != "$5" ]; then ok "S$SN relatorio: $1 -> $v"; else nok "S$SN relatorio: $1 nao mudou [$v]"; fi; }
+sabota_rel "servico no denominador" "WHERE veredito IS NOT NULL AND veredito <> 'servico_nao_medido') AS n" "WHERE veredito IS NOT NULL) AS n" "acerto por linha|" "acerto por linha|10|11|90.9%"
+sabota_rel "perdido so olha o periodo" "e.dia FROM todas s" "e.dia FROM linhas s" "pedido perdido" "$(linha 'pedido perdido')"
+sabota_rel "corte por hoje, sem a sincronizacao" "c.dia - 3 AS ate" "l.hoje - 3 AS ate" "acerto por linha|" "acerto por linha|0|0|(nulo)" r14
 # a PÓS tem dente: abrir para o app derruba a aplicação
 for G in "GRANT EXECUTE ON FUNCTION public.agente_pedido_sombra_linhas(date, date) TO authenticated;" "GRANT SELECT ON public.agente_pedido_sombra_pedido TO anon;" "ALTER VIEW public.agente_pedido_sombra_pedido RESET (security_invoker);"; do
   SN=$((SN+1)); G="$G" python3 - "$MIG" "$DIR/s$SN.sql" <<'PY'

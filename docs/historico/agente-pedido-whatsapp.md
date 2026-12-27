@@ -321,4 +321,12 @@ Omie. O relatório semanal é `db/consultas/agente-pedido-sombra.sql`; a saúde 
 até dois dias. Essas entradas saem como `varios_pedidos`, fora do acerto: a amostra de 300 linhas virá mais de quem
 compra espaçado. O relatório mostra quantos pedidos e clientes ficaram de fora.
 
-**Prova:** `db/test-agente-pedido-sombra.sh`, 34 casos sob três fusos, 27 sabotagens, `C` e `pt_BR.UTF-8`.
+- O corte do período é três dias antes da última sincronização completa das duas contas (`fin_sync_log`), não de hoje.
+
+**Revisão do Codex** (3 P1, 3 P2, 1 P3), tudo tratado. O principal: medir até "hoje − 3" contava como completo um pedido
+que ainda não tinha chegado do Omie, e isso inflava o acerto. Um item ficou parcial de propósito: na disputa cruzada entre
+linhas pendentes o casamento não é o máximo possível; o erro só rebaixa o acerto. A segunda rodada não foi pedida.
+
+**Prova:** `db/test-agente-pedido-sombra.sh`, 37 casos sob três fusos, 33 sabotagens (3 no SQL do relatório), `C` e
+`pt_BR.UTF-8`. Ela pegou dois erros meus: `LEAST` ignora nulo (sem sincronização o relatório media assim mesmo) e
+`ORDER BY 2 COLLATE "C"` não é posição, é a constante 2.

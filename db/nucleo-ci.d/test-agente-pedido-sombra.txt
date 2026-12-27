@@ -1,6 +1,6 @@
 
 # Agente de pedido, fatia F1.9: a medição da Sombra (public.agente_pedido_sombra_linhas) e os relatórios reais de
-# db/consultas. 34 casos (M1 a M19 do plano, mais pedido sem itens, gêmea cancelada e produto repetido) sob três fusos
-# de sessão. 19 controles + 27 sabotagens inline, cada uma com o conjunto exato de casos vermelhos.
-db/test-agente-pedido-sombra.sh 46
+# db/consultas. 37 casos (M1 a M19 do plano, mais pedido sem itens, gêmea cancelada e produto repetido) sob três fusos
+# de sessão. 25 controles + 33 sabotagens inline (3 no SQL do relatório).
+db/test-agente-pedido-sombra.sh 58
 

@@ -30,10 +30,11 @@ SELECT motivo, resultado, count(*) AS entradas,
  GROUP BY 1, 2 ORDER BY 3 DESC, 1;
 
 -- Tempo entre a primeira mensagem e a última leitura gravada (a releitura alonga: é teto, não a espera típica)
-SELECT count(*) AS lidas,
+SELECT 'leituras' AS medida, count(*) AS lidas,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM processada_em - primeira_mensagem_em) / 60) AS mediana_min,
        percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM processada_em - primeira_mensagem_em) / 60) AS p95_min
-  FROM public.agente_pedido_entrada WHERE criada_em >= now() - interval '7 days' AND processada_em IS NOT NULL;
+  FROM public.agente_pedido_entrada WHERE criada_em >= now() - interval '7 days' AND processada_em IS NOT NULL
+   AND versao >= 1 AND motivo IS NULL;  -- desistência e releitura que falhou também carimbam processada_em, e não são leitura
 
 -- Cota de IA do agente: usado na última hora e nas últimas 24 h contra o limite
 SELECT l.funcao, l.limite_hora, count(e.id) FILTER (WHERE e.criado_em >= now() - interval '1 hour') AS usado_hora,
