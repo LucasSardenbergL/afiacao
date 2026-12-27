@@ -689,6 +689,11 @@ export const AUTHZ_FUNCOES_FECHADAS: Record<string, FuncaoFechada> = {
     permitido: PORTA_FECHADA,
     motivo: 'trigger (RETURNS trigger, SECURITY DEFINER) na abertura do incidente que chama o resolvedor; fechado como 2ª tranca',
   },
+  'public.reposicao__condicao_padrao_do_fornecedor': {
+    fechadaPor: '20261227200000_reposicao_condicao_padrao_e_aviso_fornecedor.sql',
+    permitido: PORTA_FECHADA,
+    motivo: 'trigger (RETURNS trigger, SECURITY DEFINER) no INSERT do pedido sugerido que aplica a condição padrão do fornecedor; fechado como 2ª tranca',
+  },
   'public.sayerlack__incidente_pelo_espelho': {
     fechadaPor: '20261110120000_sayerlack_cancelado_com_compra_viva.sql',
     permitido: PORTA_FECHADA,
