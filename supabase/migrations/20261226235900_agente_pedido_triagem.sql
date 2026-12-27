@@ -273,10 +273,13 @@ BEGIN
       RAISE EXCEPTION 'POS_AGENTE_TRIAGEM_FALHOU: alguem além do dono executa %', f;
     END IF;
   END LOOP;
+  -- em produção, relação nova no private nasce com SELECT para o papel de diagnóstico (claude_ro): só isso é aceito
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid = to_regclass('private.agente_pedido_mensagem_pendente')
                     AND 'security_invoker=on' = ANY (c.reloptions)
                     AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))) a
-                                     WHERE a.grantee IS DISTINCT FROM c.relowner)) THEN
+                                     WHERE a.grantee IS DISTINCT FROM c.relowner
+                                       AND (a.grantee = to_regrole('claude_ro') AND a.privilege_type = 'SELECT'
+                                            AND NOT a.is_grantable) IS NOT TRUE)) THEN
     RAISE EXCEPTION 'POS_AGENTE_TRIAGEM_FALHOU: a view das pendentes não existe, perdeu o security_invoker ou está aberta';
   END IF;
   IF (SELECT count(*) FROM cron.job j WHERE j.jobname = 'agente-pedido-triagem') IS DISTINCT FROM 1

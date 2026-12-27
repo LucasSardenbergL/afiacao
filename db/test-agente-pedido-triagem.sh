@@ -45,10 +45,12 @@ corpo() { # corpo <função qualificada> <sufixo da migration>: o CREATE inteiro
   [ -s "$DIR/f.sql" ] || { echo "ERRO: corpo de $1 nao achado em $2" >&2; exit 1; }
   cat "$DIR/f.sql"; }
 
-sql postgres -c "CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS;" \
+sql postgres -c "CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS; CREATE ROLE claude_ro NOLOGIN;" \
              -c "CREATE DATABASE base" >/dev/null
 sql base > /dev/null <<'SQL'
 CREATE SCHEMA private; CREATE SCHEMA auth; CREATE SCHEMA cron;
+-- como em produção: relação nova no private nasce legível pelo papel de diagnóstico (só SELECT)
+ALTER DEFAULT PRIVILEGES IN SCHEMA private GRANT SELECT ON TABLES TO claude_ro;
 CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT NULLIF(current_setting('test.uid', true), '')::uuid $$;
 CREATE TYPE public.app_role AS ENUM ('employee', 'customer', 'master');
 CREATE TABLE public.user_roles (user_id uuid, role public.app_role);
@@ -122,6 +124,12 @@ sql com_acl -c "CREATE ROLE papel_extra" -c "ALTER DEFAULT PRIVILEGES IN SCHEMA 
 S="$(aplicar com_acl "$TRI" || true)"
 case "$S" in *"do dono executa private.agente_pedido"*) ok "A8 EXECUTE para um papel fora da lista derruba a POS";; *) nok "A8 $S";; esac
 tem "A7 privilegio padrao do Supabase nao abre o EXECUTE" "$(aplicar com_grant "$TRI")" POS_AGENTE_TRIAGEM_OK
+# a view aceita o SELECT do papel de diagnóstico (A1 já aplica com ele) e mais nada: nem outro papel, nem escrita dele
+clona base view_papel; clona base view_escrita
+sql view_papel -c "ALTER DEFAULT PRIVILEGES IN SCHEMA private GRANT SELECT ON TABLES TO papel_extra" >/dev/null
+sql view_escrita -c "ALTER DEFAULT PRIVILEGES IN SCHEMA private GRANT UPDATE ON TABLES TO claude_ro" >/dev/null
+for d in view_papel view_escrita; do S="$(aplicar "$d" "$TRI")"
+  case "$S" in *"a view das pendentes"*) ok "A9 $d derruba a POS";; *) nok "A9 $d: $S";; esac; done
 
 # ── Casos com relógio controlado ────────────────────────────────────────────────────────────────────
 cat > "$DIR/apoio.sql" <<'SQL'
@@ -540,7 +548,7 @@ SQL
 clona real t16
 eq "T16 conversa travada: a triagem segue sem esperar e destina no minuto seguinte" "$(ocupada t16)" "D=1|D=1"
 
-CONTROLE=16
+CONTROLE=18
 echo "CONTROLE PASS=$PASS FAIL=$FAIL"
 if [ "$FAIL" -ne 0 ] || [ "$PASS" -ne "$CONTROLE" ]; then echo "CONTROLE_VERMELHO: falsificacao nao roda"; exit 1; fi
 

@@ -242,3 +242,8 @@ sem nova rodada do Codex. Fora desta fatia ou recusados:
 - F1.6: trave a configuração antes da entrada, se precisar das duas. `private.agente_pedido_desistir` já aplica a regra
   "falha depois de uma leitura boa mantém o resultado".
 - F1.6: reação e aviso técnico chegam como `system` sem texto nem mídia e hoje abrem entrada como qualquer mensagem.
+
+**A primeira aplicação falhou, e desfez tudo (2026-12-27).** A PÓS exigia que só o dono lesse a view das pendentes. Em
+produção o `private` tem privilégio padrão de `SELECT` para o `claude_ro`, o papel de diagnóstico, e a prova local não o
+reproduzia. A PÓS passou a aceitar só esse `SELECT`, sem repasse; outro papel ou escrita continua derrubando (caso A9), e a
+base da prova nasce com o mesmo privilégio. Para as próximas: relação nova no `private` nasce legível pelo `claude_ro`.
