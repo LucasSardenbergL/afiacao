@@ -1,0 +1,5 @@
+# Expurgo LGPD × cadastro de prospect: com o vínculo em voo (RPC real ou UPDATE direto) o prospect antigo não é anonimizado,
+# o expurgo não entra em impasse (40P01) com a RPC, e sem concorrência o retorno e o estado são os do corpo anterior.
+# Duas sessões por cena, com sinal em vez de sleep, sobre a tabela, a FK, a guarda e a RPC reais. H0 reproduz os defeitos
+# com o corpo anterior; 7 sabotagens com o retrato exato; TRAVA, PRE (inclusive fora de ordem) e PÓS.
+db/test-expurgo-corrida-prospect.sh 21

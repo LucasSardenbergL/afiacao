@@ -50,10 +50,53 @@ estado final são idênticos aos do corpo anterior.
 - Aceito: uma conversa ocupada às 04:40 em todas as noites nunca seria expurgada. As travas de quem escreve nela duram
   milissegundos, e um sensor para isso não tem incidente que o justifique.
 
-**Achado vizinho, fora deste PR, não reproduzido** (P1 do Codex, anterior a esta mudança). O expurgo pode anonimizar um
-`telefonia_prospects` antigo que está sendo vinculado, naquele instante, a uma ligação nova: o `NOT EXISTS` em `call_log` não
-enxerga o vínculo ainda não confirmado. A ligação ficaria apontando para um cadastro vazio, mesmo se estiver em retenção. O
-conserto é travar os prospects candidatos e conferir os vínculos num comando posterior.
+**Achado vizinho** (P1 do Codex, anterior a esta mudança): prospect em vínculo. Reproduzido e corrigido, na seção abaixo.
 
 **Lição de método.** Dentro de uma transação, `pg_stat_activity` fica congelado na primeira leitura: a sessão que segurava a
 trava nunca via quem chegou depois, e a prova falhava de vez em quando. `pg_locks` é lido ao vivo.
+
+## Prospect sendo vinculado, e os dois impasses (2026-12-27)
+
+**Estado.** Migration `20261227161416_expurgo_trava_prospect.sql` escrita e provada, **não aplicada** (espera o OK do
+founder). Parte do corpo da `20261227105113` (`17f2ef55…`), que já é o vivo em produção; sobre outro corpo, a PRE aborta. Sem edge, sem Publish. **Nenhum caso real:** produção tinha zero prospects.
+
+**O defeito, reproduzido em PG17 com a RPC real.** Um prospect de mais de 90 dias, só com ligação antiga, recebe pela
+`telefonia_cadastrar_prospect` o vínculo de uma ligação nova. O `UPDATE` do expurgo espera pela linha, reavalia, mas o
+`NOT EXISTS` em `call_log` continua no snapshot do início do comando. O cadastro é anonimizado e a ligação nova aponta
+para um cadastro vazio, mesmo em retenção legal (cenas V1 e V2).
+
+**Os impasses (`40P01`), também reproduzidos.** A vítima perde a transação: ou a vendedora vê erro, ou a noite inteira do
+expurgo é desfeita.
+
+| Cena | A RPC tem | e quer | O expurgo tem | e quer |
+|---|---|---|---|---|
+| D1 | o prospect | uma ligação antiga do mesmo telefone | essa ligação | o prospect |
+| D2 | uma ligação antiga | outra, do mesmo telefone | essa outra | a primeira |
+
+**A correção.** Ligações e prospects são travados com `FOR UPDATE SKIP LOCKED`, e o vínculo é conferido de novo num comando
+posterior. O ocupado fica para a noite seguinte. Assinatura, retorno e ACL iguais.
+
+- **A trava sozinha não basta** (H2): o vínculo pode ser confirmado entre o snapshot do comando que trava e a trava.
+- `FOR UPDATE`, não `FOR NO KEY UPDATE`: só ela conflita com a trava da FK, e protege também um vínculo feito por `UPDATE`
+  direto (H4).
+- `call_log` deixou de esperar a retenção em voo: a linha fica para a noite seguinte, e então a retenção vale (L1).
+- Se o expurgo chega primeiro, a RPC espera e cria um cadastro novo (X1).
+- **Limite conhecido, fixado na prova (X2):** um `UPDATE` direto de `prospect_id` que chegue depois da trava espera e, ao
+  confirmar, aponta para o cadastro já anonimizado, porque a FK só confere a chave. Não há escritor assim: só a RPC grava
+  essa coluna, e ela não tem esse caso.
+
+**Prova.** `db/test-expurgo-corrida-prospect.sh`, 21 asserts, em `C` e `pt_BR.UTF-8`, no núcleo do CI. H0 reproduz os defeitos
+com o corpo anterior; sete sabotagens têm o retrato exato esperado; sem concorrência, retorno e estado são idênticos.
+
+**Revisão independente (Codex): aprovado com ajustes**, sem P0 nem P1. O corpo não mudou. Os ajustes foram na prova:
+
+- L1 dizia "não espera" e passava com quem esperava: a sessão que segurava a trava a soltava ao ser esperada. Agora L1 só solta
+  por sinal, e L2 cobre o apagamento.
+- X1 passou a provar que a RPC esperou; o retrato mostra a que cadastro cada ligação aponta; D1 e D2 rodam as noites seguintes;
+  e a TRAVA da migration ganhou sabotagem própria (S5, S6).
+
+Riscos aceitos, nenhum com caso real:
+
+- **Os dois impasses reproduzidos acabaram, não todo `40P01` possível.** Restam uma janela estreitíssima dentro do Postgres
+  (deduzida do código, não reproduzida) e quem marcar retenção em várias tabelas numa só transação (anterior a esta mudança).
+- Uma ligação ocupada às 04:40 em todas as noites nunca seria expurgada. As travas de quem escreve nela duram milissegundos.
