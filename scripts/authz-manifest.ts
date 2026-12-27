@@ -850,6 +850,30 @@ export const ACL_ONLY_INTERNAL = new Set<string>([
   // morreriam no SELECT de ipi_aliquota_ncm (REVOKE ALL + RLS sem policy) — o REVOKE do EXECUTE é a 2ª tranca,
   // e cada camada é falsificada sozinha em db/test-sayerlack-ipi-po.sh. Fecho: 20261006120000_preco_exato_po_sayerlack_ipi.sql.
   'public.sayerlack_ipi_itens',
+  // Gravam sob a RLS de quem chama; se virarem SECDEF, a RLS some e o alarme daqui tem de tocar.
+  // Fecho do `anon`: 20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql.
+  'public.aplicar_promocoes_no_ciclo',
+  'public.atualizar_campanha_datas_corte',
+  'public.atualizar_classificacao_skus',
+  'public.atualizar_descricao_sku_parametros',
+  'public.atualizar_estados_eventos_comerciais',
+  'public.atualizar_parametros_numericos_skus',
+  'public.ciclo_oportunidade_do_dia',
+  'public.classificar_sayerlack_grupo_default',
+  'public.detectar_outliers_empresa',
+  'public.expandir_promocao_item',
+  'public.fin_refresh_analise_dimensoes',
+  'public.gerar_pedidos_oportunidade_ciclo',
+  'public.gerar_pedidos_sugeridos_ciclo',
+  'public.marcar_alerta_notificado',
+  'public.preencher_parametros_faltantes_skus',
+  'public.processar_alertas_pendentes_notificacao',
+  'public.registrar_aumento_via_vision',
+  'public.registrar_polling_resultado',
+  'public.registrar_substituicao_sku',
+  'public.rodar_bateria_simulacao',
+  'public.simular_formula_estoque',
+  'public.validar_sku_para_aplicacao',
 ]);
 
 /** chave de lookup a partir de schema+name (case-insensitive, sem assinatura) */

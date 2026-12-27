@@ -4,8 +4,8 @@ Tarefa F0.5 do plano `docs/superpowers/plans/2026-12-25-agente-pedido-whatsapp-f
 `docs/superpowers/specs/2026-12-24-agente-pedido-venda-whatsapp-design.md`. Levantado em **2026-12-26**.
 
 **Situação em 2026-12-27: operadores e base legal confirmados pelo founder, e treino da ElevenLabs desligado na conta
-dele (§8). Antes da F1.10 (ligar a Sombra) falta provar que a chave de API do app é dessa conta: o indício é forte,
-mas não é prova.**
+que o app usa (§8). Por este documento, a confirmação que a F1.10 (ligar a Sombra) exige está dada; as lacunas da §7
+marcadas para antes dela seguem abertas.**
 
 - A base legal foi **proposta** aqui e aprovada pelo founder, sem parecer jurídico registrado. Este documento não
   é parecer jurídico.
@@ -173,7 +173,7 @@ Cenário: híbrido, base em produção com funcionalidade nova. Prioridade suger
 
 | # | Lacuna | Norma | O que fecha | Quando |
 |---|---|---|---|---|
-| **L1** | Treino da ElevenLabs com a voz do cliente. Estava **ligado**; desligado em 2026-12-27. O que foi enviado antes pode ter sido usado | arts. 6º, I e III, e 39 | **Desligado** (§8). Resta provar que a chave do app é dessa conta: transcrever um áudio de teste no app e ver a chamada em *MCP e API* → *Monitoramento*. Se não aparecer, desligar também na conta certa | A prova, **antes da F1.10** |
+| **L1** | Treino da ElevenLabs com a voz do cliente. Estava **ligado**; desligado em 2026-12-27. O que foi enviado antes pode ter sido usado | arts. 6º, I e III, e 39 | **Fechada em 2026-12-27**: desligado, e provado que é a conta do app (§8). Reabre se a chave do app trocar de conta | Fechada |
 | **L2** | Transcrição sem prazo de saída na ElevenLabs: o nosso "90 dias" não alcança a cópia deles | arts. 15 e 16 | Apagar pela API logo após a leitura, na F1.5, ou contratar o Enterprise. Falta conferir se apagar a transcrição apaga também o áudio | Decidir antes da F1.10 |
 | **L3** | Telefone e nome da conversa sem prazo. Depois do expurgo, a entrada do agente ainda chega ao nome por ela | arts. 6º, III, 15 e 16 | O founder define o prazo; uma fatia própria aplica nas conversas e na entrada | Não impede a Sombra |
 | **L4** | Pedido de parada sem prazo nem justificativa escrita | arts. 15, 16 e 18, § 2º | Proposta: guardar enquanto o canal existir, como prova da oposição, e escrever isso | Não impede a Sombra |
@@ -204,7 +204,8 @@ Respondido pelo founder no chat da sessão da F0.5.
 | O treino da ElevenLabs está desligado na conta? | **Sim, desde 2026-12-27.** Estava ligado; desligado com autorização do founder e conferido depois de recarregar a página | 2026-12-27 |
 | Mantém registro de operadores, contrato ou aviso de privacidade fora do repositório? | **Não** | 2026-12-26 |
 
-**A F1.10 confere esta tabela e a prova da L1.** O treino foi desligado na conta em que o founder entrou, em *Termos e
-privacidade* → *Uso de dados* → *Melhore os modelos para todos*. Indício de que é a conta do app: ela mostra uma única
-chave de API, criada em 7/02, e a função de transcrição entrou no repositório em 2026-02-07. A chave não foi comparada
-com a que está guardada no Supabase. Se a chave do app trocar de conta, conferir o treino de novo na conta nova.
+**A F1.10 confere esta tabela.** O treino foi desligado na conta em que o founder entrou, em *Termos e privacidade* →
+*Uso de dados* → *Melhore os modelos para todos*. **Prova de que é a conta do app:** em 2026-12-27 o founder gravou um
+áudio de teste no app, e às 16:53 o registro de solicitações dessa conta mostrou um `POST /v1/speech-to-text`, status
+200, modelo `scribe_v2`, feito com a única chave de API que ela lista. Antes do teste, o uso dos últimos 7 dias estava
+vazio. Se a chave do app trocar de conta, conferir o treino de novo na conta nova.
