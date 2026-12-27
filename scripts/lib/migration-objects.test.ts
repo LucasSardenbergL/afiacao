@@ -298,7 +298,9 @@ describe('corpus real — nenhuma CREATE POLICY custom fica fora do inventário'
     // lê 0 sob SET ROLE authenticated em db/test-credito-alerta-omie.sh, P5).
     // 11ª: 20261202210000_credito_alerta_omie_codex.sql (o MESMO laço ×5 recriado pelo helper private —
     // gestor lê sob a ACL de prod e vendedor lê 0 em db/test-credito-alerta-omie-codex.sh, P5 e PR0).
-    expect(dinamicas).toBe(11);
+    // 12ª: 20261226233915_agente_pedido_fundacao.sql (laço *_equipe_le ×8 — equipe lê e cliente final lê 0 sob
+    // SET ROLE authenticated em db/test-agente-pedido-fundacao.sh, F6a e F6b; a PÓS confere a definição de cada uma).
+    expect(dinamicas).toBe(12);
   });
 });
 
