@@ -54,7 +54,7 @@ async function clicar(rpc: () => Response, pedido: Record<string, unknown> = {},
     }
     if (rota === "pedido_compra_sugerido" && r.method === "GET") {
       if (u.searchParams.get("select") === "disparo_claim_em" && relerFalha) return json({ message: "caiu" }, 500);
-      const linha = { ...PEDIDO, ...pedido };
+      const linha = { ...PEDIDO, ...pedido, ...(u.searchParams.get("select") === "status_envio_portal" ? naReleitura : {}) };
       return json((r.headers.get("accept") ?? "").includes("vnd.pgrst.object") ? linha : [linha]);
     }
     if (rota === "empresa_configuracao_custos") return json([{ modo_disparo_pedidos: modoCfg, email_notificacoes: "" }]);
@@ -78,6 +78,8 @@ async function clicar(rpc: () => Response, pedido: Record<string, unknown> = {},
   return { corpo: await r.json(), status: r.status, leuItens, escritas, log, perguntas, omie, patch };
 }
 let relerFalha = false;
+/** O que o banco responde quando a edge relê só o estado do portal, depois de não conseguir a reserva. */
+let naReleitura: Record<string, unknown> = {};
 /** Respostas do banco que levam o run até o portal e o IncluirPedCompra; vazio = o pedido para nos itens. */
 let fluxo: Record<string, unknown> = {};
 let portal = 0;
@@ -293,6 +295,22 @@ teste("v1.26: reserva vazia porque recompraram no meio = diz qual pedido recompr
 teste("v1.26: pré-claim perdido não vira 'envio iniciado' nem chama o portal", async () => {
   const s = await comPortal({ accepted: true, pedido_ids: [501] }, livre, false);
   igual([...naoIniciou(s), portal], [0, 1, 0, 0], "não disparado");
+});
+
+teste("v1.26: outro disparo reservou primeiro = envio em curso, sem problema e sem gravar", async () => {
+  naReleitura = { status_envio_portal: "enviando_portal" };
+  try {
+    igual(naoIniciou(await comPortal({ accepted: false, pedido_ids: [] })), [1, 0, 0], "perdeu a reserva");
+    igual(naoIniciou(await comPortal({ accepted: true, pedido_ids: [501] }, livre, false)), [1, 0, 0], "perdeu o pré-claim");
+    igual((await comPortal({ accepted: false, pedido_ids: [] }, travado)).corpo.recomprado_em_outro_pedido, 1, "a recompra continua mandando");
+  } finally {
+    naReleitura = {};
+  }
+});
+
+teste("v1.26: clique em pedido já em envio não renova o relógio do watchdog", async () => {
+  const s = await ateOFim(livre, { ...SAYERLACK, status_envio_portal: "enviando_portal" });
+  igual([...naoIniciou(s), portal], [1, 0, 0, 0], "em curso, sem PATCH e sem chamar o portal");
 });
 
 teste("v1.26 CONTROLE: com o próprio pedido reservado, o envio é registrado", async () => {

@@ -449,6 +449,7 @@ type PortalDispatchResult =
   | { state: "queued"; accepted: boolean }
   | { state: "needs_reconciliation"; status: string }
   | { state: "portal_fechado" }
+  | { state: "em_voo" }
   | { state: "nao_reservado" }
   | { state: "recusa_definitiva"; erro: string | null };
 
@@ -673,7 +674,7 @@ async function iniciarEnvioPortalSayerlack(
   // cobre o Browserless; aqui evitamos tocar a coluna de um envio concorrente.
   if (statusPortalAtual === "enviando_portal") {
     console.warn(`[disparar-pedidos] Pedido ${pedidoId}: já enviando_portal — não re-enfileirado`);
-    return { state: "queued", accepted: true };
+    return { state: "em_voo" };
   }
 
   // Portal fora do ar (sábado 12h → segunda 6h, SP): não toca na linha — nem pré-claim, nem
@@ -1377,14 +1378,26 @@ async function processarPedido(
         result.canal = "portal_sayerlack";
         return result;
       }
+      if (portal.state === "em_voo") {
+        // Sem write: regravar a linha aqui renovaria `atualizado_em`, que é o relógio do watchdog, e o item ficaria bloqueado por mais tempo a cada clique.
+        result.status_final = "aguardando_portal_sayerlack";
+        result.canal = "portal_sayerlack";
+        return result;
+      }
       if (portal.state === "nao_reservado") {
         // Recomprado entre a trava acima e a reserva? A resposta é a mesma da trava. Senão, outro envio deste pedido está em
         // curso. Nos dois casos sem write: o estado é de quem reservou.
         const recompradoNaReserva = await barrarRecomprado(db, pedido, modo, result);
         if (recompradoNaReserva) return recompradoNaReserva;
-        result.status_final = "nao_disparado";
         result.canal = "portal_sayerlack";
-        result.aviso = "O portal não reservou este pedido: outro envio dele já está em curso ou o estado mudou. Este disparo não enviou nada; confira a linha do pedido.";
+        // Outro disparo reservou primeiro: o envio está em curso, não é problema a avisar por e-mail. Leitura que falha não prova isso.
+        const { data: agora } = await db.from("pedido_compra_sugerido").select("status_envio_portal").eq("id", pedido.id).maybeSingle();
+        if (agora?.status_envio_portal === "enviando_portal") {
+          result.status_final = "aguardando_portal_sayerlack";
+          return result;
+        }
+        result.status_final = "nao_disparado";
+        result.aviso = "O portal não reservou este pedido: o sistema estava gerando pedidos agora ou o estado dele mudou. Nada foi enviado; confira a linha do pedido e tente de novo em um minuto.";
         return result;
       }
       if (portal.state === "recusa_definitiva") {

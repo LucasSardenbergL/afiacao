@@ -16,19 +16,17 @@ const LINHA = { id: 700, empresa: "OBEN", fornecedor_nome: "RENNER SAYERLACK S/A
 async function chamar(corpo: Record<string, unknown>, rpc: Record<string, () => Response>) {
   h.limpar();
   const rpcs: string[] = [];
-  let filaPorFora = 0;
-  let pMax: unknown;
-  h.responderForaDoGate(async (r) => {
+  let leuPedido = 0;
+  h.responderForaDoGate((r) => {
     const u = new URL(r.url);
     const rota = u.pathname.replace("/rest/v1/", "");
     if (rota === "rpc/sayerlack_senha_portal_credencial") return json([{ senha: "s", origem: "vault", bloqueio: null }]);
     if (rota.startsWith("rpc/envio_portal_")) {
       rpcs.push(rota.slice(4));
-      if (rota.endsWith("lock_candidatos")) pMax = (await r.json()).p_max;
       return (rpc[rota.slice(4)] ?? (() => json([])))();
     }
     if (rota === "pedido_compra_sugerido" && r.method === "GET") {
-      if (u.searchParams.has("status")) filaPorFora++;
+      leuPedido++;
       return json((r.headers.get("accept") ?? "").includes("vnd.pgrst.object") ? LINHA : [LINHA]);
     }
     return json([]);
@@ -38,22 +36,22 @@ async function chamar(corpo: Record<string, unknown>, rpc: Record<string, () => 
     headers: { "content-type": "application/json", "x-cron-secret": ENV_TESTE.CRON_SECRET },
     body: JSON.stringify(corpo),
   }));
-  return { status: r.status, corpo: await r.json(), rpcs, filaPorFora, pMax };
+  return { status: r.status, corpo: await r.json(), rpcs, leuPedido };
 }
 const teste = (nome: string, fn: () => Promise<void>) => Deno.test({ name: `reserva: ${nome}`, fn, sanitizeOps: false, sanitizeResources: false });
 
-teste("lote com a RPC em erro → 503, sem ler a fila por fora da trava", async () => {
+teste("sem pedido_id → 410, sem reservar nem ler a fila", async () => {
   for (const async_mode of [true, false]) {
-    const s = await chamar({ async_mode }, { envio_portal_lock_candidatos: () => json({ message: "lock timeout", code: "55P03" }, 500) });
-    igual([s.status, s.rpcs, s.filaPorFora], [503, ["envio_portal_lock_candidatos"], 0], `async=${async_mode}`);
+    const s = await chamar({ async_mode }, { envio_portal_lock_candidatos: () => json([LINHA]) });
+    igual([s.status, s.rpcs, s.leuPedido], [410, [], 0], `async=${async_mode}`);
   }
 });
 
-teste("lote reservado é enviado sem segundo claim, um por execução", async () => {
-  const s = await chamar({ async_mode: true }, { envio_portal_lock_candidatos: () => json([LINHA]) });
-  igual([s.status, s.corpo.accepted, s.corpo.pedido_ids, s.rpcs, s.pMax], [202, true, [700], ["envio_portal_lock_candidatos"], 1], "async");
-  const d = await chamar({}, { envio_portal_lock_candidatos: () => json([LINHA]) });
-  igual([d.status, d.corpo.processados, d.rpcs], [200, 1, ["envio_portal_lock_candidatos"]], "síncrono");
+teste("trava ocupada pelo gerador → 202 recusado, para o disparo não gravar falha", async () => {
+  const s = await chamar({ pedido_id: 700, async_mode: true }, { envio_portal_claim_ids: () => json({ message: "lock timeout", code: "55P03" }, 500) });
+  igual([s.status, s.corpo.accepted, s.corpo.pedido_ids, s.corpo.trava_ocupada], [202, false, [], true], "ocupada");
+  const e = await chamar({ pedido_id: 700, async_mode: true }, { envio_portal_claim_ids: () => json({ message: "boom", code: "42883" }, 500) });
+  igual(e.status, 500, "controle: outro erro continua erro");
 });
 
 teste("individual sem reserva → accepted false e o id em nao_reservados", async () => {

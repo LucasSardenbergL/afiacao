@@ -119,5 +119,6 @@ simulação), e o PO achado na consulta guarda quem liberou o mínimo. Sem migra
 `v1.26-so-o-reservado-foi-enviado` (2026-12-26, achado do Codex no #4849): o 202 do portal valia como "envio iniciado" mesmo com a
 lista de reservados vazia (já em voo, ou recomprado depois da última pergunta). Agora só com o próprio id em `pedido_ids`; sem ele,
 a trava da recompra é refeita e o desfecho é `recomprado_em_outro_pedido` ou `nao_disparado`, sem gravar nada. O pré-claim perdido
-segue o mesmo caminho. Funciona com a edge do portal nova ou anterior.
+segue o mesmo caminho. Se outro disparo reservou primeiro, o envio está em curso: `aguardando_portal_sayerlack`, sem e-mail de problema
+e sem gravar (gravar renovava o relógio do watchdog). Funciona com a edge do portal nova ou anterior.
 ```

@@ -55,9 +55,6 @@ const SAYERLACK_PORTAL_URL = Deno.env.get("SAYERLACK_PORTAL_URL");
 const SAYERLACK_PORTAL_CLIENTE_CODIGO = Deno.env.get("SAYERLACK_PORTAL_CLIENTE_CODIGO");
 const BROWSERLESS_TOKEN = Deno.env.get("BROWSERLESS_TOKEN");
 
-// Um por vez: o lote nasce reservado (enviando_portal) e o watchdog trata como travado quem passa de 5 min nesse estado —
-// os de trás da fila virariam conciliação manual sem nunca terem sido enviados.
-const MAX_PEDIDOS_POR_EXECUCAO = 1;
 const MAX_TENTATIVAS = 3;
 
 // Funcao JS que roda no Chrome remoto via Browserless
@@ -2927,19 +2924,17 @@ async function runWatchdog(supabase: SupabaseClient, minutos = 5) {
 // Processa lista de candidatos. Pode rodar em foreground (response síncrona)
 // ou em background via EdgeRuntime.waitUntil (modo async).
 /**
- * Quem este run pode enviar. No lote, `envio_portal_lock_candidatos` já devolveu os pedidos em `enviando_portal`: um segundo
- * claim só aceita quem NÃO está nesse estado, voltava vazio, e o lote ficava preso até o watchdog sem ninguém digitar.
+ * Quem este run pode enviar. `55P03` = o gerador ficou com a trava por mais de 5 s: nada foi reservado e o pedido segue como
+ * estava. Responder erro fazia o disparo gravar `falha_envio`, que não conta como a caminho, e o motor recomprava o item.
  */
 async function reservar(
   supabase: SupabaseClient,
-  modo: "lote" | "individual",
   candidatos: PedidoCandidato[],
-): Promise<{ reservados: PedidoCandidato[]; erro: string | null }> {
-  if (modo === "lote") return { reservados: candidatos, erro: null };
+): Promise<{ reservados: PedidoCandidato[]; travaOcupada: boolean; erro: string | null }> {
   const { data, error } = await supabase.rpc("envio_portal_claim_ids", { p_ids: candidatos.map((c) => c.id) });
-  if (error) return { reservados: [], erro: error.message };
+  if (error) return { reservados: [], travaOcupada: error.code === "55P03", erro: error.code === "55P03" ? null : error.message };
   const ids = new Set((data ?? []).map((r: unknown) => Number((r as { id: number }).id)));
-  return { reservados: candidatos.filter((c) => ids.has(Number(c.id))), erro: null };
+  return { reservados: candidatos.filter((c) => ids.has(Number(c.id))), travaOcupada: false, erro: null };
 }
 
 async function processCandidatos(
@@ -3083,6 +3078,15 @@ Deno.serve(async (req) => {
     );
   }
 
+  // Sem `pedido_id` não há envio. O antigo modo lote pegava a fila direto, sem as conferências do disparo (valor mínimo, item
+  // ativo, quantidade inteira, portal aberto), e nenhum cron ou tela o chama.
+  if (!body?.pedido_id) {
+    return new Response(
+      JSON.stringify({ error: "Informe pedido_id: o envio em lote foi desativado, use o disparo de pedidos aprovados" }),
+      { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 410 },
+    );
+  }
+
   // Validar token
   if (!BROWSERLESS_TOKEN) {
     console.error("[envio-portal] BROWSERLESS_TOKEN nao configurado");
@@ -3111,64 +3115,28 @@ Deno.serve(async (req) => {
     );
   }
 
-  const modo: "lote" | "individual" = body?.pedido_id ? "individual" : "lote";
-  let candidatos: PedidoCandidato[] = [];
-
-  if (modo === "individual") {
-    const pid = Number(body.pedido_id);
-    if (!Number.isInteger(pid) || pid <= 0) {
-      return new Response(
-        JSON.stringify({ error: "pedido_id invalido" }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 400 },
-      );
-    }
-    const { data, error } = await supabase
-      .from("pedido_compra_sugerido")
-      .select("id, empresa, fornecedor_nome, status_envio_portal, portal_tentativas, portal_protocolo")
-      .eq("id", pid)
-      .maybeSingle();
-    if (error || !data) {
-      return new Response(
-        JSON.stringify({ error: `Pedido ${pid} nao encontrado` }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 404 },
-      );
-    }
-    candidatos = [data as PedidoCandidato];
-  } else {
-    // LOTE — usa RPC com FOR UPDATE SKIP LOCKED
-    const { data, error } = await supabase.rpc("envio_portal_lock_candidatos", {
-      p_max: MAX_PEDIDOS_POR_EXECUCAO,
-    });
-    if (error) {
-      // Sem a RPC não há reserva nem trava: ler a fila por fora mandaria ao portal o que o motor está recomprando agora.
-      console.error("[envio-portal] Erro reservando o lote:", error.message);
-      return new Response(
-        JSON.stringify({ error: `Falha ao reservar o lote: ${error.message}` }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 503 },
-      );
-    }
-    candidatos = (data ?? []) as PedidoCandidato[];
-  }
-
-  console.log(`[envio-portal] Modo: ${modo}, candidatos: ${candidatos.length}`);
-
-  if (candidatos.length === 0) {
-    console.log("[envio-portal] Nenhum pedido pendente");
+  const modo = "individual";
+  const pid = Number(body.pedido_id);
+  if (!Number.isInteger(pid) || pid <= 0) {
     return new Response(
-      JSON.stringify({
-        modo,
-        candidatos_encontrados: 0,
-        processados: 0,
-        sucesso: 0,
-        falhas_definitivas: 0,
-        falhas_temporarias: 0,
-        indeterminados: 0,
-        duracao_total_ms: Date.now() - tStart,
-        detalhes: [],
-      }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 200 },
+      JSON.stringify({ error: "pedido_id invalido" }),
+      { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 400 },
     );
   }
+  const { data, error } = await supabase
+    .from("pedido_compra_sugerido")
+    .select("id, empresa, fornecedor_nome, status_envio_portal, portal_tentativas, portal_protocolo")
+    .eq("id", pid)
+    .maybeSingle();
+  if (error || !data) {
+    return new Response(
+      JSON.stringify({ error: `Pedido ${pid} nao encontrado` }),
+      { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 404 },
+    );
+  }
+  const candidatos = [data as PedidoCandidato];
+
+  console.log(`[envio-portal] Modo: ${modo}, candidatos: ${candidatos.length}`);
 
   // === MODO ASYNC ===
   // Retorna 202 imediato e processa em background via EdgeRuntime.waitUntil.
@@ -3184,7 +3152,7 @@ Deno.serve(async (req) => {
     // portal (2ª sessão no Browserless → PO duplicado no fornecedor). O `is.null`
     // cobre o pedido fresco (status_envio_portal NULL), que o `neq` sozinho perderia.
     // Hoje o claim é a RPC envio_portal_claim_ids (o .or() em UPDATE via PostgREST quebrava com 42703): ver `reservar`.
-    const { reservados: candidatosClaimed, erro: claimErr } = await reservar(supabase, modo, candidatos);
+    const { reservados: candidatosClaimed, travaOcupada, erro: claimErr } = await reservar(supabase, candidatos);
     if (claimErr !== null) {
       console.error("[envio-portal][async] Erro no claim atomico:", claimErr);
       return new Response(
@@ -3194,7 +3162,7 @@ Deno.serve(async (req) => {
     }
     const jaEmVoo = candidatos.length - candidatosClaimed.length;
     if (jaEmVoo > 0) {
-      console.log(`[envio-portal][async] ${jaEmVoo} pedido(s) não reservados (já em voo ou já recomprados) — pulados pelo claim atomico`);
+      console.log(`[envio-portal][async] ${jaEmVoo} pedido(s) não reservados (${travaOcupada ? "gerador de pedidos em curso" : "já em voo ou já recomprados"}) — pulados pelo claim atomico`);
     }
     if (candidatosClaimed.length === 0) {
       return new Response(
@@ -3205,6 +3173,7 @@ Deno.serve(async (req) => {
           accepted: false,
           pedido_ids: [],
           nao_reservados: candidatos.map((c) => c.id),
+          trava_ocupada: travaOcupada,
           ja_em_voo: jaEmVoo,
           candidatos_encontrados: candidatos.length,
           duracao_total_ms: Date.now() - tStart,
@@ -3245,10 +3214,9 @@ Deno.serve(async (req) => {
 
   // === MODO SÍNCRONO (legado) ===
   // Mesmo CLAIM ATÔMICO do async (ver acima). Hoje não-exercido (todos os callers
-  // reais — disparar-pedidos-aprovados e o botão — usam async_mode; o lote cron é
-  // no-op), mas fecha a rota: sem isso o processarPedido marcaria enviando_portal de
+  // reais — disparar-pedidos-aprovados e o botão — usam async_mode), mas fecha a rota: sem isso o processarPedido marcaria enviando_portal de
   // forma incondicional → duplo-envio se 2 síncronos concorressem no mesmo pedido.
-  const { reservados: candidatosSync, erro: claimSyncErr } = await reservar(supabase, modo, candidatos);
+  const { reservados: candidatosSync, erro: claimSyncErr } = await reservar(supabase, candidatos);
   if (claimSyncErr !== null) {
     console.error("[envio-portal][sync] Erro no claim atomico:", claimSyncErr);
     return new Response(
