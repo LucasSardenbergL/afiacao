@@ -228,7 +228,7 @@ case "${SABOTAGEM:-}" in
                          sabotar_ant "WHEN b.lt IS NULL THEN 'sem_lt'" "WHEN false THEN 'sem_lt'" ;;
   ant_lt_floor)          sabotar_ant "ceil(sp.lt_medio_dias_uteis)::int" "floor(sp.lt_medio_dias_uteis)::int" ;;
   ant_demanda_zero_entra) sabotar_ant "WHEN b.demanda IS NULL OR b.demanda <= 0 THEN" "WHEN b.demanda IS NULL OR b.demanda < 0 THEN"
-                         sabotar_ant "CASE WHEN sp.demanda_media_diaria > 0 THEN" "CASE WHEN sp.demanda_media_diaria >= 0 THEN" ;;
+                         sabotar_ant "CASE WHEN sp.demanda_media_diaria > 0 THEN" "CASE WHEN sp.demanda_media_diaria = 0 THEN 0 WHEN sp.demanda_media_diaria > 0 THEN" ;;   # cobertura 0 fabricada: o item ENTRA na lista (dividir por zero seria ERRO_SQL, nao comportamento)
   ant_chegada_null_fabricada)
                          sabotar_ant "(b.chegada - p_hoje)" "(COALESCE(b.chegada, p_fim_recesso + 60) - p_hoje)"
                          sabotar_ant "WHEN b.chegada IS NULL THEN 'sem_chegada'" "WHEN false THEN 'sem_chegada'" ;;
