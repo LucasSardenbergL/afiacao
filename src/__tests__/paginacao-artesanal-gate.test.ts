@@ -388,6 +388,11 @@ const G6_ALLOW: ReadonlyMap<string, number> = new Map([
   // resolveria esta entrada e cobriria de verde todo `throw new Error(\`HTTP ${res.status}\`)`
   // decorativo, que é exatamente a forma que não decide nada.
   ['supabase/functions/omie-sync-nfes-recebidas/index.ts', 1],
+  // `lerRespostaOmie(account, call, pagina, res.status, corpo)` — mesma forma da entrada acima: o
+  // status vai como ARGUMENTO a um leitor puro (sync-reprocess/resposta-omie.ts), que LANÇA em todo
+  // não-2xx, menos na janela sem pedido exata (ListarPedidos p1, 500 + Client-5113). Comportamento e
+  // fiação provados em resposta-omie_test.ts, inclusive 425/429.
+  ['supabase/functions/sync-reprocess/index.ts', 1],
 ]);
 
 // DÍVIDA G6 (baselinada 2026-07-29, por CONTAGEM — mesma regra das outras): 7 sites REVELADOS
