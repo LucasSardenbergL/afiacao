@@ -2,10 +2,10 @@
 // recortava a função por texto. Codex retroativo do #4847 (2026-12-26): a varredura aceitava como completa a resposta
 // truncada, repetida ou `{}`, e a quantidade ausente virava 0. Tudo aqui é fail-closed: na dúvida LANÇA, e o run não
 // publica nada (o par anterior fica). Dormente: em 25/12/2026 a COLACOR tinha 0 SKU habilitado.
-import { proximoTotalPaginas } from "../_shared/omie-paginacao.ts";
+import { avaliarPagina, proximoTotalPaginas } from "../_shared/omie-paginacao.ts";
 
 // Teto anti-runaway: 200 × 500/pág = 100k linhas de saldo >> realidade COLACOR.
-export const MAX_PAGINAS_SALDO_PENDENTE = 200;
+const MAX_PAGINAS_SALDO_PENDENTE = 200;
 
 export interface OmieSaldoPendenteItem {
   id_prod?: number | string;
@@ -64,6 +64,9 @@ export async function lerSaldoPendente(
     }
     declarados = total;
     paginas = proximoTotalPaginas(paginas, resp.total_de_paginas, MAX_PAGINAS_SALDO_PENDENTE);
+    if (avaliarPagina(lista.length, pagina, paginas) === "anomalia") {
+      return recusar("PAGINA_VAZIA", `página ${pagina}/${paginas} veio vazia antes do fim`);
+    }
     if (lista.length > 0) {
       const impressao = JSON.stringify(lista);
       if (vistas.has(impressao)) return recusar("PAGINA_REPETIDA", `página ${pagina}/${paginas}`);

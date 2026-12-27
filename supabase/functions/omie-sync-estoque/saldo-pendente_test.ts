@@ -44,6 +44,7 @@ const RECUSAS: Array<[string, string, OmieSaldoPendenteResponse[]]> = [
   ["sem total de páginas", "SEM_TOTAL", [{ total_de_registros: 4, saldo_pendente_lista: P1 }]],
   ["sem total de registros", "SEM_TOTAL", [{ total_de_paginas: 1, saldo_pendente_lista: P1 }]],
   ["total de páginas sub-reportado", "RETRATO_PARCIAL", [pag(1, 1, 4, P1)]],
+  ["página do meio vazia", "PAGINA_VAZIA", [pag(1, 3, 4, P1), pag(2, 3, 4, []), pag(3, 3, 4, P2)]],
   ["última página vazia", "RETRATO_PARCIAL", [pag(1, 2, 4, P1), pag(2, 2, 4, [])]],
   ["página 1 devolvida no lugar da 2", "PAGINA_TROCADA", [pag(1, 2, 4, P1), pag(1, 2, 4, P1)]],
   ["mesma página sem o número dela", "PAGINA_REPETIDA", [pag(1, 2, 4, P1), { ...pag(2, 2, 4, P1), pagina: undefined }]],
