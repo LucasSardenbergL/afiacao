@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-27T14:01:49.011Z",
-  "sourceHead": "1738e6cd0f457c4d7de2c2d743c8d6ff65c6141e",
+  "medidoEm": "2026-12-27T19:25:26.744Z",
+  "sourceHead": "f625cbd6255cc55726694178085fad995dda1721",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -12,9 +12,9 @@
     "funcoes": {
       "script": "authz:funcoes:prod",
       "exit": 0,
-      "resumo": "✅ o EXECUTE de prod bate com o contrato nas 108 função(ões) da allowlist. ⚠️ 2 delas têm o fecho FORA do repo (fechadaPor=null) e portanto NÃO são vigiadas pelo CI: public.consolidar_demanda_sku, public.aplicar_sql.",
-      "denominador": "🔎 authz:funcoes:prod — 110 definição(ões) lida(s) para 108 chave(s) da allowlist.",
-      "contratoFingerprint": "e67ea1ee0cf940bab8c851530c8b9e58c3c0d40f5d429853938d1905947abd1e",
+      "resumo": "✅ o EXECUTE de prod bate com o contrato nas 130 função(ões) da allowlist. ⚠️ 2 delas têm o fecho FORA do repo (fechadaPor=null) e portanto NÃO são vigiadas pelo CI: public.consolidar_demanda_sku, public.aplicar_sql.",
+      "denominador": "🔎 authz:funcoes:prod — 132 definição(ões) lida(s) para 130 chave(s) da allowlist.",
+      "contratoFingerprint": "88945d55ec248c32b0fe33d62329e52c9007bd5014201310b47fb1b8b515f5f5",
       "auditorFingerprint": "8971003ee5ae2343ff6129fe9569b7afb3b5cfd5bab5abed86c6e27520c8358f",
       "achados": []
     },
@@ -57,14 +57,44 @@
     "corpo": {
       "script": "deriva:corpo:prod",
       "exit": 1,
-      "resumo": "deriva-corpo — 1 divergência(s) em prod (1 SEM_PAR) — ver as linhas ❌",
-      "denominador": "🔎 deriva-corpo — 816 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@13faf2317 (fetch ok) · prod 2026-12-27 14:02:42.302586Z",
+      "resumo": "deriva-corpo — 6 divergência(s) em prod (6 SEM_PAR) — ver as linhas ❌",
+      "denominador": "🔎 deriva-corpo — 828 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@c337bfea8 (fetch ok) · prod 2026-12-27 19:26:56.006161Z",
       "contratoFingerprint": "bcc45f8609da8d2e88d5c0e5afdce2c848a8d43e016a54d6e71ed657c6508ff5",
       "auditorFingerprint": "97a4c7b0b831b8171f3e55868b5368c48fd3fdb5174a054402537b73b977ea50",
       "achados": [
         {
-          "id": "853f910a08f5203c",
-          "linha": "❌ [SEM_PAR] aplicar_promocoes_no_ciclo(text,date): corpo que nenhuma das 5 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261001023000_hoje_sp_familia_data_ciclo.sql (xmin 20737881)",
+          "id": "2021f7353ac34cf8",
+          "linha": "❌ [SEM_PAR] gerar_pedidos_sugeridos_ciclo(text,date): corpo que nenhuma das 42 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261226010000_reposicao_motor_nota_recebida_nao_conta.sql (xmin 20779149)",
+          "primeiraVez": "2026-12-27",
+          "ultimaVez": "2026-12-27"
+        },
+        {
+          "id": "b4d90b86d40e0fc7",
+          "linha": "❌ [SEM_PAR] envio_portal_lock_candidatos(integer): corpo que nenhuma das 7 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261226000000_reposicao_portal_em_envio_conta_a_caminho.sql (xmin 20778882)",
+          "primeiraVez": "2026-12-27",
+          "ultimaVez": "2026-12-27"
+        },
+        {
+          "id": "73d4470937104ab8",
+          "linha": "❌ [SEM_PAR] envio_portal_claim_ids(bigint[]): corpo que nenhuma das 4 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261226000000_reposicao_portal_em_envio_conta_a_caminho.sql (xmin 20778882)",
+          "primeiraVez": "2026-12-27",
+          "ultimaVez": "2026-12-27"
+        },
+        {
+          "id": "ffcf3066a21353af",
+          "linha": "❌ [SEM_PAR] gerar_pedidos_oportunidade_ciclo(text,date,text[]): corpo que nenhuma das 10 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261224130000_oportunidade_gatilho_recesso_e_evento_com_sku.sql (xmin 20779149)",
+          "primeiraVez": "2026-12-27",
+          "ultimaVez": "2026-12-27"
+        },
+        {
+          "id": "5b19db421661dd2e",
+          "linha": "❌ [SEM_PAR] sayerlack_importar_pedido_portal(text,date,numeric,jsonb,uuid,text,timestamp with time zone): corpo que nenhuma das 1 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261116130000_sayerlack_cancelado_antes_do_pedido.sql (xmin 20778882)",
+          "primeiraVez": "2026-12-27",
+          "ultimaVez": "2026-12-27"
+        },
+        {
+          "id": "43cfa3ccdc85d3e3",
+          "linha": "❌ [SEM_PAR] reposicao_falha_recomprada(bigint[]): corpo que nenhuma das 3 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261224233000_reposicao_falha_recomprada_disparo_sem_desfecho.sql (xmin 20778882)",
           "primeiraVez": "2026-12-27",
           "ultimaVez": "2026-12-27"
         }
