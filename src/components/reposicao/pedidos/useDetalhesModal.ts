@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { logger } from '@/lib/logger';
 import { PedidoSugerido, PedidoItem, CondicaoPagamento } from './types';
 import { aprovarEDisparar } from './aprovar-disparar';
+import { buscarPrecoNoPortal, temItemParaBuscar } from './preco-portal';
 import { podeEditarPrecoPedido, precoEditValido } from './preco-edit';
 import { removerItensDoPedido, type ResultadoRemocao } from './remover-itens-pedido';
 import { AjusteRecusado, montarAjustes, salvarAjustesDoPedido, semOsGravados } from './salvar-ajustes-pedido';
@@ -213,6 +214,24 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
     onError: (e: Error) => {
       logger.error('Erro ao salvar ajustes', { error: e });
       toast.error(`Erro ao salvar: ${e.message}`);
+    },
+  });
+
+  const buscarPrecoMutation = useMutation({
+    mutationFn: buscarPrecoNoPortal,
+    onSuccess: ({ comPreco, semPreco }) => {
+      if (comPreco > 0) toast.success(comPreco === 1 ? '1 item recebeu o preço do portal' : `${comPreco} itens receberam o preço do portal`);
+      if (semPreco > 0) toast.warning(`${semPreco === 1 ? '1 item continua' : `${semPreco} itens continuam`} sem preço. O motivo está na linha.`);
+      if (comPreco === 0 && semPreco === 0) toast.info('Nenhum item sem preço para buscar.');
+    },
+    onError: (e: Error) => {
+      logger.error('Erro ao buscar preço no portal', { error: e });
+      toast.error(`Preço não buscado: ${e.message}`);
+    },
+    // Também no erro: se a conexão cair, a leitura continua no servidor e pode já ter gravado.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['pedido-itens', pedido?.id] });
+      queryClient.invalidateQueries({ queryKey: ['pedidos-ciclo'] });
     },
   });
 
@@ -485,6 +504,8 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
   const podeEditarPreco = podeEscrever && podeEditarPrecoPedido(pedido?.status);
 
   return {
+    buscarPrecoMutation,
+    podeBuscarPreco: podeEditar && temItemParaBuscar(itens ?? []),
     condicoes,
     itens,
     isLoading,

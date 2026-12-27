@@ -11,6 +11,8 @@ import {
   decidirExecucaoRun,
   resumirRun,
   montarInsertPreco,
+  exigirCondicao,
+  skusComResiduoPossivel,
   podePersistirRun,
   escolherGrupoSpike,
   diaSaoPaulo,
@@ -385,5 +387,43 @@ describe('constantes', () => {
   });
   it('janela do lock de run ativo é 20 min', () => {
     expect(RUN_ATIVO_JANELA_MIN).toBe(20);
+  });
+});
+
+describe('item de pedido sem preço (modo sem_preco)', () => {
+  const AGORA_SP = '2026-12-11T12:00:00.000Z';
+  const cedo = '2026-12-11T10:00:00.000Z';
+  const ok: LeituraEmbalagem = { sku_portal: 'fla.1.00l5 ', resultado: 'ok', preco: 10, fonte: 'portal_capturado_ok', detalhe: null };
+
+  it('rodada de item avulso não conta como a mensal (nem o ok, nem a falha)', () => {
+    for (const status of ['ok', 'falha'] as const) {
+      expect(decidirExecucaoRun([{ status, iniciado_em: cedo, modo: 'sem_preco' }], AGORA_SP, 'cron', 'full')).toEqual({ executa: true });
+    }
+    expect(decidirExecucaoRun([{ status: 'ok', iniciado_em: cedo, modo: 'full' }], AGORA_SP, 'cron', 'full'))
+      .toEqual({ executa: false, motivo: 'ja_ok_no_mes' });
+  });
+  it('a mensal feita não barra o item avulso, mas uma rodada aberta barra', () => {
+    expect(decidirExecucaoRun([{ status: 'ok', iniciado_em: cedo, modo: 'full' }], AGORA_SP, 'cron', 'sem_preco')).toEqual({ executa: true });
+    expect(decidirExecucaoRun([{ status: 'running', iniciado_em: '2026-12-11T11:55:00.000Z', modo: 'full' }], AGORA_SP, 'cron', 'sem_preco'))
+      .toEqual({ executa: false, motivo: 'run_ativo' });
+  });
+  it('sem condição legível a leitura vira falha sem preço', () => {
+    for (const c of ['', '  ', null, undefined, 'Selecione uma condição']) {
+      expect(exigirCondicao(ok, c)).toMatchObject({ resultado: 'falha', preco: null, fonte: null });
+    }
+    expect(exigirCondicao(ok, '000 - TESTE')).toBe(ok);
+  });
+  it('o preço grava a condição e o código do portal junto', () => {
+    expect(montarInsertPreco(ok, { empresa: 'OBEN', skuCodigoOmie: '1', runId: 'r', condicao: ' 000 -  TESTE ' }))
+      .toMatchObject({ sku_portal: 'FLA.1.00L5', condicao_portal: '000 - TESTE' });
+    expect(montarInsertPreco(ok, { empresa: 'OBEN', skuCodigoOmie: '1', runId: 'r' })?.condicao_portal).toBeNull();
+  });
+  it('só rodada que não provou rascunho vazio pode ter deixado resíduo', () => {
+    expect(skusComResiduoPossivel([
+      { linhas_finais_portal: 0, alvo_skus_portal: ['LIMPO'] },
+      { linhas_finais_portal: null, alvo_skus_portal: ['a.1', 'A.1', ''] },
+      { linhas_finais_portal: 1, alvo_skus_portal: ['B.2'] },
+      { linhas_finais_portal: null, alvo_skus_portal: null },
+    ])).toEqual(['A.1', 'B.2']);
   });
 });

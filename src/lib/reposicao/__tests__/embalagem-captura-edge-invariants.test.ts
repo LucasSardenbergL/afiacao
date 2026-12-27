@@ -33,3 +33,26 @@ describe('edge sayerlack-captura-precos: worker vivo até gravar', () => {
     expect(fim).toMatch(/return await trabalho;\s*\}\);\s*$/);
   });
 });
+
+// A condição do preço é a que o portal traz: a captura lê o campo e nunca escolhe outra.
+describe('edge sayerlack-captura-precos: condição de pagamento e item de pedido', () => {
+  const codigo = readFileSync(EDGE, 'utf8');
+
+  it('o campo da condição aparece UMA vez, na leitura da linha', () => {
+    expect(codigo.split('#condicoes_pagamento')).toHaveLength(2);
+    expect(codigo).toContain("var selCond = document.querySelector('#condicoes_pagamento');");
+    expect(codigo).not.toMatch(/selCond\.(value|selectedIndex|dispatchEvent|click)/);
+  });
+  it('não abre o portal com envio de pedido em curso, e fila ilegível também para', () => {
+    const guarda = codigo.indexOf('"enviando_portal", "pendente_envio_portal", "erro_retentavel"');
+    expect(guarda).toBeGreaterThan(0);
+    expect(guarda).toBeLessThan(codigo.indexOf('https://chrome.browserless.io'));
+    expect(codigo).toMatch(/if \(envioErr\) return jsonResponse\(500/);
+  });
+  it('modo desconhecido é recusado, nunca vira captura completa', () => {
+    expect(codigo).toMatch(/body\.modo !== "sem_preco"\) \{\s*return jsonResponse\(400/);
+  });
+  it('no modo sem_preco a condição é exigida antes de gravar', () => {
+    expect(codigo).toContain('if (modo === "sem_preco") leitura = exigirCondicao(leitura, bruto.condicao_raw);');
+  });
+});

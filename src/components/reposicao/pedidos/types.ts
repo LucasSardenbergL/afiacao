@@ -131,4 +131,10 @@ export interface PedidoItem {
   // qtde_sem_teto = o que o motor compraria sem o cap. Só visual (explica final < sugerida).
   teto_cobertura_aplicado?: boolean | null;
   qtde_sem_teto?: number | null;
+  // Preço buscado no portal para item sem preço (migration 20261226233000). Só vale como origem enquanto
+  // preco_portal_unitario for igual a preco_unitario: depois disso alguém, ou o envio, trocou o preço.
+  preco_portal_unitario?: number | null;
+  preco_portal_lido_em?: string | null;
+  preco_portal_condicao?: string | null;
+  preco_portal_motivo?: string | null; // por que segue sem preço
 }
