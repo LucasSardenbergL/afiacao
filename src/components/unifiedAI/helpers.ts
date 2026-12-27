@@ -32,3 +32,17 @@ export function resumoRelatorio(c: ContagemRelatorio): string {
   const base = partes.length > 0 ? partes.join(' · ') : 'nenhum item';
   return c.inferidas > 0 ? `${base} — ${c.inferidas} com quantidade inferida, confira` : base;
 }
+
+/**
+ * A mensagem da IA vem com markdown (`**negrito**`) e, às vezes, com a quebra de linha ESCRITA como
+ * barra + n (JSON escapado duas vezes). O painel é texto puro: tira o par de `**` colado no texto e
+ * devolve quebras de verdade. Asterisco de medida ou conta ("10*20", "5 ** 2") fica como está.
+ */
+export function limparMensagemIA(texto: string): string {
+  return texto
+    .replace(/\\n/g, '\n')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\*\*(\S(?:[^\n]*?\S)?)\*\*/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}

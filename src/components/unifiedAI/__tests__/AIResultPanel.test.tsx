@@ -53,6 +53,13 @@ describe('AIResultPanel', () => {
     expect(screen.getByText('Encontrei 1 produto(s) e 0 serviço(s).')).toBeTruthy();
   });
 
+  it('mostra a mensagem da IA sem ** nem \\n crus, com as quebras de linha visíveis', () => {
+    base({ aiMessage: 'Cliente **Lohan** ok.\\nConfira o item.' });
+    const p = screen.getByText(/Cliente Lohan ok\./);
+    expect(p.textContent).toBe('Cliente Lohan ok.\nConfira o item.');
+    expect(p.className).toContain('whitespace-pre-line');
+  });
+
   it('mostra "Tentar novamente" no fallback e dispara onAnalyze', () => {
     const props = base({ aiFallbackActive: true });
     const btn = screen.getByRole('button', { name: /Tentar novamente/ });

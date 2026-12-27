@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { fmt, getToolName, formatDuration, resumoRelatorio } from '../helpers';
+import { fmt, getToolName, formatDuration, resumoRelatorio, limparMensagemIA } from '../helpers';
 import { type UserTool } from '../types';
 
 const baseTool: UserTool = {
@@ -55,5 +55,19 @@ describe('resumoRelatorio (PR 3.1)', () => {
   });
   it('nada entrou', () => {
     expect(resumoRelatorio(zero)).toBe('nenhum item');
+  });
+});
+
+describe('limparMensagemIA', () => {
+  it('tira os ** do negrito e troca o \\n escrito por quebra de linha', () => {
+    expect(limparMensagemIA('Cliente **Lohan Móveis** identificado.\\n\\nItem: **Almasuper**'))
+      .toBe('Cliente Lohan Móveis identificado.\n\nItem: Almasuper');
+  });
+  it('mantém quebra de linha real e junta 3 ou mais numa linha em branco só', () => {
+    expect(limparMensagemIA('a\r\nb\\n\\n\\nc')).toBe('a\nb\n\nc');
+  });
+  it('não toca em asterisco que não é negrito (medida, multiplicação, ** sem par)', () => {
+    expect(limparMensagemIA('disco 10*20*3 e 5 ** 2')).toBe('disco 10*20*3 e 5 ** 2');
+    expect(limparMensagemIA('2 ** 3 ** 4')).toBe('2 ** 3 ** 4');
   });
 });
