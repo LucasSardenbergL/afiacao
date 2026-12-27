@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { PedidoSugerido, CondicaoPagamento } from './types';
+import { rotuloOrigemCondicao } from './condicao-padrao';
 
 interface CondicaoPagamentoPanelProps {
   pedido: PedidoSugerido;
@@ -16,6 +17,9 @@ interface CondicaoPagamentoPanelProps {
   condicaoMudou: boolean;
   salvarCondicaoPending: boolean;
   onSalvarCondicao: () => void;
+  /** Ausente = este fornecedor não usa padrão (portal) ou quem vê não escreve em compras. */
+  onUsarSempre?: () => void;
+  usarSemprePending?: boolean;
 }
 
 export function CondicaoPagamentoPanel({
@@ -28,6 +32,8 @@ export function CondicaoPagamentoPanel({
   condicaoMudou,
   salvarCondicaoPending,
   onSalvarCondicao,
+  onUsarSempre,
+  usarSemprePending = false,
 }: CondicaoPagamentoPanelProps) {
   return (
     <div className="rounded-md border bg-muted/30 p-3 space-y-2">
@@ -38,7 +44,7 @@ export function CondicaoPagamentoPanel({
         </label>
         {pedido.condicao_origem && (
           <Badge variant="outline" className="text-[10px] h-4">
-            origem: {pedido.condicao_origem}
+            origem: {rotuloOrigemCondicao(pedido.condicao_origem)}
           </Badge>
         )}
       </div>
@@ -75,6 +81,21 @@ export function CondicaoPagamentoPanel({
           {pedido.condicao_pagamento_codigo
             ? <><span className="font-mono text-xs mr-2">{pedido.condicao_pagamento_codigo}</span>{pedido.condicao_pagamento_descricao}</>
             : <span className="text-muted-foreground italic">não definida</span>}
+        </div>
+      )}
+      {onUsarSempre && podeEditarCondicao && condicaoSelecionada && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span>
+            {pedido.condicao_origem === 'default_a_vista' && !condicaoMudou
+              ? 'Ninguém escolheu esta condição: é o preenchimento automático. Confira antes de aprovar.'
+              : pedido.condicao_origem === 'padrao_fornecedor' && !condicaoMudou
+                ? 'É o padrão deste fornecedor.'
+                : 'Vale só para este pedido.'}
+          </span>
+          <Button size="sm" variant="ghost" className="h-7" disabled={usarSemprePending} onClick={onUsarSempre}>
+            {usarSemprePending && <Loader2 className="w-3 h-3 mr-1 animate-spin" />}
+            Usar nos próximos pedidos deste fornecedor
+          </Button>
         </div>
       )}
       {!condicaoSelecionada && podeEditarCondicao && (

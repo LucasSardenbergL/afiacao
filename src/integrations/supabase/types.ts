@@ -9531,6 +9531,7 @@ export type Database = {
       }
       fornecedor_condicao_pagamento_padrao: {
         Row: {
+          definido_por: string | null
           empresa: string
           fonte_omie_pedido_id: string | null
           fornecedor_nome: string
@@ -9542,6 +9543,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          definido_por?: string | null
           empresa: string
           fonte_omie_pedido_id?: string | null
           fornecedor_nome: string
@@ -9552,6 +9554,7 @@ export type Database = {
           ultimos_dias_parcelas?: string | null
         }
         Update: {
+          definido_por?: string | null
           empresa?: string
           fonte_omie_pedido_id?: string | null
           fornecedor_nome?: string
@@ -14324,6 +14327,8 @@ export type Database = {
           disparo_claim_por: string | null
           empresa: string
           enviado_portal_em: string | null
+          fornecedor_avisado_em: string | null
+          fornecedor_avisado_por: string | null
           fornecedor_nome: string | null
           grupo_codigo: string | null
           horario_corte_planejado: string | null
@@ -14401,6 +14406,8 @@ export type Database = {
           disparo_claim_por?: string | null
           empresa: string
           enviado_portal_em?: string | null
+          fornecedor_avisado_em?: string | null
+          fornecedor_avisado_por?: string | null
           fornecedor_nome?: string | null
           grupo_codigo?: string | null
           horario_corte_planejado?: string | null
@@ -14477,6 +14484,8 @@ export type Database = {
           disparo_claim_por?: string | null
           empresa?: string
           enviado_portal_em?: string | null
+          fornecedor_avisado_em?: string | null
+          fornecedor_avisado_por?: string | null
           fornecedor_nome?: string | null
           grupo_codigo?: string | null
           horario_corte_planejado?: string | null

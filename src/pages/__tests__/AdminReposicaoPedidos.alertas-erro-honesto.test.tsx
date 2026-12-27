@@ -53,6 +53,10 @@ function resposta(tabela: string, colunas: string[]): Resposta {
   if (tabela === 'pedido_compra_sugerido' && colunas.some((c) => c.startsWith('status.eq.falha_envio'))) {
     return falha === 'atencao' ? { data: null, error: ERRO } : { data: pedidosAtencao, error: null };
   }
+  // O card "fornecedor ainda não avisado" também filtra por data_ciclo; só ele olha `fornecedor_avisado_em`.
+  if (tabela === 'pedido_compra_sugerido' && colunas.includes('fornecedor_avisado_em')) {
+    return { data: [], error: null };
+  }
   if (tabela === 'pedido_compra_sugerido' && colunas.includes('data_ciclo')) {
     return falha === 'pedidos' ? { data: null, error: ERRO } : { data: pedidosDoCiclo, error: null };
   }

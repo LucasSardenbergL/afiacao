@@ -59,6 +59,24 @@ describe('CondicaoPagamentoPanel', () => {
     setup({ pedido: ped({ status: 'pendente_aprovacao', condicao_origem: 'ia_sugerida' }) });
     expect(screen.getByText(/origem: ia_sugerida/)).toBeTruthy();
   });
+
+  it('condição que ninguém escolheu: avisa e oferece virar padrão do fornecedor', () => {
+    const onUsarSempre = vi.fn();
+    setup({
+      pedido: ped({ status: 'pendente_aprovacao', condicao_origem: 'default_a_vista' }),
+      condicaoCodigo: '000',
+      condicaoSelecionada: condicoes[0],
+      onUsarSempre,
+    });
+    expect(screen.getByText(/Ninguém escolheu esta condição/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Usar nos próximos pedidos/ }));
+    expect(onUsarSempre).toHaveBeenCalledTimes(1);
+  });
+
+  it('sem onUsarSempre (portal ou só leitura), não oferece padrão', () => {
+    setup({ condicaoCodigo: '000', condicaoSelecionada: condicoes[0] });
+    expect(screen.queryByRole('button', { name: /Usar nos próximos pedidos/ })).toBeNull();
+  });
 });
 
 describe('podeSalvarCondicao (D-1, Codex P1 2026-11-07)', () => {

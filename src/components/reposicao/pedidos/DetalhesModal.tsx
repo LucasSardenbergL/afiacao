@@ -57,6 +57,8 @@ export function DetalhesModal({
     salvarMutation,
     salvarCondicaoMutation,
     aprovarMutation,
+    usarSempreMutation,
+    podeUsarSempre,
     removerItemMutation,
     descontinuarMutation,
     somenteLeitura,
@@ -108,6 +110,8 @@ export function DetalhesModal({
           condicaoMudou={condicaoMudou}
           salvarCondicaoPending={salvarCondicaoMutation.isPending}
           onSalvarCondicao={() => salvarCondicaoMutation.mutate()}
+          onUsarSempre={podeUsarSempre ? () => usarSempreMutation.mutate() : undefined}
+          usarSemprePending={usarSempreMutation.isPending}
         />
 
         {pedido.status === 'bloqueado_guardrail' && pedido.mensagem_bloqueio && (

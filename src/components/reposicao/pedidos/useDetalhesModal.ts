@@ -14,6 +14,7 @@ import { podeEditarPrecoPedido, precoEditValido } from './preco-edit';
 import { removerItensDoPedido, type ResultadoRemocao } from './remover-itens-pedido';
 import { AjusteRecusado, montarAjustes, salvarAjustesDoPedido, semOsGravados } from './salvar-ajustes-pedido';
 import { motivoBloqueioAprovacao } from './fila-do-dia';
+import { aceitaCondicaoPadrao, salvarCondicaoPadrao } from './condicao-padrao';
 import { quantidadeCompraInteira } from '@/lib/reposicao/compras-otimizador-helpers';
 import { quantidadeCompraCanonica } from '@/lib/reposicao/qtde-portal';
 import {
@@ -272,6 +273,25 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
     onError: (e: Error) => {
       logger.error('Erro ao salvar condição', { error: e });
       toast.error(`Erro ao salvar condição: ${e.message}`);
+    },
+  });
+
+  const usarSempreMutation = useMutation({
+    mutationFn: async () => {
+      if (!pedido?.fornecedor_nome || !condicaoSelecionada) throw new Error('Selecione a condição primeiro.');
+      await salvarCondicaoPadrao({
+        empresa: pedido.empresa,
+        fornecedor: pedido.fornecedor_nome,
+        condicao: condicaoSelecionada,
+        usuario: user?.email ?? 'sistema',
+        podeEscrever,
+      });
+      return condicaoSelecionada.descricao;
+    },
+    onSuccess: (descricao) => toast.success(`Próximos pedidos deste fornecedor nascem com ${descricao}`),
+    onError: (e: Error) => {
+      logger.error('Erro ao salvar condição padrão do fornecedor', { error: e });
+      toast.error(`Condição padrão não salva: ${e.message}`);
     },
   });
 
@@ -541,6 +561,8 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
     condicaoMudou,
     salvarMutation,
     salvarCondicaoMutation,
+    usarSempreMutation,
+    podeUsarSempre: podeEscrever && aceitaCondicaoPadrao(pedido?.fornecedor_nome),
     aprovarMutation,
     removerItemMutation,
     descontinuarMutation,

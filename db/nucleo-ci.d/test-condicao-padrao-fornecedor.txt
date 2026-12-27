@@ -1,0 +1,2 @@
+# Condicao de pagamento padrao do fornecedor no pedido sugerido (gatilho na criacao).
+db/test-condicao-padrao-fornecedor.sh 23
