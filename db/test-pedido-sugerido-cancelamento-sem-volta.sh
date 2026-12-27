@@ -295,7 +295,7 @@ sabota() {
 }
 echo "── SABOTAGENS (cada uma deve deixar vermelhos só os casos dela) ──"
 sabota "S1 sem o veto da volta" "s/IF v_era AND NEW.status IS DISTINCT FROM OLD.status THEN/IF false THEN/" "$VOLTA"
-sabota "S2 veto vale para qualquer saida de status" "s/IF v_era AND NEW.status IS DISTINCT FROM OLD.status THEN/IF TG_OP = 'UPDATE' AND NEW.status <> OLD.status AND NOT v_fica THEN/" "pendente_segue_o_fluxo"
+sabota "S2 veto vale para qualquer saida de status" "s/IF v_era AND NEW.status IS DISTINCT FROM OLD.status THEN/IF TG_OP = 'UPDATE' AND (v_era OR NOT v_fica) AND NEW.status IS DISTINCT FROM OLD.status THEN/" "pendente_segue_o_fluxo"
 sabota "S3 nao congela a justificativa" "s/NEW.justificativa_cancelamento := OLD.justificativa_cancelamento;/NULL;/" "troca_justificativa pendente_recebe_just"
 sabota "S4 nao zera a justificativa na criacao" "s/NEW.justificativa_cancelamento := NULL;/NULL;/" "cria_pendente_com_just"
 sabota "S5 nao congela o autor pos-disparo" "s/NEW.cancelamento_pos_disparo_por := OLD.cancelamento_pos_disparo_por;/NULL;/" "troca_pos_disparo apaga_pos_disparo pendente_recebe_pos cancela_com_pos_forjado porta_de_outro_pedido"
