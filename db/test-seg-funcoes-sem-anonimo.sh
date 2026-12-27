@@ -90,7 +90,7 @@ medir() {  # imprime os casos que divergem do esperado DEPOIS da migration
 FAIL=0; N=0
 confere() {  # nome, obtido, esperado
   N=$((N+1))
-  if [ "$2" = "$3" ]; then echo "ok $N - $1"; else echo "FALHOU $N - $1"; diff <(echo "$3") <(echo "$2") | head -8 || true; FAIL=1; fi
+  if [ "$2" = "$3" ]; then echo "ok $N - $1"; else echo "FALHOU $N - $1"; diff <(echo "$3") <(echo "$2") | head -8 || true; FAIL=$((FAIL+1)); fi
 }
 todas() { sed "s/^/$1 /" "$RODADA/funcoes.txt" | LC_ALL=C sort; }
 divergem() {  # bateria interrompida não pode passar por "nada diverge": exige os 67 casos em TODA medição
@@ -143,6 +143,6 @@ confere "funcao ausente: recusa com 42883" "$ERRO" "42883"
 P -q -c "CREATE FUNCTION public.validar_sku_para_aplicacao(text,text) RETURNS text LANGUAGE sql AS \$f\$ SELECT 'rodou'::text \$f\$"
 confere "funcao ausente: nada foi fechado pela metade" "$(divergem)" "$(todas anon)"
 
-echo "verificacoes=$N"
+echo "RESULTADO: $((N-FAIL)) ok / $FAIL fail"   # formato que o runner do CI conta
 [ "$FAIL" = "0" ] || { echo "HARNESS VERMELHO"; exit 1; }
 echo "HARNESS VERDE"
