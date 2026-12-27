@@ -233,6 +233,6 @@ eq S7 "janela em UTC: a PÓS aborta" "$(mutada "p_momento AT TIME ZONE 'America/
 P -q -c "CREATE OR REPLACE FUNCTION public.$MOT(p_empresa text DEFAULT 'OBEN'::text, p_data_ciclo date DEFAULT ((now() AT TIME ZONE 'America/Sao_Paulo'::text))::date) RETURNS TABLE(pedidos_gerados integer, skus_incluidos integer, valor_total_ciclo numeric, bloqueados integer) LANGUAGE sql AS 'SELECT 0,0,0::numeric,0'" >/dev/null
 eq S8 "motor de outra sessão em prod: a PRE aborta" "$(aplica "$MIG")" "PRE FALHOU"
 
-echo; echo "RESULTADO: $PASS ok · $FAIL falha(s) · total $((PASS+FAIL)) (esperado $TOTAL_ESPERADO) · lc=$HARNESS_LC"
+echo; echo "RESULTADO: $PASS ok / $FAIL fail · total $((PASS+FAIL)) (esperado $TOTAL_ESPERADO) · lc=$HARNESS_LC"
 [ "$FAIL" -eq 0 ] && [ $((PASS+FAIL)) -eq "$TOTAL_ESPERADO" ] || exit 1
 echo "PORTAL-FECHADO-PROVA-OK"
