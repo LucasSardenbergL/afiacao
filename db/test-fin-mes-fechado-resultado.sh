@@ -333,7 +333,7 @@ sabota "S2 DRE passa a respeitar o bypass" \
   "/^CREATE OR REPLACE FUNCTION public.fin_dre_snapshot_trava/,/^END/ s/^BEGIN\$/BEGIN IF current_setting('fin.bypass_lock', true) = 'true' THEN RETURN COALESCE(NEW, OLD); END IF;/" "dre_fechado_bypass"
 sabota "S3 DRE confere so a versao nova" "s/ELSE ARRAY\[to_jsonb(OLD), to_jsonb(NEW)\] END;/ELSE ARRAY[to_jsonb(NEW)] END;/" "dre_tira_de_fechado"
 sabota "S4 fechado sem aprovacao trava" "s/(status = 'fechado' AND aprovado_em IS NOT NULL) AS travado/(status = 'fechado') AS travado/" \
-  "dre_fechado_sem_aprovacao evt_fechado_sem_aprovacao fech_refecha_segue_aberto"
+  "dre_fechado_sem_aprovacao evt_fechado_sem_aprovacao fech_refecha_segue_aberto fech_aprova_dre_vazio"
 sabota "S5 reabrir um mes do meio nao destrava" "/ AND reaberto) THEN NULL\$/d" \
   "dre_reaberto_no_meio fech_refecha_segue_aberto rec_cria_no_reaberto rec_muda_no_reaberto evt_reaberto_no_meio"
 sabota "S6 so o proprio mes trava, o anterior nao" "s/ELSE (SELECT max(m) FROM f WHERE travado)/ELSE NULL/" \

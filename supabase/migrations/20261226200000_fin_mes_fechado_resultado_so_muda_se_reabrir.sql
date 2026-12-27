@@ -210,7 +210,8 @@ BEGIN
          AND OLD.status IS DISTINCT FROM 'fechado' THEN 'não está fechado aguardando aprovação; atualize a tela'
   END;
   IF v_fora IS NOT NULL THEN
-    RAISE EXCEPTION 'FECHAMENTO_FORA_DE_ORDEM: o fechamento de %/% da empresa % %.', LPAD(NEW.mes::text, 2, '0'), NEW.ano, NEW.company, v_fora
+    RAISE EXCEPTION 'FECHAMENTO_FORA_DE_ORDEM: o fechamento de %/% da empresa % %.',
+      LPAD(COALESCE(OLD.mes, NEW.mes)::text, 2, '0'), COALESCE(OLD.ano, NEW.ano), COALESCE(OLD.company, NEW.company), v_fora
       USING ERRCODE = 'P0001';
   END IF;
 
