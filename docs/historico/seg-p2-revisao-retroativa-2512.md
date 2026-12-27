@@ -33,12 +33,14 @@ Duas migrations (PR #4868), aplicadas em produção em 26/12 por `bun run db:apl
 
 ## Pendências (não corrigidas)
 
-1. **Portão pós-disparo contornável em dois passos** (hipótese do revisor, por leitura): quem tem `cap_compras_escrever` leva um pedido `disparado` a `pendente_aprovacao` por UPDATE direto e depois o cancela pela RPC normal, sem motivo nem evidência. O autor gravado é o verdadeiro. É anterior a esta leva.
-2. A equipe ainda pode apagar o pedido inteiro (`staff_pedido_compra_sugerido_delete`).
-3. Em `reposicao_cancelamento_pos_disparo_audit`, `executado_por` é texto do navegador; o uid real fica ao lado.
+1. **Portão pós-disparo contornável em dois passos, só pelo master** (por leitura das regras em produção em 27/12; caso não executado): quem tem `cap_compras_escrever`, que hoje exige o papel `master`, leva um pedido `disparado` a `pendente_aprovacao` por UPDATE direto e depois o cancela pela RPC normal, sem motivo nem evidência. O autor gravado é o verdadeiro. É anterior a esta leva. Não há caminho acidental pela tela: aprovar, dividir e remover itens recusam pedido já disparado, e as gravações diretas do app não mexem em `status`.
+2. **Só o master pode apagar o pedido inteiro**: apesar do nome, `staff_pedido_compra_sugerido_delete` exige `cap_compras_escrever`. O registro anterior dizia "a equipe", e estava errado.
+3. ~~Em `reposicao_cancelamento_pos_disparo_audit`, `executado_por` é texto do navegador.~~ Resolvida pela `20261226205000`: com usuário logado, o autor vem de `auth.users`.
 4. A classe ampla das "125 tabelas" com histórico reescrevível pela equipe ficou fora do escopo.
 
-Em 26/12 o Codex revisou estas correções e achou dois P1 novos nas RPCs de cancelamento, corrigidos na `20261226205000`: ver [codex-retroativo-6-migrations-2612.md](codex-retroativo-6-migrations-2612.md). As pendências 1 e 2 acima continuam abertas.
+Em 26/12 o Codex revisou estas correções e achou dois P1 novos nas RPCs de cancelamento, corrigidos na `20261226205000`: ver [codex-retroativo-6-migrations-2612.md](codex-retroativo-6-migrations-2612.md).
+
+**Decisão em 27/12:** as pendências 1 e 2 ficam sem correção, porque há um único master em produção (medido) e ele já tem a porta com evidência. Rever antes de dar o papel `master`, ou `cap_compras_escrever`, a outra pessoa.
 
 ## Lições
 
