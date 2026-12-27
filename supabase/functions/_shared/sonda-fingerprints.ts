@@ -33,7 +33,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "disparar-pedidos-aprovados": "2b2875b8c883b66c83d23128a43d0c607ca37a3eb99855cf6b1151d5c872e18e",
   "dispatch-notifications": "1128db7705fcab5998034aef7f7a3a1cebc297c65ac58894ea998892866f9cbe",
   "elevenlabs-scribe-token": "b2aade1fe56a14d70f0767e3abfe54ad3fed0608cedf22c76db74f569f2c23d9",
-  "elevenlabs-transcribe": "c61046b0523d8e2196fd8eda02e4238040180b1a14be68aab4ca5135fbcbb0e0",
+  "elevenlabs-transcribe": "367dbd6c0da898034a926109e1c8046a4c27a5ce4134f716f621cf15fa05d856",
   "email-crs-ajuste-lote": "f4654e7aebccaf73384b2a65ae1c1cb465750ffb4b0cd9c0e891cfbb9aaa49a8",
   "enviar-pedido-portal-sayerlack": "e735c3f76bd9dffb0cb26f84d3c93a436c3e4368bc6ac65a61b5a0c3f6e77f7e",
   "enviar-push": "38302707026818b24e43f4936dea80f7648c68b2c1351385c7ddd5e396bdd9d5",

@@ -25,7 +25,9 @@ export type ResultadoTranscricao =
   | ({ ok: false; falha: "vazio"; texto: string } & Extras)
   /**
    * `recusado` = 4xx (inclusive 429); `transporte` = 5xx, rede, prazo ou resposta ilegível. `status` só vem
-   * quando houve resposta HTTP de erro lida por inteiro. `detalhe` é para log, já sem a chave.
+   * quando houve resposta HTTP de erro lida por inteiro. `detalhe` vem sem a chave, mas traz o que a ElevenLabs
+   * escreveu: existe para o log que a edge do ditado já fazia. O agente NÃO deve registrá-lo nem gravá-lo
+   * (docs/lgpd/agente-pedido-whatsapp.md §7); para ele bastam `falha` e `status`.
    */
   | { ok: false; falha: "transporte" | "recusado"; detalhe: string; status?: number };
 
