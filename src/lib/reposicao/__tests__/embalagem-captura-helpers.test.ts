@@ -12,6 +12,7 @@ import {
   resumirRun,
   montarInsertPreco,
   exigirCondicao,
+  condicaoLida,
   podePersistirRun,
   escolherGrupoSpike,
   diaSaoPaulo,
@@ -399,6 +400,13 @@ describe('constantes', () => {
 });
 
 describe('item de pedido sem preço (modo sem_preco)', () => {
+  it('condição: campo vazio ou no "Selecione" é ausência, nunca texto', () => {
+    expect(condicaoLida(null)).toBeNull();
+    expect(condicaoLida('   ')).toBeNull();
+    expect(condicaoLida('Selecione uma opção')).toBeNull();
+    expect(condicaoLida('  28 /\n 35 dias ')).toBe('28 / 35 dias');
+  });
+
   const AGORA_SP = '2026-12-11T12:00:00.000Z';
   const cedo = '2026-12-11T10:00:00.000Z';
   const ok: LeituraEmbalagem = { sku_portal: 'fla.1.00l5 ', resultado: 'ok', preco: 10, fonte: 'portal_capturado_ok', detalhe: null };
