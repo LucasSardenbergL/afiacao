@@ -21,13 +21,13 @@ Provas PG17 (migration real, `LC_ALL=C` e `pt_BR.UTF-8`, sabotagem uma camada po
 
 ## Segunda leva: os P2 que o revisor adversarial deixou no #4858
 
-Duas migrations, com aplicação em produção por `bun run db:aplicar` e aprovação do founder por migration.
+Duas migrations (PR #4868), aplicadas em produção em 26/12 por `bun run db:aplicar` com aprovação do founder por migration e conferidas depois por `psql-ro`.
 
-| Ponto | Antes | Agora | Migration |
+| Ponto | Antes | Agora | Migration · recibo |
 |---|---|---|---|
-| Campos do cancelamento pós-disparo e justificativa | Graváveis por UPDATE direto da equipe; o gatilho de incidente prefere `cancelamento_pos_disparo_por` | Só na entrada em `cancelad*`; os pós-disparo, só pela porta de `corrigir_cancelamento_pos_disparo`, com autor e data do servidor | `20261226210000` |
-| Sair de cancelado e cancelar de novo | Trocava o carimbo original pelo de quem refez | Quem está logado não muda mais o status de um pedido cancelado, nem para outro `cancelad*` (`[CANCEL-SEM-VOLTA]`) | `20261226210000` |
-| Log apagado junto com o pai | `ON DELETE CASCADE` em `ai_decision_audit_log` e `order_price_history` | `ON DELETE SET NULL`: a linha do log fica, sem a referência | `20261226210100` |
+| Campos do cancelamento pós-disparo e justificativa | Graváveis por UPDATE direto da equipe; o gatilho de incidente prefere `cancelamento_pos_disparo_por` | Só na entrada em `cancelad*`; os pós-disparo, só pela porta de `corrigir_cancelamento_pos_disparo`, com autor e data do servidor | `20261226210000` · #2173 |
+| Sair de cancelado e cancelar de novo | Trocava o carimbo original pelo de quem refez | Quem está logado não muda mais o status de um pedido cancelado, nem para outro `cancelad*` (`[CANCEL-SEM-VOLTA]`) | `20261226210000` · #2173 |
+| Log apagado junto com o pai | `ON DELETE CASCADE` em `ai_decision_audit_log` e `order_price_history` | `ON DELETE SET NULL`: a linha do log fica, sem a referência | `20261226210100` · #2176 |
 
 `RESTRICT` foi descartado: `ai-ops-agent` apaga `ai_decisions` pendentes e a tela apaga `user_tools`. Provas: `db/test-pedido-sugerido-cancelamento-sem-volta.sh` e `db/test-seg-log-sobrevive-ao-pai.sh`, nos dois locales.
 
