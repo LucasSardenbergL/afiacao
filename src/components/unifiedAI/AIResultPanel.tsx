@@ -14,6 +14,7 @@ import { IdentifiedCustomerCard } from './IdentifiedCustomerCard';
 import { IdentifiedProductsList, IdentifiedServicesList } from './IdentifiedItemsLists';
 import { SuggestionsList } from './SuggestionsList';
 import { DescartadosIALista, RelatorioAdicaoLista } from './RelatorioIA';
+import { limparMensagemIA } from './helpers';
 import { type ItemPainelProduto, type ItemPainelServico, motivoBloqueio } from './correcao-painel';
 
 interface AIResultPanelProps {
@@ -94,7 +95,7 @@ export function AIResultPanel({
         </button>
       </div>
 
-      <p className="text-sm text-foreground">{aiMessage}</p>
+      <p className="text-sm text-foreground whitespace-pre-line">{limparMensagemIA(aiMessage)}</p>
 
       {relatorio && <RelatorioAdicaoLista relatorio={relatorio} />}
 

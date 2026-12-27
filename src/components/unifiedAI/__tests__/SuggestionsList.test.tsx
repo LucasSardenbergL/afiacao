@@ -34,6 +34,10 @@ describe('SuggestionsList', () => {
     );
     expect(screen.getByText('Sugestões (1)')).toBeTruthy();
     expect(screen.getByText('💡 Comprado com frequência')).toBeTruthy();
+    // Todo produto lido pela IA passa por aqui (#4413 PR 3), inclusive o certo: a lista pede conferência,
+    // não diz que a busca falhou.
+    expect(screen.getByText(/Confira produto e quantidade antes de adicionar/)).toBeTruthy();
+    expect(screen.queryByText(/Não encontrei correspondência exata/)).toBeNull();
     expect(screen.getByText('Disco')).toBeTruthy();
   });
 
