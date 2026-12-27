@@ -26,7 +26,7 @@ MIG_TRAVAS="$M/20261223210000_oportunidade_travas_embalagem_e_prazo.sql"
 MIG_RECOMPRA="$M/20261224233000_reposicao_falha_recomprada_disparo_sem_desfecho.sql"
 MIG_IMPORTA="$M/20261116130000_sayerlack_cancelado_antes_do_pedido.sql"
 MIG_PILOTO="$M/20261206180000_tint_politica_wp_pre_piloto.sql"
-TOTAL_ESPERADO=78
+TOTAL_ESPERADO=86
 
 # shellcheck disable=SC1091  # helper versionado ao lado
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -122,8 +122,16 @@ SQL
 MOTOR="SELECT 1 FROM public.gerar_pedidos_sugeridos_ciclo('OBEN', CURRENT_DATE);"
 OPORT="SELECT 2 FROM public.gerar_pedidos_oportunidade_ciclo('OBEN', CURRENT_DATE);"
 CLAIM="SELECT COALESCE(string_agg(id::text,','),'nenhum') FROM public.envio_portal_claim_ids(ARRAY[700]::bigint[]);"
+# O reagrupamento pega a trava e depois a linha; o reenvio, a linha e depois a trava.
+cruzada() {
+  local a; P -At -v VERBOSITY=verbose -c "BEGIN; SELECT pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:oben')); SELECT pg_sleep(1.5); SELECT 'linha' FROM public.pedido_compra_sugerido WHERE id=700 FOR UPDATE; COMMIT;" >"$TMPD/a.out" 2>&1 & a=$!
+  for _ in $(seq 1 100); do [ "$(P -Atc "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted")" = 0 ] || break; sleep 0.05; done
+  P -At -v VERBOSITY=verbose -c "$LIBERA" >"$TMPD/b.out" 2>&1 || true; wait "$a" || true
+  if grep -q 40P01 "$TMPD/a.out" "$TMPD/b.out"; then echo "40P01"; else grep -oE '^linha$' "$TMPD/a.out" || echo "INFRA"; fi
+}
 LOTE="SELECT COALESCE(string_agg(id::text,','),'nenhum') FROM public.envio_portal_lock_candidatos(5);"
-LIBERA="UPDATE public.pedido_compra_sugerido SET status_envio_portal='pendente_envio_portal', portal_tentativas=0 WHERE id=700 RETURNING 'liberado';"
+SISTEMA="UPDATE public.pedido_compra_sugerido SET status_envio_portal='pendente_envio_portal', portal_tentativas=0 WHERE id=700 RETURNING 'liberado';"
+LIBERA="SET request.jwt.claim.sub='00000000-0000-0000-0000-000000000001'; UPDATE public.pedido_compra_sugerido SET status_envio_portal='pendente_envio_portal', portal_tentativas=0 WHERE id=700 RETURNING 'liberado';"
 IMPORTA="SELECT public.sayerlack_importar_pedido_portal('600600', CURRENT_DATE, 100, '[{\"sku_portal\":\"X\",\"qtde_portal\":1,\"valor_mercadoria\":100}]'::jsonb, NULL, '30 DIAS', now())->>'pedido_id';"
 novos() { P -Atc "SELECT COALESCE(sum(i.qtde_final),0)::int FROM public.pedido_compra_item i JOIN public.pedido_compra_sugerido s ON s.id=i.pedido_id WHERE s.id>1000 AND s.status NOT LIKE 'cancelado%';"; }
 npeds() { P -Atc "SELECT count(*) FROM public.pedido_compra_sugerido WHERE id>1000;"; }
@@ -173,6 +181,13 @@ caso() {
     U2) cena aprovado_aguardando_disparo erro_nao_retentavel $A $A; echo "$(tenta "$LIBERA") $(estado)" ;;
     U3) cena aprovado_aguardando_disparo erro_nao_retentavel $A $A; P -Atc "$MOTOR" >/dev/null; P -q -c "UPDATE public.pedido_compra_sugerido SET status='cancelado' WHERE id>1000" >/dev/null; tenta "$LIBERA" ;;
     U4) cena aprovado_aguardando_disparo erro_nao_retentavel $A $A; P -Atc "$LIBERA" >/dev/null; P -Atc "$MOTOR" >/dev/null; P -Atc "SELECT bloqueado FROM public.reposicao_falha_recomprada(ARRAY[700]::bigint[])" ;;
+    R1) cena aprovado_aguardando_disparo erro_nao_retentavel $A $A; P -Atc "$MOTOR" >/dev/null
+        P -q -c "UPDATE public.sku_parametros SET sku_descricao='SENHA' WHERE sku_codigo_omie=$Z; $SISTEMA" >/dev/null 2>&1 || true
+        echo "$(P -Atc "SELECT sku_descricao FROM public.sku_parametros WHERE sku_codigo_omie=$Z") $(estado)"
+        P -q -c "UPDATE public.sku_parametros SET sku_descricao='VERNIZ' WHERE sku_codigo_omie=$Z" ;;
+    R2) cena aprovado_aguardando_disparo erro_nao_retentavel $A $A; echo "$(tenta "$SISTEMA") $(estado)" ;;
+    R3) cena aprovado_aguardando_disparo erro_nao_retentavel $A $A; echo "$(dupla "$MOTOR" "$SISTEMA" ate_o_fim)$(estado)" ;;
+    R4) cena aprovado_aguardando_disparo erro_nao_retentavel $A $A; cruzada ;;
     C1) cena falha_envio erro_retentavel $A $A 10; echo "$(dupla "$MOTOR" "$CLAIM") $(novos) $(estado)" ;;
     C2) cena falha_envio erro_retentavel $A $A 10; echo "$(dupla "$CLAIM" "$MOTOR") $(novos) $(estado)" ;;
     C3) cena falha_envio erro_retentavel $A $A 10; echo "$(dupla "$OPORT" "$CLAIM") $(novos) $(estado)" ;;
@@ -227,6 +242,10 @@ eq U1 "recusado e recomprado: reenvio não sai, estado fica" "$(caso U1)" "14 RE
 eq U2 "recusado sem recompra: reenvio sai" "$(caso U2)" "liberado pendente_envio_portal"
 eq U3 "recompra cancelada libera o reenvio" "$(caso U3)" "liberado"
 eq U4 "depois de liberado, compra nova não o trava" "$(caso U4)" "f"
+eq R1 "troca de senha: o pedido recomprado fica, o resto grava" "$(caso R1)" "SENHA erro_nao_retentavel"
+eq R2 "troca de senha: o não recomprado volta à fila" "$(caso R2)" "liberado pendente_envio_portal"
+eq R3 "troca de senha com o gerador ocupado: não falha" "$(caso R3)" "erro_nao_retentavel"
+eq R4 "reenvio e reagrupamento juntos: sem travamento mútuo" "$(caso R4)" "linha"
 eq C1 "motor primeiro: envio recusado" "$(caso C1)" "nenhum 14 erro_retentavel"
 eq C2 "envio primeiro: motor não compra" "$(caso C2)" "1 0 enviando_portal"
 eq C3 "oportunidade primeiro: envio recusado" "$(caso C3)" "nenhum 30 erro_retentavel"
@@ -235,7 +254,7 @@ eq C5 "oportunidade primeiro: lote recusado" "$(caso C5)" "nenhum 30 erro_retent
 eq C6 "lote primeiro: oportunidade não compra" "$(caso C6)" "2 0 enviando_portal"
 eq C7 "motor e oportunidade juntos: um pedido" "$(caso C7)" "2 1"
 eq C8 "oportunidade e motor juntos: um pedido" "$(caso C8)" "1 1"
-eq C9 "motor primeiro: reenvio do recusado espera e não sai" "$(caso C9)" "REENVIO-RECOMPRADO erro_nao_retentavel"
+eq C9 "motor primeiro: reenvio do recusado espera e não sai" "$(caso C9)" "55P03 erro_nao_retentavel"
 eq T1 "gerador demorado: erro, nada reservado" "$(caso T1)" "55P03 erro_retentavel"
 eq I1 "importação em curso: a reserva espera e desiste" "$(caso I1)" "55P03 erro_retentavel"
 eq I2 "gerador em curso: a importação recusa com aviso próprio" "$(caso I2)" "IP008"
@@ -268,7 +287,9 @@ sabota S6 $EV "AND p.status_envio_portal IN ('enviando_portal', 'indeterminado_r
 sabota S7 $OP "AND NOT (voeh.sku_codigo_omie::text = ANY (v_em_envio))" "" O1 "30" O2 "30"
 sabota S8 $OP "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(p_empresa)));" "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_oportunidade_ciclo:' || lower(p_empresa)));" C7 "2 2" O1 "0"
 sabota S9 reposicao_falha_recomprada "OR (f.status = 'aprovado_aguardando_disparo' AND f.status_envio_portal = 'erro_nao_retentavel')" "" U1 "14 liberado pendente_envio_portal" C1 "nenhum 14 erro_retentavel"
-sabota S10 reposicao__veta_reenvio_recomprado "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(OLD.empresa)));" "" C9 "liberado pendente_envio_portal" U1 "14 REENVIO-RECOMPRADO erro_nao_retentavel"
+sabota S10 reposicao__veta_reenvio_recomprado "v_livre := pg_try_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(OLD.empresa)));" "v_livre := true;" C9 "liberado pendente_envio_portal" U1 "14 REENVIO-RECOMPRADO erro_nao_retentavel"
+sabota S18 reposicao__veta_reenvio_recomprado "auth.uid() IS NULL AND (" "false AND (" R1 "VERNIZ erro_nao_retentavel" R2 "liberado pendente_envio_portal"
+sabota S19 reposicao__veta_reenvio_recomprado "v_livre := pg_try_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(OLD.empresa)));" "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(OLD.empresa))); v_livre := true;" R4 "40P01" U1 "14 REENVIO-RECOMPRADO erro_nao_retentavel"
 sabota S11 sayerlack_importar_pedido_portal "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:oben'));" "" I1 "700 enviando_portal" I3 "600"
 sabota S12 envio_portal_claim_ids "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:oben'));" "" C3 "700 30 enviando_portal" M1 "0 810001=pedido_em_envio_portal"
 sabota S13 envio_portal_lock_candidatos "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:oben'));" "" C5 "700 30 enviando_portal" C3 "nenhum 30 erro_retentavel"

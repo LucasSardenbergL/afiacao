@@ -119,14 +119,30 @@ CREATE OR REPLACE FUNCTION public.reposicao__veta_reenvio_recomprado()
  RETURNS trigger
  LANGUAGE plpgsql
  SET search_path TO 'public', 'pg_temp'
- SET lock_timeout TO '5s'
 AS $function$
 DECLARE
   v_novos bigint[];
+  v_livre boolean := false;
 BEGIN
-  -- Espera o gerador que estiver rodando: ele decide sem contar este pedido, e a compra dele só aparece depois.
-  PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(OLD.empresa)));
-  SELECT r.pedidos_novos INTO v_novos FROM public.reposicao_falha_recomprada(ARRAY[OLD.id]) r WHERE r.bloqueado;
+  -- Espera o gerador que estiver rodando: ele decide sem contar este pedido, e a compra dele só aparece depois. Tenta por
+  -- até 3 s em vez de entrar na fila da trava: esta linha já está presa, e o reagrupamento pega a trava antes da linha (40P01).
+  FOR i IN 1..30 LOOP
+    v_livre := pg_try_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(OLD.empresa)));
+    EXIT WHEN v_livre;
+    PERFORM pg_sleep(0.1);
+  END LOOP;
+  IF v_livre THEN
+    SELECT r.pedidos_novos INTO v_novos FROM public.reposicao_falha_recomprada(ARRAY[OLD.id]) r WHERE r.bloqueado;
+  END IF;
+  -- Sem usuário é o sistema (troca de senha do portal): recusar a linha, nunca a transação. O erro desfaria a senha que já
+  -- mudou no portal. O pedido segue recusado, e o reenvio à mão continua possível.
+  IF auth.uid() IS NULL AND (NOT v_livre OR v_novos IS NOT NULL) THEN
+    RAISE WARNING '[REENVIO-NAO-LIBERADO] pedido #% segue recusado (recomprado em: %; gerador ocupado: %)', OLD.id, COALESCE(array_to_string(v_novos, ', #'), '-'), NOT v_livre;
+    RETURN NULL;
+  END IF;
+  IF NOT v_livre THEN
+    RAISE EXCEPTION 'O sistema está gerando pedidos agora. Tente reenviar o pedido #% em um minuto.', OLD.id USING ERRCODE = '55P03';
+  END IF;
   IF v_novos IS NOT NULL THEN
     RAISE EXCEPTION '[REENVIO-RECOMPRADO] os itens do pedido #% já estão no pedido mais novo #%: reenviar compraria em dobro. Cancele um dos dois antes.',
       OLD.id, array_to_string(v_novos, ', #') USING ERRCODE = 'P0001';
@@ -2018,7 +2034,7 @@ AS $function$
       JOIN public.pedido_compra_item i ON i.pedido_id = p.id
      WHERE p.empresa = p_empresa
        -- os dois últimos: a fábrica pode ter recebido e ninguém confirmou (regra do Lucas, 2026-12-27). Segura até
-       -- conciliar (vira sucesso_portal com protocolo e conta como a caminho) ou cancelar.
+       -- conciliar (vira sucesso_portal com protocolo e conta como a caminho). cancelar_pedido_sugerido recusa este estado.
        AND p.status_envio_portal IN ('enviando_portal', 'indeterminado_requer_conciliacao', 'aceito_portal_sem_protocolo')
        AND p.status NOT IN ('cancelado', 'expirado_sem_aprovacao')
        -- com nº no Omie o portal já respondeu e o pedido está no pendente do Omie
@@ -2048,7 +2064,7 @@ $function$;
 REVOKE ALL ON FUNCTION public.reposicao_skus_em_envio(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.reposicao_skus_em_envio(text) TO authenticated, service_role;
 COMMENT ON FUNCTION public.reposicao_skus_em_envio(text) IS
-  'SKUs que não podem ser comprados agora: os do pedido que está sendo digitado no portal ou cujo resultado lá é incerto (até conciliar ou cancelar), os códigos que os substituem (ou substituíram) e as embalagens do mesmo grupo. Lida pelos dois geradores depois da trava.';
+  'SKUs que não podem ser comprados agora: os do pedido que está sendo digitado no portal ou cujo resultado lá é incerto (até conciliar), os códigos que os substituem (ou substituíram) e as embalagens do mesmo grupo. Lida pelos dois geradores depois da trava.';
 
 -- PÓS do bloqueio no motor, autocontida: lê os SKUs em envio e o resultado chega ao suprimido, no CÓDIGO.
 DO $pos_bq$

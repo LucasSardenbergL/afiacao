@@ -1215,7 +1215,7 @@ AS $function$
       JOIN public.pedido_compra_item i ON i.pedido_id = p.id
      WHERE p.empresa = p_empresa
        -- os dois últimos: a fábrica pode ter recebido e ninguém confirmou (regra do Lucas, 2026-12-27). Segura até
-       -- conciliar (vira sucesso_portal com protocolo e conta como a caminho) ou cancelar.
+       -- conciliar (vira sucesso_portal com protocolo e conta como a caminho). cancelar_pedido_sugerido recusa este estado.
        AND p.status_envio_portal IN ('enviando_portal', 'indeterminado_requer_conciliacao', 'aceito_portal_sem_protocolo')
        AND p.status NOT IN ('cancelado', 'expirado_sem_aprovacao')
        -- com nº no Omie o portal já respondeu e o pedido está no pendente do Omie
@@ -1245,7 +1245,7 @@ $function$;
 REVOKE ALL ON FUNCTION public.reposicao_skus_em_envio(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.reposicao_skus_em_envio(text) TO authenticated, service_role;
 COMMENT ON FUNCTION public.reposicao_skus_em_envio(text) IS
-  'SKUs que não podem ser comprados agora: os do pedido que está sendo digitado no portal ou cujo resultado lá é incerto (até conciliar ou cancelar), os códigos que os substituem (ou substituíram) e as embalagens do mesmo grupo. Lida pelos dois geradores depois da trava.';
+  'SKUs que não podem ser comprados agora: os do pedido que está sendo digitado no portal ou cujo resultado lá é incerto (até conciliar), os códigos que os substituem (ou substituíram) e as embalagens do mesmo grupo. Lida pelos dois geradores depois da trava.';
 
 -- PÓS do bloqueio no motor, autocontida: lê os SKUs em envio e o resultado chega ao suprimido, no CÓDIGO.
 DO $pos_bq$
