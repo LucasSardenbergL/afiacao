@@ -7,7 +7,7 @@
 // Precisão > recall: só separa com casamento 1:1 inequívoco. Qualquer dúvida mantém o título INTEIRO em
 // `fora_dre` (provisório), com o motivo contado em detalhamento.parcelas_divida. Nunca estima.
 
-import { exigirLinhas } from "../_shared/leitura-critica.ts";
+import { exigirLeitura, exigirLinhas } from "../_shared/leitura-critica.ts";
 import { type BancoTitulos, paginarComTeto } from "./titulos-dre.ts";
 
 /**
@@ -204,7 +204,18 @@ export async function carregarAberturas(db: BancoTitulos, company: string): Prom
     await db.from<Record<string, unknown>>("fin_ic_contrapartes").select("omie_codigo_cliente").eq("empresa", company),
     `fin_ic_contrapartes ${company}`,
   );
-  const fornecedoresDoGrupo = new Set(doGrupo.map((g) => String(g.omie_codigo_cliente)));
+  // União com o mapa por documento: a tabela acima só recebe um cadastro novo quando a conciliação roda.
+  const cnpjs = exigirLinhas(
+    await db.from<Record<string, unknown>>("company_cnpjs").select("company, cnpj_normalized"),
+    "company_cnpjs",
+  ).filter((c) => c.company !== company).map((c) => c.cnpj_normalized);
+  const porDocumento = exigirLeitura(
+    await db.from<Record<string, unknown>>("omie_customer_account_map").select("omie_codigo_cliente")
+      .eq("account", company).eq("source", "document").in("evidence_document_normalized", cnpjs),
+    `omie_customer_account_map ${company}`,
+  );
+  if (porDocumento === null) throw new Error(`omie_customer_account_map ${company}: leitura sem dados — DRE não é gravado.`);
+  const fornecedoresDoGrupo = new Set([...doGrupo, ...porDocumento].map((g) => String(g.omie_codigo_cliente)));
 
   const brutos = await paginarComTeto(
     db, "fin_contas_pagar",

@@ -35,6 +35,10 @@ function banco(o: { dividas?: Linha[]; parcelas?: Linha[]; titulos?: Linha[]; ba
       if (url.searchParams.get("id")?.startsWith("gt.")) return json([]);
       if (tabela === "fin_dividas") return json(o.dividas ?? [{ id: "d-1", cp_inclusion_status: "nao_sei" }]);
       if (tabela === "fin_ic_contrapartes") return json([{ omie_codigo_cliente: 77 }]);
+      if (tabela === "company_cnpjs") return json([{ company: "oben", cnpj_normalized: "1" }, { company: "colacor", cnpj_normalized: "2" }]);
+      if (tabela === "omie_customer_account_map") {
+        return json(url.searchParams.get("evidence_document_normalized") === "in.(2)" ? [{ omie_codigo_cliente: 88 }] : []);
+      }
       if (tabela === "fin_movimentacoes" && url.searchParams.get("categoria_descricao") === "eq.CONTA_CORRENTE_PAG") {
         return json(o.baixas ?? [baixa()]);
       }
@@ -136,6 +140,7 @@ for (const [caso, dados, motivo] of PENDENTES_CAIXA) {
 const PENDENTES_COMPETENCIA: Array<[string, Parameters<typeof banco>[0], string]> = [
   ["título ausente do Omie", { titulos: [titulo({ ausente_omie_desde: "2026-04-01" })] }, "titulo_ausente_no_omie"],
   ["fornecedor é empresa do grupo", { titulos: [titulo({ omie_codigo_cliente_fornecedor: 77 })] }, "emprestimo_entre_empresas"],
+  ["empresa do grupo só no mapa por documento", { titulos: [titulo({ omie_codigo_cliente_fornecedor: 88 })] }, "emprestimo_entre_empresas"],
   ["fornecedor sem código", { titulos: [titulo({ omie_codigo_cliente_fornecedor: null })] }, "fornecedor_desconhecido"],
   ["dívida declarada fora do contas a pagar", { dividas: [{ id: "d-1", cp_inclusion_status: "nao" }] }, "divida_fora_do_cp"],
 ];
@@ -149,7 +154,7 @@ for (const [caso, dados, motivo] of PENDENTES_COMPETENCIA) {
   });
 }
 
-for (const falha of ["fin_dividas", "fin_divida_parcelas", "fin_ic_contrapartes"]) {
+for (const falha of ["fin_dividas", "fin_divida_parcelas", "fin_ic_contrapartes", "company_cnpjs", "omie_customer_account_map"]) {
   Deno.test(`handler: falha ao ler ${falha} não grava DRE como se não houvesse cadastro`, async () => {
     const b = banco({ falha });
     igual((await calcular("competencia")) >= 500, true, "status de erro");
