@@ -576,7 +576,7 @@ export const GOLDEN: { partes: Record<string, unknown>; casos: Record<string, un
    ],
    "corpo": {
     "canary": true,
-    "contrato": "ia-nao-precifica-v3",
+    "contrato": "ia-nao-precifica-v4",
     "precos_na_saida": 0,
     "itens_na_saida": 2,
     "ok": true
