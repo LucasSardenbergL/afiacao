@@ -1,0 +1,4 @@
+# Pendência 4 do #4858 (20261226220000): sync_reprocess_log, sku_leadtime_history, health_score_history,
+# priority_score_log e omie_webhook_events só são gravadas pelo servidor; quem lia continua lendo. 120 casos por rodada
+# (5 tabelas x 6 papéis x 4 operações); 5 recusas de PRE/PÓS; 8 sabotagens com controle na mesma rodada.
+db/test-seg-historicos-so-servidor.sh 16
