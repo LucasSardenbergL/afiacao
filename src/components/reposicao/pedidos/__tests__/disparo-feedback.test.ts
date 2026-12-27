@@ -82,6 +82,26 @@ describe('interpretarRespostaDisparo — desfechos da edge v1.18', () => {
     expect(r.message).toContain('não foi disparado nesta tentativa');
   });
 
+  it('nao_disparados: mostra o motivo que a edge mandou', () => {
+    const r = interpretarRespostaDisparo({ nao_disparados: 1, motivos_nao_disparados: ['O portal não reservou este pedido.'] }, 43);
+    expect(r).toEqual({ tone: 'warning', message: 'Pedido #43: não foi disparado nesta tentativa. O portal não reservou este pedido.' });
+  });
+
+  it.each([
+    ['em envio ao portal', { aguardando_portal_sayerlack: 1 }],
+    ['já registrada no Omie', { disparados: 1 }],
+  ])('pedido dividido: a parte %s não esconde a que não saiu', (_n, saiu) => {
+    const r = interpretarRespostaDisparo({ ...saiu, nao_disparados: 1, motivos_nao_disparados: ['Motivo X.'] }, 43);
+    expect(r.tone).toBe('warning');
+    expect(r.message).toContain('1 parte(s) enviada(s) ou em envio, 1 não disparada(s)');
+    expect(r.message).toContain('Motivo X.');
+  });
+
+  it('não disparado com falha junto é erro; recompra continua com a mensagem dela', () => {
+    expect(interpretarRespostaDisparo({ nao_disparados: 1, falhas: 1 }, 43).tone).toBe('error');
+    expect(interpretarRespostaDisparo({ nao_disparados: 1, recomprado_em_outro_pedido: 1, pedidos_novos: [777] }, 43).message).toContain('compraria em dobro');
+  });
+
   it('bundle velho (sem os campos novos) mantém o comportamento anterior', () => {
     expect(interpretarRespostaDisparo({ disparados: 0, falhas: 0 }, 44).tone).toBe('info');
   });

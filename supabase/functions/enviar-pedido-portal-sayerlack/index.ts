@@ -2259,10 +2259,24 @@ async function processarPedido(
     return await recusarPreBrowserless("fator_conversao_invalido", e, { sku: e.sku });
   }
 
-  // 4. Marcar como enviando
-  await supabase.from("pedido_compra_sugerido").update({
-    status_envio_portal: "enviando_portal",
-  }).eq("id", pedido.id);
+  // 4. Última conferência antes do efeito externo: só envia se o pedido ainda é o que este run reservou. Entre a reserva e aqui o watchdog
+  // pode tê-lo dado como incerto e o master declarado "a fábrica não recebeu": enviar agora compraria o item em dobro. O UPDATE não muda
+  // nada; ele confere e trava a linha numa instrução só.
+  const { data: aindaReservado, error: reservaErr } = await supabase.from("pedido_compra_sugerido")
+    .update({ status_envio_portal: "enviando_portal" })
+    .eq("id", pedido.id)
+    .eq("status_envio_portal", "enviando_portal")
+    .in("status", ["aprovado_aguardando_disparo", "disparado", "falha_envio"])
+    .select("id");
+  if (reservaErr) return await falharTransientePreBrowserless("reserva_nao_conferida", reservaErr.message);
+  if (!aindaReservado || aindaReservado.length === 0) {
+    // Sem gravar nada: o estado é de quem mudou o pedido.
+    result.status_final = "reserva_perdida";
+    result.erro = "o pedido mudou de estado depois da reserva; nada foi enviado ao portal";
+    result.duracao_ms = Date.now() - t0;
+    console.warn(`[envio-portal] Pedido #${pedido.id}: ${result.erro}`);
+    return result;
+  }
   console.log(`[envio-portal] Pedido #${pedido.id}: ${result.status_inicial} -> enviando_portal (locked)`);
   console.log(`[envio-portal] Pedido #${pedido.id}: chamando Browserless... (${itemsPortal.length} SKUs)`);
 

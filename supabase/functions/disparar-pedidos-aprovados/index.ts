@@ -1427,7 +1427,7 @@ async function processarPedido(
               fornecedor_notificado: false,
               mensagem: `Envio ao portal Sayerlack em estado '${portal.status}' — requer conciliacao manual antes de registrar no Omie.`,
             },
-            atualizado_em: new Date().toISOString(),
+            // Sem `atualizado_em`: é o relógio dos 15 min de "a fábrica não recebeu", e quem mexeu aqui não foi o robô.
           })
           .eq("id", pedido.id);
         result.status_final = "portal_requer_conciliacao";
@@ -2587,6 +2587,8 @@ Deno.serve(async (req: Request) => {
         // `disparado_sem_registro` (PO real no Omie sem registro local) chegava ao caller como
         // disparados=0/falhas=0 → "nada a disparar", e o lote contava como disparado.
         nao_disparados: naoDisparados,
+        // v1.27: por que não saíram, sem repetir (as partes de um pedido dividido costumam ter o mesmo motivo).
+        motivos_nao_disparados: [...new Set(resultados.filter((r) => r.status_final === "nao_disparado").map((r) => r.aviso ?? r.erro).filter((m) => !!m))],
         disparados_sem_registro: semRegistro,
         // v1.19: PO lançado à mão no Omie com o contrato do portal — o disparo NÃO criou outro.
         po_manual_no_omie: poManualNoOmie,

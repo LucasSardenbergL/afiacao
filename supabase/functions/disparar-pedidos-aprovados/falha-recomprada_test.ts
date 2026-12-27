@@ -285,6 +285,8 @@ teste("v1.26: reserva vazia sem recompra = não disparado, sem gravar 'envio ini
   igual(naoIniciou(await comPortal({ accepted: true, pedido_ids: [999] })), [0, 1, 0], "reservou OUTRO pedido");
   igual(naoIniciou(await comPortal({ accepted: true })), [0, 1, 0], "sem a lista não há prova");
   igual(portal, 1, "o portal foi chamado uma vez em cada");
+  const motivos = (await comPortal({ accepted: false, pedido_ids: [] })).corpo.motivos_nao_disparados as string[];
+  igual([motivos.length, motivos[0].startsWith("O portal não reservou este pedido")], [1, true], "a tela recebe o motivo");
 });
 
 teste("v1.26: reserva vazia porque recompraram no meio = diz qual pedido recomprou", async () => {
@@ -311,6 +313,13 @@ teste("v1.26: outro disparo reservou primeiro = envio em curso, sem problema e s
 teste("v1.26: clique em pedido já em envio não renova o relógio do watchdog", async () => {
   const s = await ateOFim(livre, { ...SAYERLACK, status_envio_portal: "enviando_portal" });
   igual([...naoIniciou(s), portal], [1, 0, 0, 0], "em curso, sem PATCH e sem chamar o portal");
+});
+
+teste("v1.27: clique em pedido com resultado incerto registra o motivo e não renova o relógio dos 15 min", async () => {
+  for (const status_envio_portal of ["indeterminado_requer_conciliacao", "aceito_portal_sem_protocolo"]) {
+    const s = await ateOFim(livre, { ...SAYERLACK, status_envio_portal });
+    igual([portal, s.patch.canal_usado, "atualizado_em" in s.patch], [0, "portal_sayerlack", false], status_envio_portal);
+  }
 });
 
 teste("v1.26 CONTROLE: com o próprio pedido reservado, o envio é registrado", async () => {

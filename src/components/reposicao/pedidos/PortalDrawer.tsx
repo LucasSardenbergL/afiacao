@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import { mensagemDoErroEdge } from '@/lib/invoke-function';
 import { AvisoSoMaster } from '@/components/reposicao/AvisoSoMaster';
 import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import { Button } from '@/components/ui/button';
@@ -114,7 +115,8 @@ export function PortalDrawer({
       const { data, error } = await supabase.functions.invoke('conciliar-pedido-portal', {
         body: { pedido_id: pedido.id, protocolo },
       });
-      if (error) throw error;
+      // A recusa da edge (409: o pedido mudou de estado) vem em português no corpo; a mensagem do supabase-js é genérica e em inglês.
+      if (error) throw new Error((await mensagemDoErroEdge(error)) ?? 'sem resposta do servidor. Reabra o pedido e confira antes de repetir');
       return { data, protocolo };
     },
     onSuccess: (res) => {
@@ -140,7 +142,11 @@ export function PortalDrawer({
       invalidate();
       onOpenChange(false);
     },
-    onError: (e: Error) => toast.error(`Falha ao conciliar: ${e.message}`),
+    onError: (e: Error) => {
+      toast.error(`Falha ao conciliar: ${e.message}`);
+      // A recusa costuma ser pedido que mudou: sem reler, a tela segue oferecendo a ação que acabou de ser negada.
+      invalidate();
+    },
   });
 
   if (!pedido) return null;
@@ -265,7 +271,8 @@ export function PortalDrawer({
               Conciliar manualmente
             </Button>
           )}
-          {acao.kind === 'conciliar' && podeEscrever && (
+          {/* Só no resultado incerto: se o portal aceitou o pedido, a fábrica recebeu, e cancelar compraria em dobro. */}
+          {status === 'indeterminado_requer_conciliacao' && podeEscrever && (
             <NaoRecebidoPortal
               pedidoId={pedido.id}
               estadoVisto={status}
