@@ -62,6 +62,7 @@ describe('lerRespostaBusca', () => {
   });
   it('recusa conhecida vira frase; resposta vazia não vira sucesso', () => {
     expect(() => lerRespostaBusca({ ok: false, motivo: 'envio_em_curso' })).toThrow('sendo enviado ao portal');
+    expect(() => lerRespostaBusca({ ok: false, motivo: 'portal_fechado' })).toThrow('segunda 6h');
     expect(() => lerRespostaBusca(null)).toThrow('não rodou');
   });
 });
