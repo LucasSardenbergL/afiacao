@@ -550,7 +550,7 @@ case "$RES" in
 esac
 
 # ── prova pelo ar (prazo por RELÓGIO decorrido, não por contagem de sleep) ───────────────────────────
-PASSO=${LV_PASSO_AR:-20}; INI_AR=$(date +%s); AR_AGORA=
+PASSO=${LV_PASSO_AR:-20}; INI_AR=$(date +%s); AR_AGORA=; DEV_VISTO=; DEV_ANTES=
 while [ $(( $(date +%s) - INI_AR )) -lt "$ESPERA_AR" ]; do
   sleep "$PASSO"
   julgar
@@ -558,13 +558,27 @@ while [ $(( $(date +%s) - INI_AR )) -lt "$ESPERA_AR" ]; do
   # carimbo que o clone não conhece (merge entrou depois do fetch — Codex PR3 #6): o curto cru vale como ar
   [ -n "$AR_AGORA" ] || AR_AGORA=$(sed -n 's/^CARIMBO_NAO_RESOLVE: *\([0-9a-f]\{7,40\}\).*/\1/p' "$EST/julgar.txt" | head -1)
   [ -n "$AR_AGORA" ] && [ "$AR_AGORA" != "$AR_ANTES" ] && break
+  # Build NOVO sem commit: o git falhou no builder do Lovable e o bundle saiu com `__BUILD_SHA__="dev"` (27/12,
+  # d3facf3d; era a causa de 37 dos 56 FALHOU "o ar segue em X", que era falso). Antes do deploy o ar tinha
+  # carimbo, então este entry é outro build. 2 leituras seguidas do MESMO entry, e sai: não é falha (não debita
+  # tentativa) e a intenção acabou. O próximo tick decide do ar-ultimo com o gate inteiro e republica. Se vier
+  # `dev` de novo, AR_ANTES está vazio e vale o caminho de falha com backoff — nunca um laço de Publish.
+  DEV_ANTES=$DEV_VISTO
+  DEV_VISTO=$(sed -n 's/^  motivo: CARIMBO_INVALIDO: 0 carimbos em \([^ ]*\) (visto: __BUILD_SHA__=dev.*/\1/p' "$EST/julgar.txt" | head -1)
+  if [ -n "$AR_ANTES" ] && [ -n "$DEV_VISTO" ] && [ "$DEV_VISTO" = "$DEV_ANTES" ]; then
+    rm -f "$EST/intencao"; grava "$EST/carimbo-invalido" "$(( ${LV_CARIMBO_TICKS:-5} - 1 ))"
+    log "NO_AR_SEM_CARIMBO ${HEAD_SHA:0:8} em $(( $(date +%s) - INI_AR ))s: $(sed -n 's/^  motivo: //p' "$EST/julgar.txt" | head -1) — republico no próximo tick"
+    exit 0
+  fi
 done
 t=$(( $(date +%s) - INI_AR ))
 if [ "$(veredito)" = JA_NO_AR ]; then
   rm -f "$EST/tentativa" "$EST/intencao"; grava "$EST/ar-ultimo" "$HEAD_SHA"; log "PUBLICADO ${HEAD_SHA:0:8} — provado pelo ar em ${t}s"; exit 0
 fi
 if [ -z "$AR_AGORA" ] || [ "$AR_AGORA" = "$AR_ANTES" ]; then
-  falhou "deploy disparado, mas o ar segue em $AR_ANTES após ${t}s"; exit 0   # intenção fica: o ar reconcilia
+  if [ -n "$AR_ANTES" ]; then falhou "deploy disparado, mas o ar segue em $AR_ANTES após ${t}s"
+  else falhou "deploy disparado, mas o ar segue sem carimbo após ${t}s"; fi
+  exit 0   # intenção fica: o ar reconcilia
 fi
 # ── o ar MUDOU, mas não para a main: reconciliar o SHA que entrou (PR 3, Codex #9) ─────────────────────
 rm -f "$EST/tentativa" "$EST/intencao"

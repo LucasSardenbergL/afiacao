@@ -127,8 +127,9 @@ api() {
 
 # sha_no_ar → ecoa o SHA COMPLETO que o ar serve; rc≠0 com o motivo no stdout
 sha_no_ar() {
-  local entry corpo curtos n visto
-  entry=$(curl -fsS --max-time 20 "$APP/" 2>/dev/null | grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' | head -1)
+  local html entry corpo curtos n visto git_falha
+  html=$(curl -fsS --max-time 20 "$APP/" 2>/dev/null)
+  entry=$(printf '%s' "$html" | grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' | head -1)
   [ -n "$entry" ] || { echo "SITE_FORA: $APP sem /assets/index-*.js"; return 1; }
   corpo=$(curl -fsS --max-time 30 "$APP$entry" 2>/dev/null) || { echo "ENTRY_NAO_BAIXOU: $entry"; return 1; }
   curtos=$(printf '%s' "$corpo" | grep -oE '__BUILD_SHA__="[0-9a-f]{7,40}"' | grep -oE '[0-9a-f]{7,40}' | sort -u)
@@ -136,7 +137,9 @@ sha_no_ar() {
   # o que o bundle TRAZ no lugar (rodada 2, B1): sem isto o log de 27/11 só dizia "0 carimbos" e o asset sumiu (404)
   if [ "$n" != 1 ]; then
     visto=$(printf '%s' "$corpo" | grep -oE '__BUILD_SHA__.{0,24}' | head -2 | tr '\n' ' ' | tr -d '"' | cut -c1-80)
-    echo "CARIMBO_INVALIDO: $n carimbos em $entry (visto: ${visto:-nenhum __BUILD_SHA__})"; return 1
+    # por que o git falhou no builder (vite.config, meta `app-commit-falha`): o build ruim some do ar em minutos
+    git_falha=$(printf '%s' "$html" | grep -oE '<meta name="app-commit-falha" content="[a-z0-9/-]{1,60}"' | head -1 | sed 's/.*content="//; s/"$//')
+    echo "CARIMBO_INVALIDO: $n carimbos em $entry (visto: ${visto:-nenhum __BUILD_SHA__}${git_falha:+, git: $git_falha})"; return 1
   fi
   git rev-parse --verify --quiet "$curtos^{commit}" 2>/dev/null || { echo "CARIMBO_NAO_RESOLVE: $curtos"; return 1; }
 }
