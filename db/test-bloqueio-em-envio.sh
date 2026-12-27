@@ -26,7 +26,7 @@ MIG_TRAVAS="$M/20261223210000_oportunidade_travas_embalagem_e_prazo.sql"
 MIG_RECOMPRA="$M/20261224233000_reposicao_falha_recomprada_disparo_sem_desfecho.sql"
 MIG_IMPORTA="$M/20261116130000_sayerlack_cancelado_antes_do_pedido.sql"
 MIG_PILOTO="$M/20261206180000_tint_politica_wp_pre_piloto.sql"
-TOTAL_ESPERADO=70
+TOTAL_ESPERADO=78
 
 # shellcheck disable=SC1091  # helper versionado ao lado
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -161,6 +161,10 @@ caso() {
     M7) cena falha_envio enviando_portal $A $A 1 4321; roda "$MOTOR" ;;
     M8) cena cancelado enviando_portal $A $A; roda "$MOTOR" ;;
     M9) cena aprovado_aguardando_disparo enviando_portal $A $A; roda "$MOTOR" ;;
+    M10) cena falha_envio indeterminado_requer_conciliacao $A $A; echo "$(roda "$MOTOR") $(registro)" ;;
+    M11) cena falha_envio aceito_portal_sem_protocolo $A $A; echo "$(roda "$MOTOR") $(registro)" ;;
+    M12) cena cancelado indeterminado_requer_conciliacao $A $A; roda "$MOTOR" ;;
+    O5) cena falha_envio indeterminado_requer_conciliacao $A $A 10; roda "$OPORT" ;;
     O1) cena falha_envio enviando_portal $A $A 10; roda "$OPORT" ;;
     O2) cena falha_envio erro_nao_retentavel $A $A 10; roda "$OPORT" ;;
     O3) cena falha_envio enviando_portal $A $B 10; roda "$OPORT" ;;
@@ -211,6 +215,10 @@ eq M6 "item sem relação compra igual" "$(caso M6)" "14"
 eq M7 "com nº no Omie não segura" "$(caso M7)" "14"
 eq M8 "cancelado não segura" "$(caso M8)" "14"
 eq M9 "aprovado em envio também segura" "$(caso M9)" "0"
+eq M10 "resultado incerto no portal segura" "$(caso M10)" "0 810001=pedido_em_envio_portal"
+eq M11 "aceito sem protocolo segura" "$(caso M11)" "0 810001=pedido_em_envio_portal"
+eq M12 "incerto cancelado não segura" "$(caso M12)" "14"
+eq O5 "oportunidade: incerto antigo segura" "$(caso O5)" "0"
 eq O1 "oportunidade: pedido antigo em envio segura" "$(caso O1)" "0"
 eq O2 "oportunidade: falha antiga parada não segura" "$(caso O2)" "30"
 eq O3 "oportunidade: vale para o código substituto" "$(caso O3)" "0"
@@ -254,7 +262,9 @@ sabota S2 $EV "SELECT btrim(s.sku_codigo_antigo) AS de, btrim(s.sku_codigo_novo)
 sabota S3 $EV "SELECT btrim(s.sku_codigo_novo), btrim(s.sku_codigo_antigo)" "SELECT NULL::text, NULL::text" M4 "14" M3 "0"
 sabota S4 $EV "SELECT meu.sku_codigo_omie::text, par.sku_codigo_omie::text" "SELECT NULL::text, NULL::text" M5 "14" M3 "0"
 sabota S5 $EV "AND NULLIF(btrim(p.omie_pedido_compra_numero), '') IS NULL" "" M7 "0" M6 "14"
-sabota S6 $EV "AND p.status_envio_portal = 'enviando_portal'" "" M2 "0 810001=pedido_em_envio_portal" M6 "14"
+sabota S16 $EV "'indeterminado_requer_conciliacao', " "" M10 "14 sem" M11 "0 810001=pedido_em_envio_portal"
+sabota S17 $EV ", 'aceito_portal_sem_protocolo')" ")" M11 "14 sem" M10 "0 810001=pedido_em_envio_portal"
+sabota S6 $EV "AND p.status_envio_portal IN ('enviando_portal', 'indeterminado_requer_conciliacao', 'aceito_portal_sem_protocolo')" "" M2 "0 810001=pedido_em_envio_portal" M6 "14"
 sabota S7 $OP "AND NOT (voeh.sku_codigo_omie::text = ANY (v_em_envio))" "" O1 "30" O2 "30"
 sabota S8 $OP "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(p_empresa)));" "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_oportunidade_ciclo:' || lower(p_empresa)));" C7 "2 2" O1 "0"
 sabota S9 reposicao_falha_recomprada "OR (f.status = 'aprovado_aguardando_disparo' AND f.status_envio_portal = 'erro_nao_retentavel')" "" U1 "14 liberado pendente_envio_portal" C1 "nenhum 14 erro_retentavel"

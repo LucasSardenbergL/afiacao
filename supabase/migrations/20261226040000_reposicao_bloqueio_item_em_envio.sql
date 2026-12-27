@@ -2017,7 +2017,9 @@ AS $function$
       FROM public.pedido_compra_sugerido p
       JOIN public.pedido_compra_item i ON i.pedido_id = p.id
      WHERE p.empresa = p_empresa
-       AND p.status_envio_portal = 'enviando_portal'
+       -- os dois últimos: a fábrica pode ter recebido e ninguém confirmou (regra do Lucas, 2026-12-27). Segura até
+       -- conciliar (vira sucesso_portal com protocolo e conta como a caminho) ou cancelar.
+       AND p.status_envio_portal IN ('enviando_portal', 'indeterminado_requer_conciliacao', 'aceito_portal_sem_protocolo')
        AND p.status NOT IN ('cancelado', 'expirado_sem_aprovacao')
        -- com nº no Omie o portal já respondeu e o pedido está no pendente do Omie
        AND NULLIF(btrim(p.omie_pedido_compra_numero), '') IS NULL
@@ -2046,7 +2048,7 @@ $function$;
 REVOKE ALL ON FUNCTION public.reposicao_skus_em_envio(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.reposicao_skus_em_envio(text) TO authenticated, service_role;
 COMMENT ON FUNCTION public.reposicao_skus_em_envio(text) IS
-  'SKUs que não podem ser comprados agora: os do pedido que está sendo digitado no portal, os códigos que os substituem (ou substituíram) e as embalagens do mesmo grupo. Lida pelos dois geradores depois da trava.';
+  'SKUs que não podem ser comprados agora: os do pedido que está sendo digitado no portal ou cujo resultado lá é incerto (até conciliar ou cancelar), os códigos que os substituem (ou substituíram) e as embalagens do mesmo grupo. Lida pelos dois geradores depois da trava.';
 
 -- PÓS do bloqueio no motor, autocontida: lê os SKUs em envio e o resultado chega ao suprimido, no CÓDIGO.
 DO $pos_bq$
@@ -2062,6 +2064,10 @@ BEGIN
   IF has_function_privilege('anon', 'public.reposicao_skus_em_envio(text)', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.reposicao_skus_em_envio(text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'POS-BQ2 FALHOU: acesso errado em reposicao_skus_em_envio';
+  END IF;
+  IF position($c$IN ('enviando_portal', 'indeterminado_requer_conciliacao', 'aceito_portal_sem_protocolo')$c$ IN
+              (SELECT p.prosrc FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.reposicao_skus_em_envio(text)'))) = 0 THEN
+    RAISE EXCEPTION 'POS-BQ3 FALHOU: pedido com resultado incerto no portal não segura compra nova';
   END IF;
   RAISE NOTICE 'BLOQUEIO-EM-ENVIO-OK';
 END
