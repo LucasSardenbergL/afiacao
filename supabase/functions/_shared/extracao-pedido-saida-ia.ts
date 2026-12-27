@@ -2,6 +2,7 @@
 // `deno test --no-remote`, o `test:edges` do CI).
 
 import { documentoParaCadastro } from "./cnpj-alfanumerico.ts";
+import { normalizarParaBusca, termos } from "./extracao-pedido-transcricao.ts";
 //
 // Por que existe: forced tool-use garante que a ferramenta É USADA, não que os
 // tipos declarados no `input_schema` sejam respeitados — isso só com
@@ -516,4 +517,319 @@ export function quantidadeEcoaProduto(
     }
   }
   return false;
+}
+
+// ─────────────── Saída da política `agente` (F1.4 do agente de pedido por WhatsApp) ───────────────
+//
+// Mesmo princípio da fronteira da tela (lista fechada), com outra régua: não há vendedor na frente, então nada
+// é escolhido nem completado. A empresa sai do cadastro, no banco (F1.6); aqui saem CANDIDATOS. O que se perdeu
+// ou se contradisse na leitura não tem campo próprio no contrato: rebaixa a classe para `incerto`.
+
+type ClasseEntrada = "pedido" | "nao_pedido" | "incerto";
+
+interface LinhaExtraidaAgente {
+  tipo: "produto" | "servico";
+  /** O pedaço da mensagem que originou a linha, como a IA o devolveu: quem chama confere que ele está lá. */
+  trecho: string;
+  /** Ids de `omie_products`, na ordem do ranking; pode trazer as duas contas. */
+  candidatosProduto: string[];
+  /** Id de `omie_servicos`. */
+  servicoId: string | null;
+  /** Só a que o cliente disse. Ausente é `null`, nunca 1. */
+  quantidade: number | null;
+  /** A inferida, só para exibir. */
+  quantidadeSugerida: number | null;
+}
+
+export interface RespostaAgente {
+  classe: ClasseEntrada;
+  linhas: LinhaExtraidaAgente[];
+}
+
+const CLASSES_ENTRADA: readonly ClasseEntrada[] = ["pedido", "nao_pedido", "incerto"];
+
+const CAMPOS_COMUNS_TOOL_AGENTE = {
+  trecho: { type: "string", description: "Cópia literal do pedaço da mensagem que originou esta linha" },
+  quantity: { type: "number", description: "Quantidade dita pelo cliente. OMITA se ele não disse" },
+  quantidade_explicita: { type: "boolean", description: "true SÓ se o cliente disse ou escreveu a quantidade deste item" },
+};
+
+/** A ferramenta do agente: não tem campo para preço, empresa, cliente nem sugestão. */
+export const TOOL_AGENTE = {
+  name: "identify_order_items",
+  description: "Classifica a mensagem do cliente e lista os produtos e serviços pedidos, com os candidatos do catálogo",
+  input_schema: {
+    type: "object" as const,
+    properties: {
+      classe_da_mensagem: { type: "string", enum: [...CLASSES_ENTRADA], description: "A mensagem é um pedido? Na dúvida, incerto" },
+      products: {
+        type: "array",
+        description: "Um elemento por produto pedido. Lista vazia se não há nenhum",
+        items: {
+          type: "object",
+          properties: {
+            product_ids: {
+              type: "array",
+              items: { type: "string" },
+              description: "TODOS os IDs UUID do catálogo que podem ser o item, incluindo o de cada empresa. Vazio se nenhum corresponde",
+            },
+            ...CAMPOS_COMUNS_TOOL_AGENTE,
+          },
+          required: ["product_ids", "trecho", "quantidade_explicita"],
+        },
+      },
+      services: {
+        type: "array",
+        description: "Um elemento por serviço de afiação pedido. Lista vazia se não há nenhum",
+        items: {
+          type: "object",
+          properties: {
+            omie_codigo_servico: { type: "number", description: "Código do serviço na lista de serviços. OMITA se nenhum corresponde" },
+            ...CAMPOS_COMUNS_TOOL_AGENTE,
+          },
+          required: ["trecho", "quantidade_explicita"],
+        },
+      },
+    },
+    required: ["classe_da_mensagem", "products", "services"],
+  },
+};
+
+interface ProdutoDoAgente {
+  id: string;
+  codigo: string;
+  descricao: string;
+  account?: string | null;
+}
+
+export interface CadastroDoAgente {
+  /** Os produtos que foram ao prompt, na ordem do ranking: só destes o modelo pode falar. */
+  mostrados: ReadonlyArray<ProdutoDoAgente>;
+  /** O catálogo ativo inteiro: é onde se procura o mesmo produto na outra empresa. */
+  catalogo: ReadonlyArray<ProdutoDoAgente>;
+  servicos: ReadonlyArray<{ id?: string; omie_codigo_servico: number; descricao: string | null }>;
+  /** Alguma foto ficou de fora: o que saiu não é a mensagem inteira. */
+  leituraParcial: boolean;
+  /** O que o cliente escreveu ("" quando mandou só foto). */
+  texto: string;
+  /** Só foto: o que a transcrição leu, com os elementos que ela não conseguiu ler. Tudo isso tem de reaparecer na análise. */
+  transcritos: readonly unknown[];
+}
+
+interface LinhaLida {
+  linha: LinhaExtraidaAgente;
+  /** Tudo o que a IA citou como sendo o item, válido ou não: serve só para achar contradição. */
+  citados: Set<string>;
+  /** O cadastro reconheceu o item? */
+  identificada: boolean;
+  /** O trecho e o que o cadastro diz dos candidatos. */
+  evidencia: string;
+  recusada: boolean;
+}
+
+/**
+ * Linhas que saíram da MESMA ocorrência da mensagem: "Quero 3 escovas" e "3 escovas" são um pedido só, a menos
+ * que o cliente tenha escrito duas vezes. Cada trecho ocupa um lugar no texto, os longos primeiro; quem não acha
+ * lugar livre disputa com quem o ocupou. Trecho que não está no texto (veio da foto) se compara com os outros.
+ */
+function linhasDaMesmaOcorrencia(lidas: readonly LinhaLida[], texto: string, itensDaFoto: number): Set<LinhaLida> {
+  const alvo = ` ${normalizarParaBusca(texto)} `;
+  const disputadas = new Set<LinhaLida>();
+  const colocadas: Array<{ lida: LinhaLida; de: number; ate: number }> = [];
+  const fora: Array<{ lida: LinhaLida; trecho: string }> = [];
+  const porTamanho = lidas
+    .map((lida) => ({ lida, trecho: normalizarParaBusca(lida.linha.trecho) }))
+    .filter((x) => x.trecho !== "")
+    .sort((a, b) => b.trecho.length - a.trecho.length);
+  for (const { lida, trecho } of porTamanho) {
+    const ocupantes: LinhaLida[] = [];
+    let achou = false, livre = false;
+    for (let de = alvo.indexOf(` ${trecho} `); de !== -1 && !livre; de = alvo.indexOf(` ${trecho} `, de + 1)) {
+      achou = true;
+      const ate = de + trecho.length + 1;
+      const aqui = colocadas.filter((c) => c.de < ate && de < c.ate);
+      if (aqui.length > 0) { ocupantes.push(...aqui.map((c) => c.lida)); continue; }
+      colocadas.push({ lida, de, ate });
+      livre = true;
+    }
+    if (livre) continue;
+    if (!achou) {
+      ocupantes.push(...fora.filter((f) => ` ${f.trecho} `.includes(` ${trecho} `) ||
+        // Produtos distintos, e a foto tem um item para cada linha: dividir só "3 un" não é dividir o pedido.
+        sobrepoe(f.trecho, trecho, itensDaFoto >= lidas.length && ![...f.lida.citados].some((id) => lida.citados.has(id)))).map((f) => f.lida));
+      fora.push({ lida, trecho });
+      if (ocupantes.length === 0) continue;
+    }
+    for (const l of [lida, ...ocupantes]) disputadas.add(l);
+  }
+  return disputadas;
+}
+
+/** Palavras que só medem: "3 un" em comum não diz que dois trechos falam do mesmo item. */
+const PALAVRA_DE_MEDIDA = /^(\d+|un|und|unid|unidades?|pcs?|pecas?|latas?|galao|galoes|baldes?|litros?|lts?|l|ml|kgs?|cx|caixas?|folhas?|rolos?|pacotes?|pct|pares|par|de)$/;
+
+/**
+ * As palavras do fim de um são o começo do outro ("quero 3 escovas" e "3 escovas de aco"), 2 ou mais?
+ * Com `ignorarMedida`, a emenda precisa ter alguma palavra que não seja quantidade nem unidade.
+ */
+function sobrepoe(a: string, b: string, ignorarMedida: boolean): boolean {
+  const [x, y] = [a.split(" "), b.split(" ")];
+  const emenda = (p: string[], q: string[]) => {
+    for (let n = 2; n <= Math.min(p.length, q.length); n++) {
+      const comum = q.slice(0, n);
+      if (p.slice(-n).join(" ") === comum.join(" ") && !(ignorarMedida && comum.every((t) => PALAVRA_DE_MEDIDA.test(t)))) return true;
+    }
+    return false;
+  };
+  return emenda(x, y) || emenda(y, x);
+}
+
+/** Código sem espaço, e PRD sem os zeros que o cliente costuma omitir ("PRD701" é "PRD00701"). */
+function compactarCodigo(texto: string): string {
+  return normalizarParaBusca(texto).replace(/ /g, "").replace(/prd0+(?=\d)/g, "prd");
+}
+
+/** O trecho cita o código interno, inteiro ou abreviado? */
+function trechoCitaCodigo(trecho: string, codigo: string): boolean {
+  const alvo = compactarCodigo(codigo);
+  const palavras = normalizarParaBusca(trecho).split(" ").map(compactarCodigo);
+  const citados = palavras.map((t, i) => t === "prd" ? compactarCodigo(`prd${palavras[i + 1] ?? ""}`) : t);
+  return alvo !== "" && citados.includes(alvo);
+}
+
+/** Alguma palavra (não número) da descrição está INTEIRA no trecho, no singular ou no plural? */
+function trechoNomeiaProduto(trecho: string, descricao: string): boolean {
+  const singular = (t: string) => t.length > 3 ? t.replace(/s$/, "") : t;
+  const doTrecho = new Set(termos(trecho).map(singular));
+  return termos(descricao).some((t) => !/\d/.test(t) && doTrecho.has(singular(t)));
+}
+
+/** O item transcrito da foto aparece em alguma linha? Pelo código, se ele tem um; senão, por alguma palavra. */
+function transcritoReaparece(cru: unknown, evidencias: readonly string[]): boolean {
+  const { descricao, codigo } = (cru && typeof cru === "object" ? cru : {}) as { descricao?: unknown; codigo?: unknown };
+  const juntas = evidencias.map((e) => compactarCodigo(e));
+  const cod = compactarCodigo(textoDaIA(codigo) ?? "");
+  // O código não pode continuar em outro dígito: PRD701 não é PRD7010.
+  if (cod !== "") return juntas.some((e) => e.split(cod).slice(1).some((resto) => !/^\d/.test(resto)));
+  // Item ilegível não tem palavra nenhuma: não reaparece, e a leitura fica incerta.
+  return termos(textoDaIA(descricao) ?? "").some((t) => juntas.some((e) => e.includes(t)));
+}
+
+/** "1.000" escrito pelo cliente e lido como 1 (ou "1.500" como 1,5): o ponto de milhar virou decimal. */
+function milharViraDecimal(quantidade: number | null, trecho: string): boolean {
+  return [...trecho.matchAll(/\d{1,3}(?:\.\d{3})+/g)].some((m) => Number(m[0]) === quantidade);
+}
+
+export function montarRespostaAgente(bruto: unknown, cadastro: CadastroDoAgente): RespostaAgente {
+  const ehObjeto = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+  const saida = ehObjeto(bruto) ? bruto : {};
+  const compacto = (v: string) => normalizarParaBusca(v ?? "").replace(/ /g, "");
+  let duvida = cadastro.leituraParcial;
+
+  // Lista de itens numa chave que a ferramenta não tem: não se lê, mas também não some.
+  for (const [chave, v] of Object.entries(saida)) {
+    if (chave !== "products" && chave !== "services" && Array.isArray(v) && v.length > 0) duvida = true;
+  }
+
+  const ranking = new Map(cadastro.mostrados.map((p, i) => [p.id, i]));
+  const posicao = (p: ProdutoDoAgente) => ranking.get(p.id) ?? ranking.size;
+  /**
+   * Os candidatos do cadastro. O mesmo produto em outra empresa entra SEMPRE, mesmo que o modelo tenha
+   * devolvido um só: senão ele escolheria a empresa por omissão. "Mesmo produto" é a mesma DESCRIÇÃO, não o
+   * código, que é sequência por conta (prod, 2026-12-27: 15 pares com códigos diferentes, e 373 códigos
+   * iguais em produtos diferentes). Mas se o trecho só cita o CÓDIGO, sem nomear o produto ("3 PRD701"), o mesmo código na outra
+   * empresa é tão provável quanto ele, e entra também.
+   */
+  const candidatosDe = (ids: readonly unknown[], trecho: string): { candidatos: ProdutoDoAgente[]; perdeu: boolean } => {
+    const lidos = new Set(ids.map((v) => typeof v === "string" ? v.trim() : v));
+    const validos = cadastro.mostrados.filter((p) => lidos.has(p.id));
+    const perdeu = validos.length < lidos.size; // id que o catálogo não tem, ou que nem é id
+    const todos = new Map<string, ProdutoDoAgente>();
+    for (const p of validos) {
+      todos.set(p.id, p);
+      const descricao = normalizarParaBusca(p.descricao ?? "");
+      const codigo = compacto(p.codigo);
+      const soPeloCodigo = trechoCitaCodigo(trecho, p.codigo) && !trechoNomeiaProduto(trecho, descricao);
+      for (const q of cadastro.catalogo) {
+        if (q.account === p.account) continue;
+        const mesmaDescricao = descricao !== "" && normalizarParaBusca(q.descricao ?? "") === descricao;
+        if (mesmaDescricao || (soPeloCodigo && compacto(q.codigo) === codigo)) todos.set(q.id, q);
+      }
+    }
+    return { candidatos: [...todos.values()].sort((a, b) => posicao(a) - posicao(b)), perdeu };
+  };
+
+  const lidas: LinhaLida[] = [];
+  for (const [lista, tipo] of [["products", "produto"], ["services", "servico"]] as const) {
+    const itens = saida[lista];
+    if (!Array.isArray(itens)) { duvida = true; continue; } // as duas listas são obrigatórias na ferramenta
+    for (const item of itens) {
+      if (!ehObjeto(item)) { duvida = true; continue; }
+      const trecho = textoDaIA(item.trecho) ?? "";
+      const cru = tipo === "produto" ? item.product_ids : item.omie_codigo_servico;
+      const citados = new Set((Array.isArray(cru) ? cru : [cru]).filter((v) => v !== undefined && v !== null).map((v) => String(v).trim()));
+
+      let candidatos: ProdutoDoAgente[] = [];
+      let perdeu = false;
+      let servico: CadastroDoAgente["servicos"][number] | undefined;
+      if (tipo === "produto") {
+        if (Array.isArray(cru)) ({ candidatos, perdeu } = candidatosDe(cru, trecho));
+        else perdeu = true;
+        if (perdeu) duvida = true;
+      } else {
+        const codigo = numeroFinito(cru);
+        servico = codigo === null ? undefined : cadastro.servicos.find((s) => s.omie_codigo_servico === codigo);
+        if (citados.size > 0 && !servico) duvida = true; // código ilegível ou que o cadastro não tem
+      }
+
+      // Texto só vale como inteiro simples: "1.000" é mil para o cliente e um para o `Number`.
+      const emTexto = textoDaIA(item.quantity);
+      const recusada = recusouQuantidade(item) || (emTexto !== null && !/^\d+$/.test(emTexto));
+      if (trecho === "" || recusada) duvida = true;
+
+      const lida = numeroFinito(item.quantity);
+      const quantidade = !recusada && lida !== null && lida > 0 ? lida : null;
+      // "2 lixas grão 120" lido como 120: o número do próprio item nunca é quantidade firme (#4413 P0-3).
+      const alvos = servico ? [{ codigo: String(servico.omie_codigo_servico), descricao: servico.descricao }] : candidatos;
+      const firme = trecho !== "" && !quantidadeFoiInferida(item) && !milharViraDecimal(quantidade, trecho) &&
+        !alvos.some((p) => quantidadeEcoaProduto(quantidade, p));
+      lidas.push({
+        citados: new Set([...citados, ...candidatos.map((p) => p.id)]),
+        identificada: candidatos.length > 0 || servico !== undefined,
+        evidencia: [trecho, ...candidatos.map((p) => `${p.codigo} ${p.descricao}`), servico?.descricao ?? ""].join(" "),
+        recusada,
+        linha: {
+          tipo,
+          trecho,
+          // Uma alternativa se perdeu e sobrou uma só: o banco a daria por resolvida. Sai sem candidato, à vista.
+          candidatosProduto: perdeu && candidatos.length === 1 ? [] : candidatos.map((p) => p.id),
+          servicoId: servico?.id ?? null,
+          quantidade: firme ? quantidade : null,
+          quantidadeSugerida: firme ? null : quantidade,
+        },
+      });
+    }
+  }
+
+  // Contradição ("3 escovas… não manda a escova") ou a mesma ocorrência lida em duas linhas: nenhuma some, e
+  // nenhuma fica com quantidade firme. Recusa de item que o cadastro não reconhece vale para todas do tipo.
+  const contraditas = linhasDaMesmaOcorrencia(lidas, cadastro.texto, cadastro.transcritos.length);
+  for (const r of lidas.filter((l) => l.recusada)) {
+    for (const l of lidas) {
+      if (l.linha.tipo !== r.linha.tipo) continue;
+      if (!r.identificada || [...r.citados].some((id) => l.citados.has(id))) contraditas.add(l);
+    }
+  }
+  for (const { linha } of contraditas) {
+    duvida = true;
+    linha.quantidadeSugerida ??= linha.quantidade;
+    linha.quantidade = null;
+  }
+
+  const linhas = lidas.map((l) => l.linha);
+  const evidencias = lidas.map((l) => l.evidencia);
+  if (linhas.length < cadastro.transcritos.length || !cadastro.transcritos.every((t) => transcritoReaparece(t, evidencias))) duvida = true;
+  const declarada = CLASSES_ENTRADA.find((c) => c === saida.classe_da_mensagem) ?? "incerto";
+  const contradiz = declarada === "nao_pedido" ? linhas.length > 0 : linhas.length === 0;
+  return { classe: duvida || contradiz ? "incerto" : declarada, linhas };
 }

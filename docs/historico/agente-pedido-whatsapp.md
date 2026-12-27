@@ -247,3 +247,56 @@ sem nova rodada do Codex. Fora desta fatia ou recusados:
 produção o `private` tem privilégio padrão de `SELECT` para o `claude_ro`, o papel de diagnóstico, e a prova local não o
 reproduzia. A PÓS passou a aceitar só esse `SELECT`, sem repasse; outro papel ou escrita continua derrubando (caso A9), e a
 base da prova nasce com o mesmo privilégio. Para as próximas: relação nova no `private` nasce legível pelo `claude_ro`.
+
+## F1.4 — a política `agente` no núcleo da extração (2026-12-27)
+
+**O que entrou.** `extrairPedido(entrada, deps, "agente")` devolve `{classe, linhas}`, a interface do plano. Dentro do
+núcleo, a política separa-se da `tela` no prompt (`montarSystemBlocksAgente`), na ferramenta (`TOOL_AGENTE`, sem
+campo de preço, empresa, cliente nem sugestão) e na saída (`montarRespostaAgente`). Leituras, ranking, transcrição de
+foto e chamada à IA são os mesmos. Nada a chama ainda: quem chama é a F1.6. `VERSAO` `v1.28-politica-agente`.
+
+**Prova.** 41 testes novos, vistos falhando antes; 36 sabotagens vermelhas com controle verde. A caracterização da tela
+passou sem edição, e o prompt da tela tem o SHA-256 medido na `main` pinado (`prompt_tela_continua_byte_a_byte`),
+porque as regras de código e embalagem agora são um trecho compartilhado.
+
+**O que o plano não dizia, e como ficou.**
+
+| Ponto | Como ficou, e por quê |
+|---|---|
+| "Duas contas" | o par é a mesma **descrição**, não o mesmo código. Prod, 2026-12-27: 47 pares com código e descrição iguais, 15 com a mesma descrição e código diferente, 373 com o mesmo código em produtos diferentes |
+| Nome do campo | a ferramenta traz `quantidade_explicita`; `quantidade_inferida` é a marca derivada. Só `quantidade_explicita: true` grava quantidade |
+| Número do próprio produto | "lixa 120" lida como 120 unidades sai como sugestão, a regra da tela (#4413 P0-3) |
+| Linhas que se contradizem | quantidade recusada ("não manda"), ou duas linhas do mesmo item vindas do mesmo trecho: nenhuma some, nenhuma tem quantidade firme |
+| Uma ocorrência, duas linhas | cada trecho ocupa um lugar no texto do cliente; linha que não acha lugar livre disputa, e as duas ficam sem quantidade firme |
+| Leitura incompleta | o contrato não tem campo para ela. Foto recusada, lista malformada, produto ou serviço que não existe, trecho ausente ou `pedido` sem linha rebaixam a classe para `incerto` |
+| Falha ao ler `omie_servicos` | lança. Na tela segue como estava, com lista vazia |
+| Embalagem não dita | quem devolve todas é a IA, por instrução; o núcleo não acrescenta irmãos, para não deixar toda linha pendente. A Sombra mede |
+
+**Codex (gpt-6.3-astra, max): nenhum achado na tela; na política `agente`, 6 P0, 2 P1 e 1 P2, todos corrigidos com teste.**
+Os que ensinam: o cliente que só manda o código deixa o modelo escolher entre dois produtos (entram os dois); `"1.000"` em
+texto é mil para o cliente e 1 para o `Number`; candidato inválido que some faz sobrar um, e um só o banco dá por resolvido
+(a linha sai sem candidato); a segunda leitura da foto pode perder o que a transcrição leu (menos linhas = `incerto`).
+
+**Para a F1.6.**
+
+- **A conferência de empresa por `codigo` (passo 5 de `agente_pedido_gravar_resultado`) erra nos dois sentidos.** Deixa
+  passar os 15 pares de código diferente (que o núcleo já devolve com os dois candidatos) e manda para pendência os 373
+  códigos que são produtos diferentes. Decidir antes de escrever a migration.
+- `ClasseEntrada` e `LinhaExtraidaAgente` estão sem `export` (o knip recusa tipo sem consumidor): exporte ao usar, ou
+  chegue a elas por `RespostaAgente`.
+- Foto recusada pelo núcleo só aparece como `incerto`: `p_midia_parcial` não a enxerga.
+- Com texto **e** foto, os candidatos saem só do texto ("segue o pedido" + foto da lista não traz candidato nenhum e as
+  linhas ficam sem produto). É o comportamento da tela, herdado. Só foto funciona, porque transcreve antes.
+
+**Codex, 2ª rodada (max).** Tela sem achado (70 combinações comparadas com a base). Agente: 5 P0 e 1 P1, dois deles
+criados pelas correções da 1ª. Todos fechados com teste ("Codex F1.4 r2"):
+- código sem nenhuma palavra do produto no trecho ("3 PRD701") traz também o mesmo código da outra empresa;
+- candidato perdido, inclusive `null` na lista, esvazia só a saída, e a proteção "120 é o grão" continua valendo;
+- recusa cujo identificador o cadastro não reconhece anula a quantidade de todas as linhas do tipo;
+- na foto, trechos que se emendam contam como a mesma ocorrência, e cada item transcrito tem de reaparecer na análise.
+
+O preço é mais `incerto` em foto e mais linha pendente em pedido só com código. A Sombra mede quanto.
+
+**Codex, 3ª rodada (max), de fechamento.** Tela sem achado; os seis casos fechados; nenhum P0 ou P1. Três P2 de revisão
+humana à toa, corrigidos com teste ("Codex F1.4 r3"): "4403" do nome não conta como código interno; "3 un" em comum não
+junta dois produtos distintos da foto; "PRD701" na foto é o mesmo que "PRD00701". Esta última correção não voltou ao Codex.
