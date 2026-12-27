@@ -4,6 +4,7 @@
 # Task 4b: calendario_itens_antecipar (migration 20261119120000), bloco AANT* com hoje fixado em 2026-12-01.
 # Relógio do sync: 20261119140000 (trânsito do app = em_transito do motor 20261118120000), bloco ARELOGIO*.
 # Retrato fora do sync: 20261221190100 (linha >24 h atrás do retrato mais novo = sem_estoque), bloco ARETRATO*.
+# Nota a caminho: 20261226230000 (nota emitida sem pedido e nao recebida = nota_a_caminho do motor), bloco ANOTA*.
 # Spec: docs/superpowers/specs/2026-11-18-calendario-operacao-design.md §6.1.
 #
 # Rodar:  bash db/test-calendario-operacao.sh > log 2>&1; echo "exit=$?"   (NÃO pipe pra tail — engole o exit)
@@ -19,6 +20,8 @@ MIG="$REPO_ROOT/supabase/migrations/20261119100000_calendario_operacao.sql"
 MIG_ANT="$REPO_ROOT/supabase/migrations/20261119120000_calendario_antecipar_recesso.sql"   # Task 4b
 MIG_REL="$REPO_ROOT/supabase/migrations/20261119140000_calendario_antecipar_relogio_do_sync.sql"   # relógio do sync
 MIG_RET="$REPO_ROOT/supabase/migrations/20261221190100_calendario_antecipar_retrato_fora_do_sync.sql"   # retrato fora do sync
+MIG_NOTA="$REPO_ROOT/supabase/migrations/20261226230000_calendario_antecipar_conta_nota_a_caminho.sql"   # nota a caminho
+MOTOR_VIVO="$REPO_ROOT/db/embalagem-motor-rpc.sql"   # cópia do motor vivo (guard embalagem-motor-paridade)
 
 if [ "${1:-}" = "--falsificar" ]; then
   # <sabotagem>:<assert que TEM de acusá-la>; `POST!<marca>` = a postcondição da migration aborta com a marca.
@@ -46,7 +49,15 @@ if [ "${1:-}" = "--falsificar" ]; then
     rel_acl_anon:POST!anon_executa_a_avaliacao_de_antecipar rel_acl_estranho:POST!EXECUTE_concedido_fora
     ret_sem_migration:ARETRATO1 ret_sem_gate:POST!calcula_cobertura_com_retrato_fora_do_sync
     ret_sem_gate_sem_post:ARETRATO1 ret_limiar_1h_sem_post:ARETRATO23H ret_ref_sem_fonte_sem_post:ARETRATOFONTE
-    ret_pre_deriva:POST!PRE_FALHOU"
+    ret_pre_deriva:POST!PRE_FALHOU
+    nota_sem_migration:ANOTAVIVA nota_nao_soma:POST!antecipar_nao_soma_a_nota_a_caminho nota_nao_soma_sem_post:ANOTAVIVA
+    nota_recebida_conta:ANOTARECEBIDA nota_ignora_retrato:ANOTAAPOSRETRATO nota_com_pc_conta:ANOTACOMPC
+    nota_chave_com_pc_conta:ANOTACHAVEPC nota_dobra_pendente:ANOTAPENDENTE nota_dobra_app:ANOTAAPP
+    nota_janela_45:ANOTA31D nota_janela_20:ANOTA30D nota_corta_pela_chegada:ANOTACHEGADEPOIS
+    nota_cancelada_conta:ANOTACANCELADA nota_status_null_blind:ANOTASEMSTATUS nota_chave_dobrada:ANOTACHAVE2X
+    nota_chave_recebida_conta:ANOTACHAVERECEB nota_outra_empresa:ANOTAEMPRESA nota_no_grupo:ANOTAGRUPO
+    nota_unidade_da_nota:ANOTAUNIDADE nota_fura_retrato_velho:ANOTARETRATOVELHO nota_motor_mudou:ANOTAPARIDADE
+    nota_rls_fechada:ANOTAMASTER nota_pre_deriva:POST!PRE_FALHOU"
   LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/falsifica-calendario-operacao.XXXXXX")"
   echo "== CONTROLE =="
   if ! SABOTAGEM="" bash "$0" > "$LOGDIR/controle.log" 2>&1; then
@@ -67,7 +78,9 @@ if [ "${1:-}" = "--falsificar" ]; then
       *!*) marca="${a#*!}"; marca="${marca//_/ }" ;;
       *)   marca="FAIL $a " ;;
     esac
-    if grep -qF -- "$marca" "$LOGDIR/$s.log"; then
+    if grep -F -- "$marca" "$LOGDIR/$s.log" | grep -qF "ERRO_SQL"; then
+      echo "FALHA $s: [$marca] vermelho por ERRO de consulta, nao pelo comportamento (log: $LOGDIR/$s.log)"; falhas=$((falhas+1))
+    elif grep -qF -- "$marca" "$LOGDIR/$s.log"; then
       echo "OK $s: vermelha em [$marca]"
     else
       echo "FALHA $s: vermelha, mas NAO no assert esperado [$marca] (log: $LOGDIR/$s.log)"; falhas=$((falhas+1))
@@ -88,6 +101,8 @@ MIG_USADA="$(dirname "$DATA")/mig.sql"
 MIG_ANT_USADA="$(dirname "$DATA")/mig-ant.sql"
 MIG_REL_USADA="$(dirname "$DATA")/mig-rel.sql"
 MIG_RET_USADA="$(dirname "$DATA")/mig-ret.sql"
+MIG_NOTA_USADA="$(dirname "$DATA")/mig-nota.sql"
+MOTOR_USADO="$(dirname "$DATA")/motor.sql"
 # shellcheck disable=SC2329  # invocada via trap
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$(dirname "$DATA")"; }
 trap cleanup EXIT
@@ -96,6 +111,8 @@ cp "$MIG" "$MIG_USADA"
 cp "$MIG_ANT" "$MIG_ANT_USADA"
 cp "$MIG_REL" "$MIG_REL_USADA"
 cp "$MIG_RET" "$MIG_RET_USADA"
+cp "$MIG_NOTA" "$MIG_NOTA_USADA"
+cp "$MOTOR_VIVO" "$MOTOR_USADO"
 sabotar() { sabotar_em "$MIG_USADA" "$@"; }
 # Sabota a migration da Task 4b. O corpo VIVO de calendario_antecipar_avaliacao é o da 20261119140000 (aplicada
 # depois): se o padrão também está lá, sabota as duas e desliga as guardas dela — senão o REPLACE desfaria a sabotagem.
@@ -112,6 +129,13 @@ ret_sem_guardas() {
   sabotar_ret "RAISE EXCEPTION 'PRE FALHOU: calendario_antecipar_avaliacao" "RAISE NOTICE 'SABOTADO: calendario_antecipar_avaliacao"
   sabotar_ret "RAISE EXCEPTION 'POS FALHOU: antecipar calcula" "RAISE NOTICE 'SABOTADO: antecipar calcula"
   sabotar_ret "RAISE EXCEPTION 'POS FALHOU: corpo vivo" "RAISE NOTICE 'SABOTADO: corpo vivo"
+}
+sabotar_nota() { sabotar_em "$MIG_NOTA_USADA" "$@"; }   # sabota a migration da nota a caminho
+# Desliga PRE e PÓS da nota (viram NOTICE): a sabotagem do CORPO chega viva aos asserts.
+nota_sem_guardas() {
+  sabotar_nota "RAISE EXCEPTION 'PRE FALHOU: calendario_antecipar_avaliacao" "RAISE NOTICE 'SABOTADO: calendario_antecipar_avaliacao"
+  sabotar_nota "RAISE EXCEPTION 'POS FALHOU: antecipar nao soma" "RAISE NOTICE 'SABOTADO: antecipar nao soma"
+  sabotar_nota "RAISE EXCEPTION 'POS FALHOU: corpo vivo" "RAISE NOTICE 'SABOTADO: corpo vivo"
 }
 # Desliga PRE e PÓS do relógio (viram NOTICE): a sabotagem do CORPO chega viva aos asserts — o "_sem_post".
 rel_sem_guardas() {
@@ -133,7 +157,11 @@ APLICA_REL=1
 # camada, o REPLACE desfaria a sabotagem (ou a PRE dela recusaria o corpo sabotado). Só entra no controle e nas ret_*;
 # fora delas a cadeia é a de antes (e os ARETRATO* ficam vermelhos junto — o verificador exige só a marca esperada).
 APLICA_RET=1
-case "${SABOTAGEM:-}" in ""|ret_*) ;; *) APLICA_RET=0 ;; esac
+case "${SABOTAGEM:-}" in ""|ret_*|nota_*) ;; *) APLICA_RET=0 ;; esac
+# Idem para a 20261226230000 (recria a mesma função depois da 20261221190100): só no controle e nas nota_*.
+APLICA_NOTA=1
+case "${SABOTAGEM:-}" in ""|nota_*) ;; *) APLICA_NOTA=0 ;; esac
+NOTA_RLS_MASTER="master"; NOTA_RLS_ROLE="employee"   # policy de leitura das notas
 sabotar_em() { # $1 = arquivo, $2 = de, $3 = para (literal; substitui TODAS as ocorrências; padrão ausente = erro)
   python3 -I - "$1" "$2" "$3" <<'PY'
 import sys
@@ -271,6 +299,39 @@ case "${SABOTAGEM:-}" in
   ret_limiar_1h_sem_post) sabotar_ret "v_retrato_ref - INTERVAL '24 hours'" "v_retrato_ref - INTERVAL '1 hour'"; ret_sem_guardas ;;
   ret_ref_sem_fonte_sem_post) sabotar_ret "AND s.fonte_sync LIKE 'ListarPosEstoque%';" ";"; ret_sem_guardas ;;
   ret_pre_deriva)        sabotar_ret "v_vivo NOT IN ('3034f3fc57c3850da61ef89c904b10a2'" "v_vivo NOT IN ('00000000000000000000000000000000'" ;;
+  # Nota a caminho (20261226230000): a regra do motor, uma por vez. Camadas redundantes caem JUNTAS.
+  nota_sem_migration)    APLICA_NOTA=0 ;;
+  nota_nao_soma)         sabotar_nota "COALESCE(et.qtde, 0) + COALESCE(na.qtde, 0)) / sp.demanda_media_diaria
+             END" "COALESCE(et.qtde, 0)) / sp.demanda_media_diaria
+             END"
+                         sabotar_nota "RAISE EXCEPTION 'PRE FALHOU: calendario_antecipar_avaliacao" "RAISE NOTICE 'SABOTADO: calendario_antecipar_avaliacao" ;;
+  nota_nao_soma_sem_post) sabotar_nota " + COALESCE(na.qtde, 0)" ""; nota_sem_guardas ;;
+  nota_recebida_conta)   sabotar_nota "AND (po.t4_data_recebimento IS NULL OR po.t4_data_recebimento > sen.ultima_sincronizacao)" ""
+                         sabotar_nota " OR pc.t4_data_recebimento <= sen.ultima_sincronizacao" ""; nota_sem_guardas ;;
+  nota_ignora_retrato)   sabotar_nota " OR po.t4_data_recebimento > sen.ultima_sincronizacao" ""; nota_sem_guardas ;;
+  nota_com_pc_conta)     sabotar_nota "AND po.numero_pedido IS NULL" ""
+                         sabotar_nota "pc.numero_pedido IS NOT NULL OR " ""; nota_sem_guardas ;;
+  nota_chave_com_pc_conta) sabotar_nota "pc.numero_pedido IS NOT NULL OR " ""; nota_sem_guardas ;;
+  nota_dobra_pendente)   sabotar_nota " - COALESCE(MAX(n.pendente), 0)" ""; nota_sem_guardas ;;
+  nota_dobra_app)        sabotar_nota " - COALESCE(MAX(etn.qtde), 0)" ""; nota_sem_guardas ;;
+  nota_janela_45)        sabotar_nota "p_hoje - 30" "p_hoje - 45"; nota_sem_guardas ;;
+  nota_janela_20)        sabotar_nota "p_hoje - 30" "p_hoje - 20"; nota_sem_guardas ;;
+  nota_corta_pela_chegada) sabotar_nota "AND h.quantidade_recebida > 0" "AND h.quantidade_recebida > 0 AND COALESCE(po.data_previsao_original, p_hoje) <= p_fim_recesso"
+                         nota_sem_guardas ;;
+  nota_cancelada_conta)  sabotar_nota "AND po.status::text IS DISTINCT FROM 'CANCELADO'" ""; nota_sem_guardas ;;
+  nota_status_null_blind) sabotar_nota "po.status::text IS DISTINCT FROM 'CANCELADO'" "po.status::text <> 'CANCELADO'"; nota_sem_guardas ;;
+  nota_chave_dobrada)    sabotar_nota "COALESCE(po.nfe_chave_acesso, po.id::text) AS nota" "po.id::text AS nota"; nota_sem_guardas ;;
+  nota_chave_recebida_conta) sabotar_nota " OR pc.t4_data_recebimento <= sen.ultima_sincronizacao" ""; nota_sem_guardas ;;
+  nota_outra_empresa)    sabotar_nota "WHERE po.empresa::text = p_empresa" "WHERE true"; nota_sem_guardas ;;
+  nota_no_grupo)         sabotar_nota "AND eg.sku IS NULL AND na.qtde > 0" "AND na.qtde > 0"; nota_sem_guardas ;;
+  nota_unidade_da_nota)  sabotar_nota "MAX(h.quantidade_recebida) AS q" "MAX(h.quantidade_pedida) AS q"; nota_sem_guardas ;;
+  nota_fura_retrato_velho) sabotar_nota "         AND NOT COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
+" ""
+                         sabotar_nota "RAISE EXCEPTION 'POS FALHOU: antecipar calcula" "RAISE NOTICE 'SABOTADO: antecipar calcula"; nota_sem_guardas ;;
+  nota_motor_mudou)      sabotar_em "$MOTOR_USADO" "po.t2_data_faturamento >= p_data_ciclo - 30" "po.t2_data_faturamento >= p_data_ciclo - 31" ;;
+  # Sabota a FIXTURE: RLS que esconda as notas do master zeraria a nota em silêncio (a função é INVOKER).
+  nota_rls_fechada)      NOTA_RLS_MASTER="customer"; NOTA_RLS_ROLE="customer" ;;
+  nota_pre_deriva)       sabotar_nota "v_vivo NOT IN ('4d8e316868c617e7433d1e3fc6683823'" "v_vivo NOT IN ('00000000000000000000000000000000'" ;;
   rel_acl_estranho)      sabotar_rel "-- PÓS: o corte novo no CÓDIGO" "GRANT EXECUTE ON FUNCTION public.calendario_antecipar_avaliacao(text, date, date) TO sem_grant;
 -- PÓS: o corte novo no CÓDIGO" ;;
   *) echo "sabotagem desconhecida: $SABOTAGEM"; exit 2 ;;
@@ -287,7 +348,10 @@ fi
 "$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale="$LOC" >/dev/null
 "$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp" -l "$(dirname "$DATA")/pg.log" -w start >/dev/null
 P()  { "$PGBIN/psql" -X -v ON_ERROR_STOP=1 -p "$PORT" -h /tmp -U postgres -d postgres "$@"; }
-Pq() { P -qAt "$@"; }
+# Consulta que QUEBRA imprime ERRO_SQL: saida vazia seria lida como resultado, e a falsificacao aceitaria o erro como prova.
+Pq() { P -qAt "$@" || { echo "ERRO_SQL"; return 1; }; }
+# Fuso fixo, o de producao: ha caso no limite dos 30 dias da nota, que mudaria de lado conforme a maquina.
+export PGTZ=UTC
 # SQLSTATE de um comando que TEM de falhar: "verde" se passou; senão o código de 5 chars (VERBOSITY verbose).
 estado() {
   local saida
@@ -374,6 +438,20 @@ CREATE POLICY staff_sku_parametros_select ON public.sku_parametros FOR SELECT TO
   USING (( SELECT (has_role(( SELECT auth.uid()), 'master'::app_role) OR has_role(( SELECT auth.uid()), 'employee'::app_role))));
 CREATE POLICY staff_sku_estoque_atual_select ON public.sku_estoque_atual FOR SELECT TO authenticated
   USING (( SELECT has_role(auth.uid(), 'master'::app_role)) OR ( SELECT has_role(auth.uid(), 'employee'::app_role)));
+-- Notas (20261226230000): colunas lidas + data_previsao_original, tipos e RLS de leitura de PROD (psql-ro, 2026-12-26).
+CREATE TYPE public.empresa_reposicao AS ENUM ('OBEN', 'COLACOR');
+CREATE TYPE public.status_pedido_compra AS ENUM ('CRIADO','FATURADO','EM_TRANSPORTE','RECEBIDO','DIVERGENCIA','CANCELADO');
+CREATE TABLE public.purchase_orders_tracking (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), empresa public.empresa_reposicao,
+  numero_pedido text, status public.status_pedido_compra, nfe_chave_acesso text, t2_data_faturamento timestamptz,
+  t4_data_recebimento timestamptz, data_previsao_original date);
+CREATE TABLE public.sku_leadtime_history (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tracking_id uuid,
+  empresa public.empresa_reposicao, sku_codigo_omie bigint, quantidade_pedida numeric(15,4), quantidade_recebida numeric(15,4));
+ALTER TABLE public.purchase_orders_tracking ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sku_leadtime_history ENABLE ROW LEVEL SECURITY;
+CREATE POLICY staff_purchase_orders_tracking_select ON public.purchase_orders_tracking FOR SELECT TO authenticated
+  USING (( SELECT has_role(auth.uid(), '$NOTA_RLS_MASTER'::app_role)) OR ( SELECT has_role(auth.uid(), '$NOTA_RLS_ROLE'::app_role)));
+CREATE POLICY staff_sku_leadtime_history_select ON public.sku_leadtime_history FOR SELECT TO authenticated
+  USING (( SELECT has_role(auth.uid(), '$NOTA_RLS_MASTER'::app_role)) OR ( SELECT has_role(auth.uid(), '$NOTA_RLS_ROLE'::app_role)));
 SQL
 
 # ── Migration REAL, duas vezes (idempotência: IF NOT EXISTS / OR REPLACE / ADD COLUMN IF NOT EXISTS) ────────
@@ -389,6 +467,10 @@ if [ "$APLICA_REL" -eq 1 ]; then
   if [ "$APLICA_RET" -eq 1 ]; then   # 2×: idempotência (a PRE aceita o próprio corpo)
     PGOPTIONS="-c client_min_messages=warning" P -q -1 -f "$MIG_RET_USADA" >/dev/null
     PGOPTIONS="-c client_min_messages=warning" P -q -1 -f "$MIG_RET_USADA" >/dev/null
+    if [ "$APLICA_NOTA" -eq 1 ]; then
+      PGOPTIONS="-c client_min_messages=warning" P -q -1 -f "$MIG_NOTA_USADA" >/dev/null
+      PGOPTIONS="-c client_min_messages=warning" P -q -1 -f "$MIG_NOTA_USADA" >/dev/null
+    fi
   fi
 fi
 eq "AIDEMP migration aplicada 2x sem erro" "ok" "ok"
@@ -698,6 +780,103 @@ eq "ARETRATO23H retrato 23 h antes da referencia: dentro do limiar (listado)" "$
 eq "ARETRATOFONTE seed mais novo nao move a referencia: 1022 segue listado e o seed e avaliado" "$(mot 1022),$(mot 1025)" "1022:listado:10.00,1025:listado:10.00"
 P -q -c "DELETE FROM public.sku_estoque_atual WHERE sku_codigo_omie IN ('1022','1023','1024','1025'); DELETE FROM public.sku_parametros WHERE sku_codigo_omie IN (1022,1023,1024,1025);"
 eq "ARETRATODESFEITO bloco desfeito: a lista volta a ser a do relogio" \
+   "$(ant "'OBEN','2027-01-03','2026-12-01'")" "L=1011:10.00:45,1014:10.00:45,1015:10.00:45,1021:10.00:45,1001:20.00:45,1012:44.50:45"
+
+# ── Nota a caminho (20261226230000): nota emitida, sem pedido no Omie e não recebida = nota_a_caminho do motor ─────
+# Hoje 01/12, chegada pós-recesso a 45 dias. Todos: Fornecedor X, demanda 0.1, fisico 1 -> cob 10 = listado; +4 = cob 50 =
+# cobre. Retrato 01/12 08:00 SP (o 3022 tem retrato de 24/10). SKUs próprios, desfeitos no fim do bloco.
+P -q <<'SQL'
+CREATE TEMP TABLE c (sku bigint, nome text, pend numeric);
+INSERT INTO c VALUES (3000,'sem nota',0),(3001,'nota viva',0),(3002,'recebida antes do retrato',0),(3003,'recebida apos o retrato',0),
+  (3004,'nota com pedido',0),(3005,'mesma chave com pedido',0),(3006,'ja no pendente',4),(3007,'passa do pendente',1),
+  (3008,'ja no pedido do app',0),(3009,'emitida ha 31 dias',0),(3010,'emitida ha 30 dias',0),(3011,'chega depois do recesso',0),
+  (3012,'cancelada',0),(3013,'sem quantidade',0),(3014,'sem status',0),(3015,'mesma chave 2x',0),(3016,'chave ja recebida',0),
+  (3017,'outra empresa',0),(3018,'em grupo',0),(3019,'unidade do estoque',0),(3020,'nota nao basta',0),(3021,'duas notas',0),
+  (3022,'retrato velho',0);
+INSERT INTO public.sku_parametros (empresa, sku_codigo_omie, sku_descricao, fornecedor_nome, demanda_media_diaria, lt_medio_dias_uteis, ativo)
+  SELECT 'OBEN', sku, nome, 'Fornecedor X', 0.1, 10, true FROM c;
+INSERT INTO public.sku_estoque_atual (empresa, sku_codigo_omie, estoque_fisico, estoque_pendente_entrada, ultima_sincronizacao, fonte_sync)
+  SELECT 'OBEN', sku::text, 1, pend, CASE sku WHEN 3022 THEN '2026-10-24 12:00-03' ELSE '2026-12-01 08:00-03' END::timestamptz, 'ListarPosEstoque' FROM c;
+CREATE TEMP TABLE n (id uuid DEFAULT gen_random_uuid(), sku bigint, emp text, pc text, st text, chave text, t2 timestamptz, t4 timestamptz, q numeric, qnota numeric, prev date);
+INSERT INTO n (sku, emp, pc, st, chave, t2, t4, q, qnota, prev) VALUES
+  (3001,'OBEN',NULL,'FATURADO','k01','2026-11-28 12:00-03',NULL,4,4,NULL),
+  (3002,'OBEN',NULL,'RECEBIDO','k02','2026-11-20 12:00-03','2026-11-30 12:00-03',4,4,NULL),
+  (3003,'OBEN',NULL,'RECEBIDO','k03','2026-11-20 12:00-03','2026-12-01 10:00-03',4,4,NULL),
+  (3004,'OBEN','77','CRIADO','k04','2026-11-28 12:00-03',NULL,4,4,NULL),
+  (3005,'OBEN',NULL,'FATURADO','k05','2026-11-28 12:00-03',NULL,4,4,NULL),(3005,'OBEN','78','CRIADO','k05','2026-11-28 12:00-03',NULL,4,4,NULL),
+  (3006,'OBEN',NULL,'FATURADO','k06','2026-11-28 12:00-03',NULL,4,4,NULL),
+  (3007,'OBEN',NULL,'FATURADO','k07','2026-11-28 12:00-03',NULL,4,4,NULL),
+  (3008,'OBEN',NULL,'FATURADO','k08','2026-11-28 12:00-03',NULL,4,4,NULL),
+  (3009,'OBEN',NULL,'FATURADO','k09','2026-10-31 12:00-03',NULL,4,4,NULL),
+  (3010,'OBEN',NULL,'FATURADO','k10','2026-11-01 12:00-03',NULL,4,4,NULL),
+  (3011,'OBEN',NULL,'FATURADO','k11','2026-11-30 12:00-03',NULL,4,4,'2027-01-12'),
+  (3012,'OBEN',NULL,'CANCELADO','k12','2026-11-28 12:00-03',NULL,4,4,NULL),
+  (3013,'OBEN',NULL,'FATURADO','k13','2026-11-28 12:00-03',NULL,NULL,4,NULL),
+  (3014,'OBEN',NULL,NULL,'k14','2026-11-28 12:00-03',NULL,4,4,NULL),
+  (3015,'OBEN',NULL,'FATURADO','k15','2026-11-28 12:00-03',NULL,2,2,NULL),(3015,'OBEN',NULL,'FATURADO','k15','2026-11-28 12:00-03',NULL,2,2,NULL),
+  (3016,'OBEN',NULL,'RECEBIDO','k16','2026-11-20 12:00-03','2026-11-30 12:00-03',4,4,NULL),(3016,'OBEN',NULL,'FATURADO','k16','2026-11-20 12:00-03',NULL,4,4,NULL),
+  (3017,'COLACOR',NULL,'FATURADO','k17','2026-11-28 12:00-03',NULL,4,4,NULL),
+  (3018,'OBEN',NULL,'FATURADO','k18','2026-11-28 12:00-03',NULL,4,4,NULL),
+  (3019,'OBEN',NULL,'FATURADO','k19','2026-11-28 12:00-03',NULL,4,80,NULL),
+  (3020,'OBEN',NULL,'FATURADO','k20','2026-11-28 12:00-03',NULL,1,1,NULL),
+  (3021,'OBEN',NULL,'FATURADO','k21a','2026-11-28 12:00-03',NULL,2,2,NULL),(3021,'OBEN',NULL,'FATURADO','k21b','2026-11-27 12:00-03',NULL,2,2,NULL),
+  (3022,'OBEN',NULL,'FATURADO','k22','2026-11-28 12:00-03',NULL,4,4,NULL);
+INSERT INTO public.purchase_orders_tracking (id, empresa, numero_pedido, status, nfe_chave_acesso, t2_data_faturamento, t4_data_recebimento, data_previsao_original)
+  SELECT id, emp::public.empresa_reposicao, pc, st::public.status_pedido_compra, chave, t2, t4, prev FROM n;
+INSERT INTO public.sku_leadtime_history (tracking_id, empresa, sku_codigo_omie, quantidade_pedida, quantidade_recebida)
+  SELECT id, emp::public.empresa_reposicao, sku, qnota, q FROM n;
+INSERT INTO public.pedido_compra_sugerido (id, empresa, fornecedor_nome, status, data_ciclo) VALUES (8, 'OBEN', 'Fornecedor X', 'disparado', '2026-11-30');
+INSERT INTO public.pedido_compra_item (pedido_id, sku_codigo_omie, qtde_final) VALUES (8, '3008', 4);
+INSERT INTO public.sku_embalagem_equivalencia (empresa, sku_codigo_omie, fator_para_base, ativo) VALUES ('oben', '3018', 1, true);
+SQL
+eq "ANOTACONTROLE sem nota: a conta de antes (listado, cob 10)" "$(mot 3000)" "3000:listado:10.00"
+eq "ANOTAVIVA nota emitida e nao recebida conta (cobre)" "$(mot 3001)" "3001:cobre:50.00"
+eq "ANOTARECEBIDA recebida antes do retrato ja esta no fisico: nao conta" "$(mot 3002)" "3002:listado:10.00"
+eq "ANOTAAPOSRETRATO recebida depois do retrato: o fisico ainda nao a tem, conta" "$(mot 3003)" "3003:cobre:50.00"
+eq "ANOTACOMPC nota com pedido no Omie nao entra aqui (e do pendente)" "$(mot 3004)" "3004:listado:10.00"
+eq "ANOTACHAVEPC outra linha da mesma chave com pedido: nao entra" "$(mot 3005)" "3005:listado:10.00"
+eq "ANOTAPENDENTE ja no pendente: conta 1x (cob 50, nao 90)" "$(mot 3006)" "3006:cobre:50.00"
+eq "ANOTAPASSA so o que passa do pendente (1 + 1 + 3)" "$(mot 3007)" "3007:cobre:50.00"
+eq "ANOTAAPP ja no pedido do app: conta 1x (cob 50, nao 90)" "$(mot 3008)" "3008:cobre:50.00"
+eq "ANOTA31D emitida ha 31 dias: fora da janela" "$(mot 3009)" "3009:listado:10.00"
+eq "ANOTA30D emitida ha 30 dias: dentro da janela" "$(mot 3010)" "3010:cobre:50.00"
+eq "ANOTACHEGADEPOIS prevista para depois do fim do recesso: conta, como no motor e no pendente" "$(mot 3011)" "3011:cobre:50.00"
+eq "ANOTACANCELADA cancelada nao conta" "$(mot 3012)" "3012:listado:10.00"
+eq "ANOTASEMQTD sem quantidade nao fabrica" "$(mot 3013)" "3013:listado:10.00"
+eq "ANOTASEMSTATUS status NULL conta" "$(mot 3014)" "3014:cobre:50.00"
+eq "ANOTACHAVE2X mesma nota lancada 2x conta 1x (cob 30, nao 50)" "$(mot 3015)" "3015:listado:30.00"
+eq "ANOTACHAVERECEB chave ja recebida: a linha parada sai junto" "$(mot 3016)" "3016:listado:10.00"
+eq "ANOTAEMPRESA nota de outra empresa nao conta" "$(mot 3017)" "3017:listado:10.00"
+eq "ANOTAGRUPO em grupo de embalagem: nota nao entra (outra unidade)" "$(mot 3018)" "3018:grupo_equivalencia:10.00"
+eq "ANOTAUNIDADE quantidade na unidade do estoque, nao a da nota" "$(mot 3019)" "3019:cobre:50.00"
+eq "ANOTANAOBASTA nota pequena soma mas segue listado" "$(mot 3020)" "3020:listado:20.00"
+eq "ANOTADUAS duas notas somam" "$(mot 3021)" "3021:cobre:50.00"
+eq "ANOTARETRATOVELHO nota nao ressuscita retrato de outra epoca (sem_estoque)" \
+   "$(Pq -c "SELECT motivo||':'||COALESCE(cobertura_dias::text,'NULL') FROM public.calendario_antecipar_avaliacao('OBEN','2027-01-03','2026-12-01') WHERE sku_codigo_omie = 3022")" "sem_estoque:NULL"
+NOTA_LISTA="3000,3002,3004,3005,3009,3012,3013,3015,3016,3017,3020"
+eq "ANOTALISTA calendario_itens_antecipar acompanha (so os sem nota valida)" \
+   "$(Pq -c "SELECT string_agg(sku_codigo_omie::text, ',' ORDER BY sku_codigo_omie) FROM public.calendario_itens_antecipar('OBEN','2027-01-03','2026-12-01') WHERE sku_codigo_omie >= 3000")" "$NOTA_LISTA"
+eq "ANOTAMASTER master via JWT, sob a RLS das tabelas de nota, ve a mesma lista" \
+   "$(Pq -c "$(como "$M" "SELECT string_agg(sku_codigo_omie::text, ',' ORDER BY sku_codigo_omie) FROM public.calendario_itens_antecipar('OBEN','2027-01-03','2026-12-01') WHERE sku_codigo_omie >= 3000")" | tail -1)" "$NOTA_LISTA"
+eq "ANOTARES resumo conta os mesmos listados da lista" \
+   "$(Pq -c "SELECT (SELECT listados FROM public.calendario_itens_antecipar_resumo('OBEN','2027-01-03','2026-12-01')) = (SELECT count(*) FROM public.calendario_itens_antecipar('OBEN','2027-01-03','2026-12-01'))")" "t"
+# As duas cópias da regra andam juntas: CTE do motor vivo × CTE do calendário, sem comentário, "public." nem espaço.
+paridade_nota() {
+  python3 -I - "$MOTOR_USADO" "$MIG_NOTA_USADA" <<'PY'
+import re, sys
+def cte(p):
+    s = re.sub(r"--[^\n]*", "", open(p, encoding="utf-8").read())
+    a = re.findall(r"\n( *)nota_a_caminho AS \(\n(.*?)\n\1\),", s, re.S)
+    if len(a) != 1:
+        sys.exit("CTE nota_a_caminho: %d em %s" % (len(a), p))
+    return re.sub(r"\s+", " ", a[0][1].replace("public.", "").replace("p_data_ciclo", "p_hoje")).strip()
+m, c = cte(sys.argv[1]), cte(sys.argv[2])
+print("iguais" if m == c and "quantidade_recebida" in m else "DIFERENTES")
+PY
+}
+eq "ANOTAPARIDADE nota_a_caminho do calendario = a do motor (p_data_ciclo -> p_hoje)" "$(paridade_nota)" "iguais"
+P -q -c "DELETE FROM public.purchase_orders_tracking; DELETE FROM public.sku_leadtime_history; DELETE FROM public.pedido_compra_item WHERE pedido_id = 8; DELETE FROM public.pedido_compra_sugerido WHERE id = 8; DELETE FROM public.sku_embalagem_equivalencia WHERE sku_codigo_omie = '3018'; DELETE FROM public.sku_estoque_atual WHERE sku_codigo_omie::bigint >= 3000; DELETE FROM public.sku_parametros WHERE sku_codigo_omie >= 3000;"
+eq "ANOTADESFEITO bloco desfeito: a lista volta a ser a do relogio" \
    "$(ant "'OBEN','2027-01-03','2026-12-01'")" "L=1011:10.00:45,1014:10.00:45,1015:10.00:45,1021:10.00:45,1001:20.00:45,1012:44.50:45"
 
 # ── calendario_previsao_pedido (P1c): a MESMA regra da edge v1.17, antes do disparo ─────────────────────────────

@@ -5,4 +5,6 @@
 # Onda final: antecipar soma o trânsito do app (em_transito do motor), resumo avaliados/listados/sem_dado, prévia
 # do recebimento (calendario_previsao_pedido) e service_role nas postcondições — +26 asserts, +14 sabotagens.
 # Relógio do sync (20261119140000): trânsito do app com o corte por SKU do motor 20261118120000 — +7 asserts, +10 sabotagens.
-db/test-calendario-operacao.sh 124  falsificar=62
+# Nota a caminho (20261226230000): nota emitida sem pedido e não recebida, com a regra do motor (paridade de texto entre
+# as duas cópias) — +28 asserts, +23 sabotagens.
+db/test-calendario-operacao.sh 157  falsificar=91
