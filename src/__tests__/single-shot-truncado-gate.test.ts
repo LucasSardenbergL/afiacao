@@ -81,7 +81,7 @@ const DIVIDA: ReadonlyMap<string, number> = new Map([
   ['src/pages/TintCorantes.tsx', 2], // 15:tint_corantes 29:omie_products
   ['src/services/financeiroConciliacao.ts', 1], // 51:fin_movimentacoes
   ['supabase/functions/analyze-services/index.ts', 1], // 147:omie_servicos
-  ['supabase/functions/analyze-unified-order/index.ts', 1], // 599:omie_servicos (profiles/omie_products saíram: só-imagem em 2 passos, keyset em transcricao.ts)
+  ['supabase/functions/_shared/extracao-pedido.ts', 1], // omie_servicos (veio de analyze-unified-order/index.ts na F1.3 do agente de pedido)
   ['supabase/functions/calculate-scores/index.ts', 1], // 639:user_roles
   ['supabase/functions/disparar-pedidos-aprovados/index.ts', 1], // 1811:pedido_compra_sugerido
   ['supabase/functions/enviar-pedido-portal-sayerlack/index.ts', 1], // 2333:pedido_compra_sugerido

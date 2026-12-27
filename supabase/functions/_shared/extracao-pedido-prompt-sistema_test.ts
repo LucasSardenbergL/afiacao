@@ -1,5 +1,5 @@
-// Testa o CÓDIGO REAL de prompt-sistema.ts no runtime real (Deno).
-// Roda com: deno test --no-remote supabase/functions/analyze-unified-order/
+// Testa o CÓDIGO REAL de extracao-pedido-prompt-sistema.ts no runtime real (Deno).
+// Roda com: deno test --no-remote supabase/functions/_shared/extracao-pedido-prompt-sistema_test.ts
 //
 // Foco: o invariante que faz o prompt caching funcionar — o bloco estável tem de
 // ser BYTE-IDÊNTICO entre requests da mesma variante (senão todo cache é miss,
@@ -18,7 +18,7 @@ import {
   montarSystemBlocks,
   pagaEscritaSemNuncaLer,
   resumirUsoCache,
-} from "./prompt-sistema.ts";
+} from "./extracao-pedido-prompt-sistema.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) {

@@ -70,6 +70,7 @@ describe('a máscara está ligada nas saídas do nome do cliente', () => {
       'supabase/functions/omie-cliente/index.ts',
       'supabase/functions/omie-sync/index.ts',
       'supabase/functions/analyze-unified-order/index.ts',
+      'supabase/functions/_shared/extracao-pedido.ts', // a resposta da analyze-unified-order é montada aqui
     ]) {
       expect(ler(edge), edge).not.toMatch(cru);
     }
