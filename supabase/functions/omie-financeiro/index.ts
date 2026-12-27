@@ -91,6 +91,13 @@ import {
   triarLancamento,
   valoresParaDobra,
 } from "./extrato-dre.ts";
+import {
+  type Abertura,
+  carregarAberturas,
+  CODIGOS_PARCELA_EMPRESTIMO,
+  novoResumoParcelasDivida,
+  separarValorDoMes,
+} from "./parcelas-divida.ts";
 import { chamarOmieComPolitica, resfriamentoPendenteMs } from "./omie-chamada.ts";
 import {
   decidirModoCR,
@@ -2317,7 +2324,7 @@ async function calcularDRE(
     if (regime === "competencia") {
       return await buscarTitulosCompetencia(dbTitulos, {
         ...periodo, tabela: "fin_contas_pagar",
-        select: "valor_documento, valor_pago, data_pagamento, data_vencimento, categoria_codigo, categoria_descricao",
+        select: "valor_documento, valor_pago, data_pagamento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento",
       });
     }
     const data = await buscarTitulosCaixa(dbTitulos, {
@@ -2349,6 +2356,10 @@ async function calcularDRE(
   const histRes = await db.from("fin_dre_snapshots").select("ano, mes, receita_bruta").eq("company", company).eq("regime", "competencia");
   if (histRes.error) throw histRes.error; // histórico p/ RBT12: falha de DB não vira histórico vazio
   const histReceita = ((histRes.data ?? []) as Array<{ ano: number; mes: number; receita_bruta: number }>);
+
+  // v1.37: principal × juros das parcelas de empréstimo, pelo cadastro de Endividamento (parcelas-divida.ts).
+  const aberturas: Map<number, Abertura> = await carregarAberturas(dbTitulos, company);
+  const parcelasDivida = novoResumoParcelasDivida();
 
   // ── Classificar + bucketizar (caixa por data efetiva) ──
   const totais: Record<string, number> = {};
@@ -2405,7 +2416,7 @@ async function calcularDRE(
           if (row.status_titulo === "PAGTO PARCIAL") resumoCpb.parciais_por_baixa += 1;
           if (decisao.ressalva) resumoCpb.com_ressalva[decisao.ressalva] = (resumoCpb.com_ressalva[decisao.ressalva] ?? 0) + 1;
           caixaValor += val;
-          acumular(val, cod, desc, isReceita, classificarLinhaDRE({ categoria_codigo: cod, categoria_descricao: desc, isReceita, regime: regimeTrib, mapping }));
+          acumularTitulo(val, cod, desc, isReceita, codLanc);
           continue;
         }
         const baixaMap = isReceita ? baixaMapCR : baixaMapCP;
@@ -2421,9 +2432,23 @@ async function calcularDRE(
         caixaValor += val;
         if (usouFallback) fallbackValor += val;
       }
-      const c = classificarLinhaDRE({ categoria_codigo: cod, categoria_descricao: desc, isReceita, regime: regimeTrib, mapping });
-      acumular(val, cod, desc, isReceita, c);
+      acumularTitulo(val, cod, desc, isReceita, row.omie_codigo_lancamento as number | null);
     }
+  }
+
+  // Título: parcela de empréstimo com principal × juros CONHECIDOS entra como dois valores da mesma chave
+  // do detalhamento; todo o resto segue inteiro para a linha do mapa.
+  function acumularTitulo(val: number, cod: string, desc: string, isReceita: boolean, codLanc: number | null) {
+    const c = classificarLinhaDRE({ categoria_codigo: cod, categoria_descricao: desc, isReceita, regime: regimeTrib, mapping });
+    if (!isReceita && c.linha === "fora_dre" && val !== 0 && CODIGOS_PARCELA_EMPRESTIMO.has(cod)) {
+      const partes = separarValorDoMes(codLanc != null ? aberturas.get(Number(codLanc)) : undefined, val, parcelasDivida);
+      if (partes) {
+        if (partes.principal !== 0) acumular(partes.principal, cod, desc, isReceita, { ...c, linha: "nao_resultado" });
+        if (partes.juros !== 0) acumular(partes.juros, cod, desc, isReceita, { ...c, linha: "despesas_financeiras" });
+        return;
+      }
+    }
+    acumular(val, cod, desc, isReceita, c);
   }
 
   // Acumula UM valor já classificado em detalhamento/composição/totais/confiança. Único caminho
@@ -2631,6 +2656,8 @@ async function calcularDRE(
       composicao_despesas: composicaoDespesas,
       fora_dre: foraDRE,
       nao_resultado: naoResultado,
+      // v1.37 — parcelas de empréstimo abertas pelo Endividamento e as que seguem pendentes, por motivo.
+      parcelas_divida: parcelasDivida,
       // v1.18 — extrato sem título: o que entrou (por linha) e o que ficou fora, por motivo.
       extrato: resumoExtrato,
       // v1.19 — CMV gerencial (qtd faturada × CMC do mês), contrato cmv-gerencial-v1. Ausente = snapshot pré-v1.19.

@@ -82,7 +82,10 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // v1.35 (2026-12-04): action `reler_titulos`, SÓ LEITURA (releitura-titulos.ts) — relê por `nCodTitulo` uma lista curta
 //   de títulos de UMA empresa, sob o lease da conta e fora do `logSync`, e classifica cada chave arquivada como viva,
 //   apagada ou inconclusiva com as linhas cruas como evidência. Não grava espelho, marca nem log. Sync inalterado.
-export const VERSAO = "v1.36-mes-fechado";
+// v1.37 (2026-12-27): parcela de empréstimo (2.05.03) casada 1:1 com fin_divida_parcelas abre em juros (despesas_financeiras)
+//   e principal (nao_resultado), e deixa de ser pendência. Sem cadastro, ou na dúvida, segue inteira em fora_dre
+//   (parcelas-divida.ts). Contagem em detalhamento.parcelas_divida.
+export const VERSAO = "v1.37-juros-pelo-endividamento";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
