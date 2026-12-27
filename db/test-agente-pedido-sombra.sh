@@ -417,5 +417,5 @@ PY
   case "$(aplicar "s$SN" "$DIR/s$SN.sql")" in *POS_AGENTE_SOMBRA_FALHOU*) ok "S$SN a POS derruba: ${G%% ON *}";; *) nok "S$SN a POS deixou passar: $G";; esac
 done
 
-echo "RESULTADO: $PASS PASS, $FAIL FAIL (controles $CONTROLE, sabotagens $SN)"
+echo "RESULTADO PASS=$PASS FAIL=$FAIL (controles $CONTROLE, sabotagens $SN)"
 [ "$FAIL" = 0 ] && [ "$PASS" = $((CONTROLE + SN)) ]
