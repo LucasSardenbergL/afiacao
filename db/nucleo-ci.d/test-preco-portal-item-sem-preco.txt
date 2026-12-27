@@ -1,0 +1,3 @@
+# Preço do portal para item sem preço (20261226233000): IPI, fator, condição, prazo e código da leitura; preço existente
+# intocado; total do cabeçalho; gatilho que não derruba a geração; cron só com chave e alvo; ACL.
+db/test-preco-portal-item-sem-preco.sh 40  falsificar=20

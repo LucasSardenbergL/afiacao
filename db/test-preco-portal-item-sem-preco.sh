@@ -12,11 +12,9 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIG="$REPO_ROOT/supabase/migrations/20261226233000_preco_portal_item_sem_preco.sql"
-PGBIN="${PGBIN:-/opt/homebrew/opt/postgresql@17/bin}"
-[ -x "$PGBIN/initdb" ] || PGBIN="$(dirname "$(command -v initdb || echo /usr/lib/postgresql/17/bin/initdb)")"
 
 if [ "${1:-}" = "--falsificar" ]; then
-  # <sabotagem>:<assert que TEM de acusá-la>; POST!<marca> = a postcondição da migration aborta.
+  # <sabotagem>:<assert que TEM de acusá-la>; `POST!<marca>` = a postcondição da migration aborta.
   SABOTAGENS="sobrescreve:A_DIGITADO sem_ipi:A_IPI sem_fator:A_FATOR sem_unidade:A_UNIDADE com_grupo:A_GRUPO
     sem_condicao:A_SEM_CONDICAO sem_prazo:A_VELHO outro_codigo:A_OUTRO_CODIGO aceita_derivado:A_DERIVADO
     aprovado:A_APROVADO outro_fornecedor:A_ALVO ambiguo:A_AMBIGUO sem_total:A_TOTAL sem_motivo:A_MOTIVO
@@ -25,23 +23,35 @@ if [ "${1:-}" = "--falsificar" ]; then
   LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/falsifica-preco-portal.XXXXXX")"
   echo "== CONTROLE =="
   if ! SABOTAGEM="" bash "$0" > "$LOGDIR/controle.log" 2>&1 || ! grep -q "^FIM-OK preco-portal" "$LOGDIR/controle.log"; then
-    echo "controle VERMELHO (log: $LOGDIR/controle.log)"; tail -15 "$LOGDIR/controle.log"; exit 1
+    echo "controle VERMELHO: falsificacao abortada (log: $LOGDIR/controle.log)"; tail -15 "$LOGDIR/controle.log"; exit 1
   fi
   echo "controle verde"
-  falhou=0
+  falhas=0; n_sab=0
   for par in $SABOTAGENS; do
-    s="${par%%:*}"; alvo="${par#*:}"; log="$LOGDIR/$s.log"
-    if SABOTAGEM="$s" bash "$0" > "$log" 2>&1; then echo "SOBREVIVEU $s"; falhou=1; continue; fi
-    case "$alvo" in
-      POST!*) marca="POS FALHOU"; det="$(echo "${alvo#POST!}" | tr '_' ' ')"
-              if grep "$marca" "$log" | grep -q "$det"; then echo "morta $s ($alvo)"; else echo "ERRADA $s: esperava $alvo (log: $log)"; falhou=1; fi ;;
-      *) if grep -q "^VERMELHO $alvo " "$log"; then echo "morta $s ($alvo)"; else echo "ERRADA $s: esperava $alvo (log: $log)"; falhou=1; fi ;;
+    s="${par%%:*}"; a="${par#*:}"; n_sab=$((n_sab+1))
+    if SABOTAGEM="$s" bash "$0" > "$LOGDIR/$s.log" 2>&1; then
+      echo "FALHA $s: suite ficou VERDE"; falhas=$((falhas+1)); continue
+    fi
+    if ! grep -q "SABOTAGEM ATIVA: $s" "$LOGDIR/$s.log"; then
+      echo "FALHA $s: sabotagem NAO aplicou"; falhas=$((falhas+1)); continue
+    fi
+    case "$a" in
+      *!*) marca="${a#*!}"; marca="${marca//_/ }" ;;
+      *)   marca="FAIL $a " ;;
     esac
+    if grep -qF -- "$marca" "$LOGDIR/$s.log"; then
+      echo "OK $s: vermelha em [$marca]"
+    else
+      echo "FALHA $s: vermelha, mas NAO no assert esperado [$marca] (log: $LOGDIR/$s.log)"; falhas=$((falhas+1))
+    fi
   done
-  [ "$falhou" -eq 0 ] && { echo "FIM-OK falsificacao preco-portal"; rm -rf "$LOGDIR"; exit 0; }
-  exit 1
+  echo "SABOTAGENS: $((n_sab - falhas)) vermelhas / $falhas falhas"   # recibo exigido por db/roda-nucleo-ci.sh
+  [ "$falhas" -eq 0 ] && exit 0 || exit 1
 fi
 
+export PGVER=17
+# shellcheck disable=SC1091  # caminho resolvido em runtime a partir de REPO_ROOT
+. "$REPO_ROOT/db/lib/pg-harness.sh"
 RODADA="$(mktemp -d "/tmp/pgtest-preco-portal.XXXXXX")"
 DATA="$RODADA/data"
 export LC_ALL="${LOCALE_TESTE:-C}" LANG="${LOCALE_TESTE:-C}"
@@ -86,6 +96,7 @@ case "${SABOTAGEM:-}" in
   acl)              sab "REVOKE ALL ON FUNCTION public.reposicao_aplicar_preco_portal(bigint[]) FROM PUBLIC, anon, authenticated;" "" ;;
   *) echo "sabotagem desconhecida: $SABOTAGEM"; exit 2 ;;
 esac
+[ -z "${SABOTAGEM:-}" ] || echo "SABOTAGEM ATIVA: $SABOTAGEM"
 
 P <<'SQL'
 CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
@@ -135,9 +146,9 @@ echo "== aplica a migration 2x =="
 P -f "$RODADA/mig.sql" >/dev/null
 P -f "$RODADA/mig.sql" >/dev/null
 
-FALHAS=0
+PASS=0; FALHAS=0
 eq() { # <nome> <esperado> <obtido>
-  if [ "$2" = "$3" ]; then echo "ok $1"; else echo "VERMELHO $1 esperado=[$2] obtido=[$3]"; FALHAS=$((FALHAS + 1)); fi
+  if [ "$2" = "$3" ]; then echo "  OK $1"; PASS=$((PASS + 1)); else echo "  FAIL $1 esperado=[$2] obtido=[$3]"; FALHAS=$((FALHAS + 1)); fi
 }
 preco() { P -c "SELECT COALESCE(trim_scale(i.preco_unitario)::text,'NULL') FROM pedido_compra_item i WHERE sku_codigo_omie='$1' AND pedido_id=$2"; }
 motivo() { P -c "SELECT COALESCE(preco_portal_motivo,'NULL') FROM pedido_compra_item WHERE sku_codigo_omie='$1' AND pedido_id=$2"; }
@@ -237,5 +248,6 @@ for papel in anon authenticated; do
 done
 eq A_ACL_SERVICO 0 "$(P -c "SET ROLE service_role" -c "SELECT (reposicao_aplicar_preco_portal()->>'com_preco')")"
 
-[ "$FALHAS" -eq 0 ] || { echo "FIM-VERMELHO falhas=$FALHAS"; exit 1; }
+echo "PASS=$PASS FAIL=$FALHAS"
+[ "$FALHAS" -eq 0 ] || exit 1
 echo "FIM-OK preco-portal"
