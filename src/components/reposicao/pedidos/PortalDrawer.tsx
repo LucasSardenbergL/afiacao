@@ -34,6 +34,7 @@ import { AlertTriangle, Ban, CheckCircle2, Loader2, RotateCw } from 'lucide-reac
 import { PedidoSugerido, StatusEnvioPortal } from './types';
 import { portalStatusMeta, decidirAcaoPortal, podeCancelarPorRecusaDefinitiva, mensagemOmieSemProva, conciliacaoOmieConfirmada } from './shared';
 import { CancelarModal } from './CancelarModal';
+import { NaoRecebidoPortal } from './NaoRecebidoPortal';
 import { PortalScreenshot } from './PortalScreenshot';
 import { AVISO_DISPARO_PENDENTE, lerRecompradas, textoRecomprado } from './falha-recomprada';
 
@@ -216,7 +217,7 @@ export function PortalDrawer({
                   <>
                     O resultado do envio ficou <strong>ambíguo</strong> — o pedido <strong>pode já existir</strong> no
                     portal Sayerlack (risco de duplicar). Confira no portal ANTES de conciliar. Se ele já está lá,
-                    copie o número e concilie abaixo. Se NÃO está, NÃO concilie — use "Forçar reenvio".
+                    copie o número e concilie abaixo. Se NÃO está, NÃO concilie: use "A fábrica não recebeu".
                   </>
                 ) : (
                   <>
@@ -263,6 +264,16 @@ export function PortalDrawer({
               <CheckCircle2 className="w-4 h-4 mr-1" />
               Conciliar manualmente
             </Button>
+          )}
+          {acao.kind === 'conciliar' && podeEscrever && (
+            <NaoRecebidoPortal
+              pedidoId={pedido.id}
+              estadoVisto={status}
+              onCancelado={() => {
+                invalidate();
+                onOpenChange(false);
+              }}
+            />
           )}
 
           {podeCancelar && (

@@ -115,4 +115,10 @@ confundido com consulta sem resposta. "Conferir no Omie" sem desfecho não gera 
 início do run; se outro disparo o levasse a `falha_envio` no meio e o motor recomprasse, passava. Agora quem diz o status é o banco:
 uma pergunta a mais por pedido aprovado, e sem resposta não envia. Barrado no meio do run, o log mantém o canal real (portal,
 simulação), e o PO achado na consulta guarda quem liberou o mínimo. Sem migration.
+
+`v1.26-so-o-reservado-foi-enviado` (2026-12-26, achado do Codex no #4849): o 202 do portal valia como "envio iniciado" mesmo com a
+lista de reservados vazia (já em voo, ou recomprado depois da última pergunta). Agora só com o próprio id em `pedido_ids`; sem ele,
+a trava da recompra é refeita e o desfecho é `recomprado_em_outro_pedido` ou `nao_disparado`, sem gravar nada. O pré-claim perdido
+segue o mesmo caminho. Se outro disparo reservou primeiro, o envio está em curso: `aguardando_portal_sayerlack`, sem e-mail de problema
+e sem gravar (gravar renovava o relógio do watchdog). Funciona com a edge do portal nova ou anterior.
 ```

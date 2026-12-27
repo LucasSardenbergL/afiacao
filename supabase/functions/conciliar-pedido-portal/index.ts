@@ -173,7 +173,8 @@ Deno.serve(async (req: Request) => {
   const iniciadoEm = agora;
 
   // 2. Marcar pedido como sucesso_portal com o protocolo informado.
-  const { error: upErr } = await supabase
+  // Só se nada mudou desde a leitura acima: noutra aba, o master pode ter cancelado ("A fábrica não recebeu").
+  const gravacao = supabase
     .from("pedido_compra_sugerido")
     .update({
       status_envio_portal: "sucesso_portal",
@@ -182,12 +183,24 @@ Deno.serve(async (req: Request) => {
       enviado_portal_em: agora,
       portal_proximo_retry_em: null,
     })
-    .eq("id", pedidoId);
+    .eq("id", pedidoId)
+    .eq("status_envio_portal", statusAnterior);
+  const { data: conciliados, error: upErr } = await (pedido.portal_protocolo === null
+    ? gravacao.is("portal_protocolo", null)
+    : gravacao.eq("portal_protocolo", pedido.portal_protocolo)
+  ).select("id");
 
   if (upErr) {
     return new Response(
       JSON.stringify({ error: `Falha ao atualizar pedido: ${upErr.message}` }),
       { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+    );
+  }
+
+  if (!conciliados || conciliados.length === 0) {
+    return new Response(
+      JSON.stringify({ error: `Pedido ${pedidoId} mudou de estado durante a conciliação. Nada foi gravado; reabra o pedido e confira.` }),
+      { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   }
 

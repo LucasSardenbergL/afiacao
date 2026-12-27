@@ -33,7 +33,10 @@ export const respostaSonda = criarRespostaSonda("enviar-pedido-portal-sayerlack"
  * v1.20: login e Novo Pedido esperam o div#loader do portal sair de cima antes do clique.
  */
 // v1.21: só anotações de tipo (erros do build-errors.log do Lovable). O JavaScript gerado do index.ts é idêntico ao da anterior.
-export const VERSAO = "v1.22-grade-sem-linha-a-mais";
+// v1.22 (grade-sem-linha-a-mais): para antes de efetivar quando a grade do portal tem mais linhas que o pedido aprovado.
+// v1.23: envio só com pedido_id (o lote, sem as conferências do disparo, responde 410); nada reservado = accepted false, e a trava ocupada pelo gerador
+// também, em vez do 500 que virava falha_envio.
+export const VERSAO = "v1.23-so-envia-o-que-reservou";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
