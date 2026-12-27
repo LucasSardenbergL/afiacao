@@ -62,7 +62,7 @@ cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true
 trap cleanup EXIT
 "$PGBIN/initdb" -D "$DATA" -U postgres -A trust -E UTF8 >/dev/null
 "$PGBIN/pg_ctl" -D "$DATA" -o "-c listen_addresses='' -k $RODADA -c fsync=off -c timezone=UTC" -w -t 120 -l "$RODADA/pg.log" start >/dev/null
-P() { "$PGBIN/psql" -h "$RODADA" -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt "$@"; }
+P() { "$PGBIN/psql" -X -h "$RODADA" -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt "$@"; }
 
 # ── Sabotagem: uma camada por vez, na CÓPIA da migration ──
 cp "$MIG" "$RODADA/mig.sql"
