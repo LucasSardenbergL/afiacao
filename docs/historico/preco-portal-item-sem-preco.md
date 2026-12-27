@@ -26,6 +26,9 @@ O motor usa o CMC do Omie e, sem ele, a média das compras recebidas. Item nunca
 - Leitura mais nova em outra condição aposenta as antigas.
 - A tela não aprova item que ganhou preço depois de aberta sem a pessoa conferir.
 
+## Portal fechado (2026-12-27)
+As duas primeiras buscas reais (rodadas `b51cd7f3` e `a86054ce`, domingo) morreram em `login_start`: o portal fica desligado de sábado 12h a segunda 6h. O disparo e a varredura já respeitavam a janela; a captura não. Agora ela recusa com `portal_fechado` antes de abrir navegador ou rodada (v2.1), em todos os modos. Rodada que falha contaria como tentativa e faria o automático esperar 20 h.
+
 ## Limites conhecidos
 - **Antes de ligar `reposicao_auto_aprovacao_ativa`:** hoje item sem preço obriga decisão humana; com o preço do portal o pedido vira elegível à aprovação automática. Excluir ali os pedidos com `preco_portal_captura_id`.
 - Reenvio de pedido aprovado há mais de 3 dias, pedido durante uma leitura (até 6 min), fica na fila sem retentativa automática: reenviar de novo.

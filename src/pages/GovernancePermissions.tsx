@@ -9,6 +9,7 @@ import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Separator } from '@/components/ui/separator';
 import { toast } from 'sonner';
+import { avisarMudancaPermissao, exigirAutor, registrarMudancaPermissao } from '@/lib/governanca/registro-permissao';
 import { Lock, ShieldCheck, Info, Settings, Eye, Brain } from 'lucide-react';
 
 /* ─── Permission Definitions grouped by domain ─── */
@@ -89,29 +90,34 @@ export default function GovernancePermissions() {
 
   const toggleMutation = useMutation({
     mutationFn: async ({ userId, permKey, granted }: { userId: string; permKey: string; granted: boolean }) => {
+      const autor = exigirAutor(user?.id);
       const existing = overrides?.find(o => o.user_id === userId && o.permission_key === permKey);
       if (existing) {
-        const { error } = await supabase
+        const { data, error } = await supabase
           .from('permission_overrides')
           .update({ granted })
-          .eq('id', existing.id);
+          .eq('id', existing.id)
+          .select('id');
         if (error) throw error;
+        // UPDATE barrado pela RLS não dá erro, só não alcança linha: sem isto o histórico
+        // registraria uma mudança que não aconteceu.
+        if (!data?.length) throw new Error('a permissão não foi alterada. Você pode não ter acesso, ou ela já foi removida.');
       } else {
         const { error } = await supabase
           .from('permission_overrides')
-          .insert({ user_id: userId, permission_key: permKey, granted, granted_by: user?.id });
+          .insert({ user_id: userId, permission_key: permKey, granted, granted_by: autor });
         if (error) throw error;
       }
-      await supabase.from('permission_change_log').insert({
+      return registrarMudancaPermissao({
         target_user_id: userId,
-        changed_by: user?.id || '',
+        changed_by: autor,
         change_type: 'permission_override',
         new_value: `${permKey}=${granted}`,
       });
     },
-    onSuccess: () => {
+    onSuccess: (registrado) => {
       queryClient.invalidateQueries({ queryKey: ['gov-perm-overrides'] });
-      toast.success('Permissão atualizada');
+      avisarMudancaPermissao(registrado, 'Permissão atualizada');
     },
     onError: (e) => toast.error('Erro: ' + e.message),
   });

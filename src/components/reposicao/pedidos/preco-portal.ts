@@ -52,6 +52,7 @@ export async function lerPrecosDoPedido(pedidoId: number): Promise<{ id: number;
 const RECUSAS: Record<string, string> = {
   run_ativo: 'Já há uma leitura do portal em andamento. Aguarde alguns minutos.',
   envio_em_curso: 'Há um pedido sendo enviado ao portal agora. Tente de novo quando ele terminar.',
+  portal_fechado: 'O portal da Sayerlack fica fora do ar de sábado 12h a segunda 6h. Nada foi tentado: busque de novo depois disso.',
 };
 
 export type ResultadoBusca = { comPreco: number; semPreco: number; leituraFalhou: boolean };

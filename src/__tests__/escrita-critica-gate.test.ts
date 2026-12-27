@@ -111,8 +111,6 @@ const E1_DIVIDA: ReadonlyMap<string, number> = new Map([
   ['src/pages/Auth.tsx', 2],
   ['src/pages/FinanceiroConciliacao.tsx', 1],
   ['src/pages/GovernanceMathParams.tsx', 3],
-  ['src/pages/GovernancePermissions.tsx', 1],
-  ['src/pages/GovernanceUsers.tsx', 1],
   // ProductionOrders.tsx QUITADO: o `.update` de `in_progress` passou a capturar `{ data, error }`
   // e a exigir a linha devolvida — antes o toast "Produção iniciada!" saía mesmo sem gravar.
   // src/pages/RecebimentoConferencia.tsx QUITADO (PR 1.4, Codex P2.1): o UPDATE do fim da conferência checa erro e 1 linha.
