@@ -102,7 +102,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "sinais-batch": "ed6ae6b8dd08c6f8d39228f1d5d0d466d656bc232f6134166a3b2aeeeed08586",
   "sonda-relay": "18f452eb3fe28ea21389d3501ff9825e7053af2d05b36db88c0681fc7a0404a6",
   "structure-customer-process": "287f063c8791cca54f09e0fa1f122befcf8dafef6a5fa4dfbc76b11b0cc656a0",
-  "sync-reprocess": "7475bce805f1e2b2b00043e2deb812ddfb49b7879841060ce74280d4965ed3d4",
+  "sync-reprocess": "4319aa9dd8ed6bf9615e53256219426bf0fb82dd7222d0f99e6d0adc353c9c25",
   "tactical-plans-batch": "442dad86b5abe4d8b4fc070b444b2bf7eae947381f52f658fc9d8680b03bc3d5",
   "telefonia-turn-creds": "dcd5c9dbeeba2cf00f288a3eed264b1e04465d9ad59391d09dd6181de9107225",
   "tint-omie-sync": "cb02d31f30329f4ebb93643e382bbb98b69cc2073e02a3cf272ea822614cbaae",
