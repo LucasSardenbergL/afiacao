@@ -39,6 +39,8 @@ vi.mock('../useDetalhesModal', () => ({
       condicaoMudou: false,
       salvarMutation: mutacao,
       salvarCondicaoMutation: mutacao,
+      usarSempreMutation: mutacao,
+      podeUsarSempre: false,
       aprovarMutation: mutacao,
       removerItemMutation: mutacao,
       descontinuarMutation: mutacao,

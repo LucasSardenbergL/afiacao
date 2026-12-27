@@ -51,6 +51,7 @@ import { OverrideMinimoButton } from '@/components/reposicao/pedidos/OverrideMin
 import { acaoLinhaAtencao, particionarAtencao } from '@/components/reposicao/pedidos/shared';
 import { useFalhasRecompradas } from '@/components/reposicao/pedidos/falha-recomprada';
 import { AvisoRecomprado } from '@/components/reposicao/pedidos/AvisoRecomprado';
+import { AvisarFornecedorCard } from '@/components/reposicao/pedidos/AvisarFornecedorCard';
 import { AbaixoMinimoCard } from '@/components/reposicao/pedidos/AbaixoMinimoCard';
 import { PoSumidoCard } from '@/components/reposicao/pedidos/PoSumidoCard';
 import { PoABaixarCard } from '@/components/reposicao/pedidos/PoABaixarCard';
@@ -1171,6 +1172,8 @@ export default function AdminReposicaoPedidos() {
           {poSumidoPedeAcao && poSumidoCard}
         </section>
       )}
+
+      <AvisarFornecedorCard podeEscrever={podeEscrever} />
 
       <Tabs defaultValue="hoje" onValueChange={(aba) => track('reposicao.pedidos_aba', { aba })}>
         <TabsList>
