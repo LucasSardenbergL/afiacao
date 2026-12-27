@@ -838,4 +838,116 @@ export const AUTHZ_FUNCOES_FECHADAS: Record<string, FuncaoFechada> = {
     permitido: PORTA_FECHADA,
     motivo: 'reserva o rascunho do portal para uma leitura; SECDEF, só a edge sayerlack-captura-precos (service_role)',
   },
+  // 2026-12-27: classe achada na revisão do #4874. VOLATILE + INVOKER, abertas a `anon` só pelo default privilege do
+  // projeto; chamadas por tela logada, edge (service_role) e pg_cron (owner). A RLS segue valendo para a equipe.
+  'public.aplicar_promocoes_no_ciclo': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.atualizar_campanha_datas_corte': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.atualizar_classificacao_skus': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.atualizar_descricao_sku_parametros': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.atualizar_estados_eventos_comerciais': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.atualizar_parametros_numericos_skus': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.ciclo_oportunidade_do_dia': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.classificar_sayerlack_grupo_default': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.detectar_outliers_empresa': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.expandir_promocao_item': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.fin_refresh_analise_dimensoes': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.gerar_pedidos_oportunidade_ciclo': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.gerar_pedidos_sugeridos_ciclo': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.marcar_alerta_notificado': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.preencher_parametros_faltantes_skus': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.processar_alertas_pendentes_notificacao': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.registrar_aumento_via_vision': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.registrar_polling_resultado': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.registrar_substituicao_sku': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.rodar_bateria_simulacao': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.simular_formula_estoque': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
+  'public.validar_sku_para_aplicacao': {
+    fechadaPor: '20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql',
+    permitido: PORTA_GATE,
+    motivo: 'grava sob a RLS de quem chama (INVOKER); nenhum chamador sem login',
+  },
 };
