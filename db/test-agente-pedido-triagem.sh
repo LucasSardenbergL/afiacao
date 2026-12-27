@@ -116,8 +116,11 @@ eq "A5 continua dormente e sem destino algum" \
    "$(sql real -c "SELECT (SELECT ativo FROM public.agente_pedido_config) || '|' || (SELECT count(*) FROM public.agente_pedido_mensagem_destino)")" "false|0"
 S="$(sql postgres -c "CREATE DATABASE sem_f11" >/dev/null; sql sem_f11 -c "CREATE SCHEMA private" >/dev/null; aplicar sem_f11 "$TRI")"
 case "$S" in *PRE_AGENTE_TRIAGEM_FALHOU*) ok "A6 sem a F1.1 a PRE aborta";; *) nok "A6 $S";; esac
-clona base com_grant
+clona base com_grant; clona base com_acl
 sql com_grant -c "ALTER DEFAULT PRIVILEGES IN SCHEMA private GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role" >/dev/null
+sql com_acl -c "CREATE ROLE papel_extra" -c "ALTER DEFAULT PRIVILEGES IN SCHEMA private GRANT EXECUTE ON FUNCTIONS TO papel_extra" >/dev/null
+S="$(aplicar com_acl "$TRI" || true)"
+case "$S" in *"do dono executa private.agente_pedido"*) ok "A8 EXECUTE para um papel fora da lista derruba a POS";; *) nok "A8 $S";; esac
 tem "A7 privilegio padrao do Supabase nao abre o EXECUTE" "$(aplicar com_grant "$TRI")" POS_AGENTE_TRIAGEM_OK
 
 # ── Casos com relógio controlado ────────────────────────────────────────────────────────────────────
@@ -135,6 +138,9 @@ BEGIN
   DELETE FROM public.agente_pedido_config;
   INSERT INTO public.agente_pedido_config (ativo, telefone_da_conta, ligado_em, desligado_em, updated_at)
   VALUES (p_ativo, '37999990001', p_ligado, p_desligado, t.b());
+  TRUNCATE public.agente_pedido_config_historico;
+  INSERT INTO public.agente_pedido_config_historico (ativo, em)
+  SELECT * FROM (VALUES (true, p_ligado), (false, p_desligado)) v(a, em) WHERE em IS NOT NULL;
   PERFORM set_config('session_replication_role', 'origin', true);
 END $$;
 CREATE FUNCTION t.zera() RETURNS void LANGUAGE plpgsql AS $$
@@ -238,10 +244,16 @@ CREATE FUNCTION t.c_t6() RETURNS void LANGUAGE plpgsql AS $$ DECLARE b timestamp
   -- mensagem chegando durante a leitura: segue processando, e a contagem sobe para a RPC descartar o resultado
   PERFORM t.lendo(b + interval '10 minutes'); PERFORM t.msg(4, '37988880001', b + interval '3 minutes'); PERFORM t.roda(b + interval '3 minutes');
   PERFORM t.eq('T6e', t.ent() || ' ' || (SELECT run_id IS NOT NULL AND lease_ate = b + interval '10 minutes' FROM public.agente_pedido_entrada),
-                      'processando|-|-|v0|s4|t0 true');
+                      'processando|-|-|v0|s4|t-1 true');
   -- série 6: (37) 6234-0001 pode ser o FIXO de outra pessoa, não o celular (37) 96234-0001 sem o 9
   PERFORM t.zera(); PERFORM t.msg(1, '37962340001', b); PERFORM t.msg(2, '3762340001', b + interval '1 second'); PERFORM t.roda(b + interval '2 seconds');
   PERFORM t.eq('T6f', (SELECT string_agg(telefone_chave || '|s' || mensagens_seq, ' ' ORDER BY primeira_mensagem_em) FROM public.agente_pedido_entrada), '37962340001|s1 3762340001|s1');
+END $$;
+-- a que chegou antes e só foi confirmada depois: a primeira mensagem da entrada é ela
+CREATE FUNCTION t.c_t6g() RETURNS void LANGUAGE plpgsql AS $$ DECLARE b timestamptz := t.b(); BEGIN
+  PERFORM t.msg(1, '37988880001', b + interval '1 minute'); PERFORM t.roda(b + interval '1 minute');
+  PERFORM t.msg(2, '37988880001', b); PERFORM t.roda(b + interval '2 minutes');
+  PERFORM t.eq('T6g', (SELECT concat_ws('|', primeira_mensagem_em = b, rodada_desde = b, ultima_mensagem_em = b + interval '1 minute') FROM public.agente_pedido_entrada), 't|t|t');
 END $$;
 CREATE FUNCTION t.c_t7() RETURNS void LANGUAGE plpgsql AS $$ DECLARE b timestamptz := t.b(); r jsonb; BEGIN
   PERFORM t.msg(1, '37988880001', b); PERFORM t.roda(b);
@@ -261,6 +273,13 @@ CREATE FUNCTION t.c_t7() RETURNS void LANGUAGE plpgsql AS $$ DECLARE b timestamp
   PERFORM t.lendo(b + interval '9 minutes'); UPDATE public.agente_pedido_entrada SET tentativas = 2;
   PERFORM t.msg(3, '37988880001', b + interval '9 minutes'); PERFORM t.roda(b + interval '9 minutes');
   PERFORM t.eq('T7d', t.ent(), 'coletando|nao_lida|tentativas_esgotadas|v0|s3|t0');
+END $$;
+-- a mensagem que chega durante a terceira leitura não herda as tentativas que não a incluíram
+CREATE FUNCTION t.c_t7e() RETURNS void LANGUAGE plpgsql AS $$ DECLARE b timestamptz := t.b(); BEGIN
+  PERFORM t.msg(1, '37988880001', b); PERFORM t.roda(b); UPDATE public.agente_pedido_entrada SET tentativas = 2;
+  PERFORM t.lendo(b + interval '5 minutes'); PERFORM t.msg(2, '37988880001', b + interval '4 minutes'); PERFORM t.roda(b + interval '4 minutes');
+  PERFORM t.roda(b + interval '5 minutes');
+  PERFORM t.eq('T7e', t.ent(), 'coletando|-|-|v0|s2|t0');
 END $$;
 CREATE FUNCTION t.c_t7b() RETURNS void LANGUAGE plpgsql AS $$ DECLARE b timestamptz := t.b(); BEGIN
   PERFORM t.msg(1, '37988880001', b); PERFORM t.roda(b);
@@ -315,6 +334,17 @@ CREATE FUNCTION t.c_t9() RETURNS void LANGUAGE plpgsql AS $$ DECLARE b timestamp
   PERFORM t.roda(b + interval '90 minutes');
   PERFORM t.eq('T9c', t.ent(), 'fechada|nao_pedido|-|v1|s1|t0 ; coletando|-|-|v0|s1|t0');
 END $$;
+-- a mensagem que ficou fora do lote segura o fechamento da entrada dela
+CREATE FUNCTION t.c_t9d() RETURNS void LANGUAGE plpgsql AS $$ DECLARE b timestamptz := t.b(); BEGIN
+  PERFORM t.msg(1, '37988880001', b); PERFORM t.roda(b); PERFORM t.lida('nao_pedido', b + interval '4 minutes');
+  PERFORM t.msg(2, '37999990001', b + interval '28 minutes');  -- 1000 do próprio número da conta enchem o lote
+  INSERT INTO public.whatsapp_messages (conversation_id, direction, type, wa_timestamp, created_at)
+  SELECT c.id, 'in', 'text', b, b + interval '28 minutes' FROM public.whatsapp_conversations c, generate_series(1, 999) g WHERE c.phone_key = '37999990001';
+  PERFORM t.msg(3, '3788880001', b + interval '29 minutes'); PERFORM t.roda(b + interval '30 minutes');
+  PERFORM t.eq('T9d', t.ent(), 'processada|nao_pedido|-|v1|s1|t0');
+  PERFORM t.roda(b + interval '31 minutes');
+  PERFORM t.eq('T9e', t.ent(), 'coletando|nao_pedido|-|v1|s2|t0');
+END $$;
 CREATE FUNCTION t.c_t10() RETURNS void LANGUAGE plpgsql AS $$ DECLARE s timestamptz := '2027-03-12 22:00:00-03'; r jsonb; BEGIN
   PERFORM t.eq('T10d', (SELECT string_agg(to_char(private.agente_pedido_dia_util_seguinte(date '2027-03-08' + g), 'MM-DD'), ' ' ORDER BY g) FROM generate_series(0, 6) g),
                        '03-09 03-10 03-11 03-12 03-15 03-15 03-15');
@@ -341,9 +371,22 @@ CREATE FUNCTION t.c_t11() RETURNS void LANGUAGE plpgsql AS $$ DECLARE b timestam
   PERFORM t.zera(); PERFORM t.msg(1, '37988880001', b, '2 seconds', 'out'); PERFORM t.roda(b);
   PERFORM t.eq('T11b', t.dest() || ' ' || t.ent(), '1:sem nenhuma');
 END $$;
+-- desligar e religar no meio do minuto: a do período ligado recebe destino, a do desligado nunca
+CREATE FUNCTION t.c_t11c() RETURNS void LANGUAGE plpgsql AS $$ DECLARE b timestamptz := t.b(); BEGIN
+  PERFORM t.msg(1, '37988880001', b); PERFORM t.msg(2, '37988880002', b + interval '20 seconds'); PERFORM t.msg(3, '37988880003', b + interval '40 seconds');
+  PERFORM t.cfg(true, b + interval '30 seconds');
+  INSERT INTO public.agente_pedido_config_historico (ativo, em) VALUES (true, b - interval '1 day'), (false, b + interval '10 seconds');
+  PERFORM t.roda(b + interval '1 minute');
+  PERFORM t.eq('T11c', t.dest(), '1:entrada 2:sem 3:entrada');
+  -- desligado sem religar: a pendente do período ligado também não some, e fecha como não lida
+  PERFORM t.zera(); PERFORM t.msg(1, '37988880001', b); PERFORM t.msg(2, '37988880002', b + interval '20 seconds');
+  PERFORM t.cfg(false, b - interval '1 day', b + interval '10 seconds'); PERFORM t.roda(b + interval '1 minute');
+  PERFORM t.eq('T11d', t.dest() || ' ' || t.ent(), '1:entrada 2:sem coletando|-|-|v0|s1|t0');
+  PERFORM t.roda(b + interval '31 minutes'); PERFORM t.eq('T11e', t.ent(), 'fechada|nao_lida|agente_desligado|v0|s1|t0');
+END $$;
 CREATE FUNCTION t.c_t12() RETURNS void LANGUAGE plpgsql AS $$ DECLARE b timestamptz := t.b(); r jsonb; BEGIN
   PERFORM t.msg(1, '37988880001', b); PERFORM t.msg(2, '37988880002', b + interval '1 second'); PERFORM t.roda(b + interval '1 second');
-  UPDATE public.agente_pedido_entrada SET estado = 'processando', run_id = gen_random_uuid(), lease_ate = b + interval '2 hours' WHERE telefone_chave = '3788880002';
+  UPDATE public.agente_pedido_entrada SET estado = 'processando', run_id = gen_random_uuid(), lease_ate = b + interval '10 minutes' WHERE telefone_chave = '3788880002';
   PERFORM t.msg(3, '37988880003', b + interval '2 seconds'); PERFORM t.roda(b + interval '2 seconds');
   UPDATE public.agente_pedido_entrada SET estado = 'processada', resultado = 'pedido', versao = 1, rodada_desde = NULL WHERE telefone_chave = '3788880003';
   PERFORM t.cfg(false, b - interval '1 day', b + interval '1 minute');
@@ -378,7 +421,6 @@ CREATE FUNCTION t.c_tl() RETURNS void LANGUAGE plpgsql AS $$ DECLARE b timestamp
   SELECT c.id, 'in', 'text', b, b + g * interval '1 millisecond' FROM public.whatsapp_conversations c, generate_series(1, 1000) g;
   r1 := t.roda(b + interval '2 seconds'); r2 := t.roda(b + interval '3 seconds');
   PERFORM t.eq('TL', (r1->>'destinadas') || '+' || (r2->>'destinadas') || ' ' || t.ent(), '1000+1 coletando|-|-|v0|s1001|t0');
-  DELETE FROM public.agente_pedido_evento WHERE tipo = 'mensagem_anexada';  -- fora do denominador do T15
 END $$;
 
 DO $$ DECLARE f text; BEGIN
@@ -389,7 +431,7 @@ DO $$ DECLARE f text; BEGIN
   END LOOP;
   PERFORM t.zera();
   PERFORM t.eq('T15', (SELECT string_agg(tipo || '=' || n, ' ' ORDER BY tipo COLLATE "C") || ' total=' || sum(n) FROM (SELECT tipo, sum(n) AS n FROM t.acum GROUP BY tipo) x),
-    'entrada_aberta=29 entrada_antiga=7 entrada_fechada=5 entrada_reaberta=7 lease_vencido=5 mensagem_anexada=67 mensagem_eco=2 mensagem_interno=3 nao_lida=7 rascunho_expirado=2 releitura_falhou=3 total=137');
+    'entrada_aberta=35 entrada_antiga=7 entrada_fechada=5 entrada_reaberta=8 lease_vencido=6 mensagem_anexada=1069 mensagem_eco=1002 mensagem_interno=3 nao_lida=8 rascunho_expirado=2 releitura_falhou=3 total=2148');
 END $$;
 SELECT CASE WHEN passou THEN 'PASS ' || caso ELSE 'FAIL ' || caso || ' - esperado [' || COALESCE(esperado, 'NULL') || '], veio [' || COALESCE(veio, 'NULL') || ']' END FROM t.res ORDER BY n;
 SQL
@@ -401,7 +443,7 @@ sql casos -f "$DIR/apoio.sql" >/dev/null
 sql casos -c "DO \$x\$ BEGIN EXECUTE replace(pg_get_functiondef('$FN'::regprocedure), 'clock_timestamp()', \$q\$$RELOGIO\$q\$); END \$x\$" >/dev/null
 
 casos() { PGTZ="${2:-UTC}" sql "$1" -f "$DIR/casos.sql" 2>&1 || echo "FAIL casos_nao_terminaram"; }
-ESPERADOS=52
+ESPERADOS=59
 for FUSO in UTC America/Sao_Paulo Asia/Tokyo; do
   B="c_$(printf '%s' "$FUSO" | tr 'A-Z/' 'a-z_')"; clona casos "$B"
   casos "$B" "$FUSO" > "$DIR/$B.log"
@@ -454,6 +496,7 @@ GRANT USAGE ON SCHEMA public, private, auth TO dono;
 DO $x$ DECLARE r record; BEGIN
   FOR r IN SELECT c.oid::regclass AS t FROM pg_class c WHERE c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace LOOP EXECUTE format('ALTER TABLE %s OWNER TO dono', r.t); END LOOP;
   FOR r IN SELECT p.oid::regprocedure AS f FROM pg_proc p WHERE p.pronamespace IN ('public'::regnamespace, 'private'::regnamespace) LOOP EXECUTE format('ALTER FUNCTION %s OWNER TO dono', r.f); END LOOP;
+  ALTER VIEW private.agente_pedido_mensagem_pendente OWNER TO dono;
 END $x$;
 UPDATE public.agente_pedido_config SET telefone_da_conta = '37999990001', ativo = true;
 INSERT INTO public.profiles VALUES ('c1000000-0000-0000-0000-000000000001', '(37) 98888-0001');
@@ -465,7 +508,39 @@ R="$("$PGBIN/psql" -X -h "$DIR" -p "$PORT" -U dono -d t14 -v ON_ERROR_STOP=1 -qA
 eq "T14 o comando do cron roda em sessao limpa, sem superusuario" "$R|$(sql t14 -c "SELECT string_agg(COALESCE(cliente_origem, '-'), ',' ORDER BY telefone_chave) FROM public.agente_pedido_entrada")" \
    '{"fechadas": 0, "expirados": 0, "destinadas": 2, "entradas_abertas": 2, "leases_devolvidos": 0}|titular_unico,-'
 
-CONTROLE=14
+# ── T16: conversa travada por outra sessão (a equipe escolhendo o cliente): a triagem não espera, e destina depois ──
+# imprime: destinadas com a conversa travada | destinadas depois de solta. Com espera, o lock_timeout devolve 55P03
+ocupada() {
+  sql "$1" >/dev/null <<'SQL'
+UPDATE public.agente_pedido_config SET telefone_da_conta = '37999990001', ativo = true;
+INSERT INTO public.whatsapp_conversations (id, phone_key) VALUES ('d1000000-0000-0000-0000-000000000001', '37988880001'), ('d2000000-0000-0000-0000-000000000002', '37988880002');
+INSERT INTO public.whatsapp_messages (conversation_id, direction, type, wa_timestamp) SELECT id, 'in', 'text', now() FROM public.whatsapp_conversations;
+SQL
+  sql "$1" > "$DIR/oc_a.log" 2>&1 <<'SQL' &
+BEGIN;
+SELECT 1 FROM public.whatsapp_conversations WHERE phone_key = '37988880001' FOR UPDATE;
+SELECT pg_advisory_lock(78);
+DO $x$ BEGIN FOR i IN 1..400 LOOP EXIT WHEN EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = 79 AND granted); PERFORM pg_sleep(0.05); END LOOP; END $x$;
+COMMIT;
+SQL
+  local pa=$! um dois
+  um="$(sql "$1" 2>&1 <<SQL || true
+\\set VERBOSITY sqlstate
+SET lock_timeout = '2s';
+DO \$x\$ BEGIN FOR i IN 1..400 LOOP EXIT WHEN EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = 78 AND granted); PERFORM pg_sleep(0.05); END LOOP; END \$x\$;
+SELECT 'D=' || ($FN->>'destinadas');
+SQL
+)"
+  # solta a outra sessão e espera ela terminar antes da segunda rodada
+  sql "$1" -c "SELECT pg_advisory_lock(79)" -c "SELECT pg_sleep(0.5)" >/dev/null
+  wait "$pa" || true
+  dois="$(sql "$1" -c "SELECT 'D=' || ($FN->>'destinadas')" 2>&1 || true)"
+  echo "$(printf '%s' "$um" | grep -oE 'D=[0-9]+|55P03' | head -1)|$dois"
+}
+clona real t16
+eq "T16 conversa travada: a triagem segue sem esperar e destina no minuto seguinte" "$(ocupada t16)" "D=1|D=1"
+
+CONTROLE=16
 echo "CONTROLE PASS=$PASS FAIL=$FAIL"
 if [ "$FAIL" -ne 0 ] || [ "$PASS" -ne "$CONTROLE" ]; then echo "CONTROLE_VERMELHO: falsificacao nao roda"; exit 1; fi
 
@@ -474,7 +549,9 @@ if [ "$FAIL" -ne 0 ] || [ "$PASS" -ne "$CONTROLE" ]; then echo "CONTROLE_VERMELH
 troca() {
   sql "$1" -v f="$2" -v de="$3" -v para="$4" > "$DIR/troca.log" 2>&1 <<'SQL' || { echo "sabotagem_nao_aplicou: $(head -c 300 "$DIR/troca.log")"; return 1; }
 SELECT set_config('s.f', :'f', false), set_config('s.de', :'de', false), set_config('s.para', :'para', false);
-DO $x$ DECLARE d text := pg_get_functiondef(current_setting('s.f')::regprocedure); de text := current_setting('s.de'); n int; BEGIN
+DO $x$ DECLARE v boolean := current_setting('s.f') = 'VIEW'; de text := current_setting('s.de'); n int; d text; BEGIN
+  IF v THEN d := 'CREATE OR REPLACE VIEW private.agente_pedido_mensagem_pendente WITH (security_invoker = on) AS ' || pg_get_viewdef('private.agente_pedido_mensagem_pendente'::regclass);
+  ELSE d := pg_get_functiondef(current_setting('s.f')::regprocedure); END IF;
   n := (length(d) - length(replace(d, de, ''))) / length(de);
   IF n IS DISTINCT FROM 1 THEN RAISE EXCEPTION 'trecho aparece % vezes', n; END IF;
   EXECUTE replace(d, de, current_setting('s.para'));
@@ -487,7 +564,7 @@ sabota() {
   { clona casos "$b"
     if troca "$b" "$4" "$5" "$6"; then
       casos "$b" UTC > "$DIR/$b.log"
-      v="$(grep -v '^PASS ' "$DIR/$b.log" | awk '{print $2}' | grep -v '^T15$' | tr '\n' ' ' | sed 's/ $//' || true)"
+      v="$(grep -v '^PASS ' "$DIR/$b.log" | awk '{print $2}' | tr '\n' ' ' | sed 's/ $//' || true)"
       if [ "$v" = "$3" ]; then echo "PASS F$1 $2 -> $3"; else echo "FAIL F$1 $2 - esperado [$3], veio [$v]"; fi
     else echo "FAIL F$1 $2: a sabotagem nao aplicou"; fi
     sql postgres -c "DROP DATABASE $b" >/dev/null; } > "$DIR/veredito_$1" 2>&1
@@ -495,35 +572,41 @@ sabota() {
 DES="private.agente_pedido_desistir(uuid,text,text,timestamptz)"
 SP="AT TIME ZONE 'America/Sao_Paulo'"
 faixa_1() {
-  sabota 01 "sem o ramo eco"                "T1"  "$FN" "WHEN r.phone_key = ANY (v_conta) THEN" "WHEN false THEN"
-  sabota 02 "eco so pela chave exata"       "T1"  "$FN" "r.phone_key = ANY (v_conta)" "r.phone_key = v_cfg.telefone_da_conta"
-  sabota 03 "interno so pela chave exata"   "T2 T2b T2c" "$FN" "i.telefone_chave = ANY (private.whatsapp_consentimento_variantes(r.phone_key))" "i.telefone_chave = r.phone_key"
-  sabota 04 "idade com >="                  "T3b" "$FN" "r.created_at - r.wa_timestamp > make" "r.created_at - r.wa_timestamp >= make"
-  sabota 05 "sem horario tratado como recente" "T4" "$FN" "r.wa_timestamp IS NULL" "false"
-  sabota 06 "adiantado com >="              "T5"  "$FN" "> c_adiantado" ">= c_adiantado"
-  sabota 07 "dia da antiga em UTC"          "T3d" "$FN" "(e.primeira_mensagem_em $SP)::date = (r.created_at $SP)::date" "(e.primeira_mensagem_em AT TIME ZONE 'UTC')::date = (r.created_at AT TIME ZONE 'UTC')::date"
+  sabota 01 "sem o ramo eco"                "T1 T9d T9e T15"  "$FN" "WHEN r.phone_key = ANY (v_conta) THEN" "WHEN false THEN"
+  sabota 02 "eco so pela chave exata"       "T1 T15"  "$FN" "r.phone_key = ANY (v_conta)" "r.phone_key = v_cfg.telefone_da_conta"
+  sabota 03 "interno so pela chave exata"   "T2 T2b T2c T15" "$FN" "i.telefone_chave = ANY (private.whatsapp_consentimento_variantes(r.phone_key))" "i.telefone_chave = r.phone_key"
+  sabota 04 "idade com >="                  "T3b T15" "$FN" "r.created_at - r.wa_timestamp > make" "r.created_at - r.wa_timestamp >= make"
+  sabota 05 "sem horario tratado como recente" "T4 T15" "$FN" "r.wa_timestamp IS NULL" "false"
+  sabota 06 "adiantado com >="              "T5 T15"  "$FN" "> c_adiantado" ">= c_adiantado"
+  sabota 07 "dia da antiga em UTC"          "T3d T15" "$FN" "(e.primeira_mensagem_em $SP)::date = (r.created_at $SP)::date" "(e.primeira_mensagem_em AT TIME ZONE 'UTC')::date = (r.created_at AT TIME ZONE 'UTC')::date"
 }
 faixa_2() {
-  sabota 08 "sem o filtro ligado_em"        "T11" "$FN" "AND m.created_at >= v_cfg.ligado_em" ""
-  sabota 09 "chave da entrada sem canonizar" "T12a T12 T3c c_t6! TC" "$FN" "(SELECT min(k) FROM unnest(private.whatsapp_linha_provada(r.phone_key)) AS k)" "r.phone_key"
+  sabota 09 "chave da entrada sem canonizar" "T12a T12 T3c c_t6! T9e TC T15" "$FN" "(SELECT min(k) FROM unnest(private.whatsapp_linha_provada(r.phone_key)) AS k)" "r.phone_key"
   sabota 10 "tentativas nao voltam a zero"  "T8a T7d" "$FN" "WHEN v_estado IN ('coletando', 'processada') THEN 0" "WHEN false THEN 0"
   sabota 11 "falha apaga a leitura boa"     "T8b1 T8b2 T8b3" "$DES" "CASE WHEN v_antes.versao >= 1 THEN v_antes.resultado ELSE 'nao_lida' END" "'nao_lida'"
-  sabota 12 "rodada antiga sobrevive a desistencia" "T8a T7b4" "$DES" "rodada_desde  = NULL," ""
-  sabota 13 "prazo contado da ultima mensagem" "T6c T7b3 T7b4 T8b1" "$FN" "LEAST(rodada_desde" "GREATEST(rodada_desde"
-  sabota 14 "silencio com >"                "T10 T10e T9 T9b T9c" "$FN" "e.ultima_mensagem_em >= v_fechamento" "e.ultima_mensagem_em > v_fechamento"
+  sabota 12 "rodada antiga sobrevive a desistencia" "T8a T7b4 T15" "$DES" "rodada_desde  = NULL," ""
+  sabota 13 "prazo contado da ultima mensagem" "T6c T6g T7b3 T7b4 T8b1 T15" "$FN" "LEAST(rodada_desde" "GREATEST(rodada_desde"
+  sabota 14 "silencio com >"                "T10 T10e T9 T9b T9c T15" "$FN" "e.ultima_mensagem_em >= v_fechamento" "e.ultima_mensagem_em > v_fechamento"
 }
 faixa_3() {
-  sabota 15 "expira sem esperar o fim do dia" "T10a T10 T10b" "$FN" "::date) + 1)::timestamp" "::date))::timestamp"
-  sabota 16 "fechamento pelo dia de UTC"    "T10e" "$FN" "(e.fechada_em $SP)::date" "(e.fechada_em AT TIME ZONE 'UTC')::date"
+  sabota 15 "expira sem esperar o fim do dia" "T10a T10 T10b T15" "$FN" "::date) + 1)::timestamp" "::date))::timestamp"
+  sabota 16 "fechamento pelo dia de UTC"    "T10e T15" "$FN" "(e.fechada_em $SP)::date" "(e.fechada_em AT TIME ZONE 'UTC')::date"
   sabota 17 "sexta sem pular o fim de semana" "T10d T10a T10" "private.agente_pedido_dia_util_seguinte(date)" "WHEN 5 THEN 3" "WHEN 5 THEN 1"
-  sabota 18 "desligado continua triando"    "T12a T12 T12c T12d T8b3 T8b4" "$FN" "$(printf 'IF v_cfg.ativo THEN\n    -- a)')" "$(printf 'IF true THEN\n    -- a)')"
-  sabota 19 "lease vencido com <"           "T7 T7c T8a T7d T8b2" "$FN" "e.lease_ate <= v_agora" "e.lease_ate < v_agora"
+  sabota 18 "desligado devolve lease a fila"    "T12a T12 T15" "$FN" "$(printf 'IF v_cfg.ativo THEN\n    -- a)')" "$(printf 'IF true THEN\n    -- a)')"
+  sabota 19 "lease vencido com <"           "T7 T7c T8a T7d T7e T8b2 T15" "$FN" "e.lease_ate <= v_agora" "e.lease_ate < v_agora"
   sabota 20 "prazo com >="                  "T7b1 T7b2" "$FN" "e.rodada_desde > make" "e.rodada_desde >= make"
-  sabota 21 "mensagem na leitura derruba o lease" "T3c T6e" "$FN" "SET estado             = CASE WHEN v_estado = 'processada'" "SET estado             = CASE WHEN v_estado <> 'coletando'"
-  sabota 22 "serie 6 junta fixo e celular"  "T6f" "$FN" "unnest(private.whatsapp_linha_provada(r.phone_key))" "unnest(private.whatsapp_consentimento_variantes(r.phone_key))"
+  sabota 21 "mensagem na leitura derruba o lease" "T3c T6e T7e T15" "$FN" "SET estado             = CASE WHEN v_estado = 'processada'" "SET estado             = CASE WHEN v_estado <> 'coletando'"
+  sabota 22 "serie 6 junta fixo e celular"  "T6f T15" "$FN" "unnest(private.whatsapp_linha_provada(r.phone_key))" "unnest(private.whatsapp_consentimento_variantes(r.phone_key))"
 }
-faixa_1 & faixa_2 & faixa_3 & wait
-for i in $(seq -w 1 22); do
+faixa_4() {
+  sabota 08 "pendente sem olhar o periodo ligado" "T11c T11d T11e T12a T12 T12c T15" VIEW "( SELECT h.ativo" "( SELECT true"
+  sabota 24 "pendente so desde o ultimo ligado_em" "T11c T15" VIEW "h.ativo" "h.ativo AND m.created_at >= (SELECT c2.ligado_em FROM public.agente_pedido_config c2)"
+  sabota 25 "fecha com mensagem por destinar" "T9d T9e T15" "$FN" "WHERE p.phone_key = ANY (private.whatsapp_linha_provada(e.telefone_chave))" "WHERE false"
+  sabota 26 "mensagem na leitura herda tentativas" "T6e T7e T15" "$FN" "WHEN v_estado = 'processando' THEN -1" ""
+  sabota 27 "primeira mensagem pela ordem de commit" "T6g" "$FN" "primeira_mensagem_em = LEAST(primeira_mensagem_em, r.created_at)," ""
+}
+faixa_1 & faixa_2 & faixa_3 & faixa_4 & wait
+for i in $(seq -w 1 22) 24 25 26 27; do
   L="$(cat "$DIR/veredito_$i" 2>/dev/null || true)"
   case "$L" in "PASS F$i "*) ok "${L#PASS }";; "FAIL F$i "*) nok "${L#FAIL }";; *) nok "F$i sem veredito: $L";; esac
 done
@@ -531,6 +614,9 @@ done
 clona real sab_t13
 troca sab_t13 "$FN" "FROM public.agente_pedido_config WHERE id FOR UPDATE" "FROM public.agente_pedido_config WHERE id" || nok "F23 nao aplicou"
 eq "F23 sem FOR UPDATE na configuracao -> T13" "$(corrida sab_t13)" "A=3 B_ESPEROU 23505 3|1"
+clona real sab_t16
+troca sab_t16 "$FN" "FOR KEY SHARE SKIP LOCKED" "FOR KEY SHARE" || nok "F28 nao aplicou"
+eq "F28 espera a conversa travada -> T16" "$(ocupada sab_t16)" "55P03|D=2"
 
 echo "RESULTADO PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

@@ -98,8 +98,8 @@ esquecesse `anon` passaria verde.
 `antiga` ou entrada para leitura) e move a entrada pelos estados da tabela de transições do plano que são da triagem:
 lease vencido, tentativas esgotadas, prazo de leitura, silêncio, agente desligado e expiração do rascunho. O cron
 `agente-pedido-triagem` chama a função a cada minuto; é SQL local, sem edge e sem `net.http_post`.
-Migration `20261226235900_agente_pedido_triagem.sql`; prova `db/test-agente-pedido-triagem.sh` (52 casos sob três fusos
-de sessão, mais 23 sabotagens). Dormente: com a configuração desligada ou ausente, nenhuma mensagem recebe destino.
+Migration `20261226235900_agente_pedido_triagem.sql`; prova `db/test-agente-pedido-triagem.sh` (59 casos sob três fusos
+de sessão, mais 28 sabotagens). Dormente: mensagem que chega com o agente desligado nunca recebe destino.
 
 **Regras que o plano deixava em aberto, e como ficaram.**
 
@@ -114,10 +114,31 @@ de sessão, mais 23 sabotagens). Dormente: com a configuração desligada ou aus
 - **1.000 mensagens por rodada**, na ordem de chegada. A transação segura as conversas que toca, e o webhook espera por
   elas; o histórico da ativação não pode travá-lo.
 
+- **Religar não perde a mensagem do período ligado.** O plano fala em `config.ligado_em`, que muda ao religar. A
+  consulta `private.agente_pedido_mensagem_pendente` usa `agente_pedido_config_historico`: destina o que chegou em
+  qualquer intervalo ligado, mesmo que o agente já esteja desligado, e nada do que chegou desligado.
+- **Entrada processada não fecha com mensagem dela por destinar** (fora do lote, ou confirmada durante a rodada).
+- **Mensagem que chega durante a leitura põe `tentativas` em -1.** Se o lease vencer, a soma dá 0: ela não herda
+  tentativas que não a incluíram. O plano não previa isso.
+- **Conversa travada por outra sessão fica para o próximo minuto** (`SKIP LOCKED`), sem deadlock com a vinculação de
+  cliente e sem gravar a escolha que está sendo trocada.
+
+**Revisão independente (Codex, gpt-6.3-astra, max): reprovado, 1 P0, 9 P1 e 4 P2.** Corrigidos o P0 e os P1 2, 3, 5, 6
+e 7, e os P2 11, 13 e 14 (o T15 agora conta o caso do lote e entra nas sabotagens). Cada correção tem caso e sabotagem,
+sem nova rodada do Codex. Fora desta fatia ou recusados:
+
+- 4 (F1.6): ver a nota abaixo. 8 (F1.1): `service_role` escreve direto em `agente_pedido_mensagem_destino`; corrigido lá.
+- 3, em parte: mensagem cuja transação ainda não confirmou quando a entrada fecha abre outra. Fechar isso pede barreira
+  no webhook; a janela é a duração da transação dele.
+- 9 (isolar mensagem que quebre um CHECK futuro): recusado. Nenhuma mensagem de hoje quebra; pular calado seria pior que
+  o cron falhar à vista.
+- 10 (custo com histórico grande): adiado. O canal tem zero mensagens em produção; medir quando houver volume.
+- 12 (relógio lido uma vez perto da meia-noite): recusado. A espera que o tornava relevante saiu com o `SKIP LOCKED`.
+
 **Para as próximas fatias.**
 
+- F1.6: antes de aceitar uma leitura, confira também `private.agente_pedido_mensagem_pendente` para a linha da entrada.
+  `mensagens_seq` só conta mensagem já triada: a que chegou há segundos ainda não o mudou.
 - F1.6: trave a configuração antes da entrada, se precisar das duas. `private.agente_pedido_desistir` já aplica a regra
   "falha depois de uma leitura boa mantém o resultado".
 - F1.6: reação e aviso técnico chegam como `system` sem texto nem mídia e hoje abrem entrada como qualquer mensagem.
-- F1.8 e F1.9: mensagem que chega no último minuto antes de desligar pode ficar sem destino e está fora dos intervalos
-  desligados. Contar só por intervalo a deixa de fora.

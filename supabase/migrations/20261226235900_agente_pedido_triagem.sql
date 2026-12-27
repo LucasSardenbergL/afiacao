@@ -3,8 +3,8 @@
 -- Fatia F1.2 do plano docs/superpowers/plans/2026-12-25-agente-pedido-whatsapp-f0-f1.md, "Tabela de transições"
 -- (spec §6.1 e §6.8). Depende da F1.1 (*_agente_pedido_fundacao.sql).
 --
--- DORMENTE: com config.ativo = false, ou sem linha de configuração, nenhuma mensagem recebe destino. Desligado, o job
--- só encerra o que ficou aberto (entrada e rascunho). Não chama edge, modelo nem Omie.
+-- DORMENTE: mensagem que chegou com o agente desligado nunca recebe destino. Desligado, o job só destina o que ainda
+-- faltava do período ligado e encerra o que ficou aberto. Não chama edge, modelo nem Omie.
 --
 -- Duas comparações de telefone, de propósito: eco e interno pelas variantes do 9 (larga: na dúvida, não vira pedido de
 -- alguém da equipe); a entrada pela linha PROVADA, que na série 6 não junta o celular de um com o fixo de outro.
@@ -24,7 +24,8 @@ BEGIN
      -- a F1.1 final: a data da escolha da equipe e o evento que aponta a mensagem
      OR (SELECT count(*) FROM pg_catalog.pg_attribute a WHERE NOT a.attisdropped
             AND (a.attrelid, a.attname) IN ((to_regclass('public.agente_pedido_entrada'), 'cliente_escolhido_em'),
-                                            (to_regclass('public.agente_pedido_evento'), 'message_id'))) <> 2 THEN
+                                            (to_regclass('public.agente_pedido_evento'), 'message_id'),
+                                            (to_regclass('public.agente_pedido_config_historico'), 'em'))) <> 3 THEN
     RAISE EXCEPTION 'PRE_AGENTE_TRIAGEM_FALHOU: falta a F1.1 (agente_pedido_fundacao); aplique-a antes';
   END IF;
 END
@@ -37,6 +38,18 @@ LANGUAGE sql IMMUTABLE SET search_path = ''
 AS $fn$
   SELECT p_dia + CASE extract(isodow FROM p_dia)::int WHEN 5 THEN 3 WHEN 6 THEN 2 ELSE 1 END
 $fn$;
+
+-- ── 1b) Mensagem que falta destinar: chegou com o agente LIGADO e ainda não tem destino ────────────────
+-- Pelo histórico, não por config.ligado_em: religar troca essa data e apagaria a mensagem que o desligamento pegou no
+-- meio do minuto (ou fora do lote). Quem grava uma leitura (F1.6) consulta isto também: mensagens_seq só conta a já triada.
+CREATE OR REPLACE VIEW private.agente_pedido_mensagem_pendente WITH (security_invoker = on) AS
+  SELECT m.id, m.conversation_id, m.wa_timestamp, m.created_at, c.phone_key, c.contact_name
+    FROM public.whatsapp_messages m
+    JOIN public.whatsapp_conversations c ON c.id = m.conversation_id
+   WHERE m.direction = 'in'
+     AND (SELECT h.ativo FROM public.agente_pedido_config_historico h WHERE h.em <= m.created_at ORDER BY h.em DESC, h.id DESC LIMIT 1)
+     AND NOT EXISTS (SELECT 1 FROM public.agente_pedido_mensagem_destino d WHERE d.message_id = m.id);
+REVOKE ALL ON private.agente_pedido_mensagem_pendente FROM PUBLIC, anon, authenticated, service_role;
 
 -- ── 2) Desistir de ler uma entrada ─────────────────────────────────────────────────────────────────
 -- Nunca lida → 'nao_lida' com o motivo. Já lida (versao >= 1) → resultado, linhas e rascunhos da última leitura boa
@@ -113,69 +126,73 @@ BEGIN
               WHERE e.estado = 'coletando' AND e.tentativas >= c_max_tentativas ORDER BY e.id FOR UPDATE LOOP
       PERFORM private.agente_pedido_desistir(r.id, 'tentativas_esgotadas', 'processada', v_agora);
     END LOOP;
+  END IF;
 
-    -- b) destino de cada mensagem ainda sem destino, na ordem de chegada
-    v_conta := private.whatsapp_consentimento_variantes(v_cfg.telefone_da_conta);
-    FOR r IN SELECT m.id, m.conversation_id, m.wa_timestamp, m.created_at, c.phone_key, c.contact_name
-               FROM public.whatsapp_messages m
-               JOIN public.whatsapp_conversations c ON c.id = m.conversation_id
-              WHERE m.direction = 'in' AND m.created_at >= v_cfg.ligado_em
-                AND NOT EXISTS (SELECT 1 FROM public.agente_pedido_mensagem_destino d WHERE d.message_id = m.id)
-              ORDER BY m.created_at, m.id LIMIT c_lote LOOP
+  -- b) destino de cada mensagem ainda sem destino, na ordem de chegada. Também desligado: a pendente é do período ligado
+  v_conta := private.whatsapp_consentimento_variantes(v_cfg.telefone_da_conta);
+  FOR r IN SELECT p.* FROM private.agente_pedido_mensagem_pendente p ORDER BY p.created_at, p.id LIMIT c_lote LOOP
+    v_fora := CASE
+      WHEN r.phone_key = ANY (v_conta) THEN 'eco'
+      WHEN EXISTS (SELECT 1 FROM public.agente_pedido_telefone_interno i
+                    WHERE i.telefone_chave = ANY (private.whatsapp_consentimento_variantes(r.phone_key))) THEN 'interno' END;
+    IF v_fora IS NOT NULL THEN
+      INSERT INTO public.agente_pedido_mensagem_destino (message_id, destino) VALUES (r.id, v_fora);
+      INSERT INTO public.agente_pedido_evento (message_id, tipo, para, ator) VALUES (r.id, 'mensagem_' || v_fora, v_fora, 'triagem');
       v_destinadas := v_destinadas + 1;
-      v_fora := CASE
-        WHEN r.phone_key = ANY (v_conta) THEN 'eco'
-        WHEN EXISTS (SELECT 1 FROM public.agente_pedido_telefone_interno i
-                      WHERE i.telefone_chave = ANY (private.whatsapp_consentimento_variantes(r.phone_key))) THEN 'interno' END;
-      IF v_fora IS NOT NULL THEN
-        INSERT INTO public.agente_pedido_mensagem_destino (message_id, destino) VALUES (r.id, v_fora);
-        INSERT INTO public.agente_pedido_evento (message_id, tipo, para, ator) VALUES (r.id, 'mensagem_' || v_fora, v_fora, 'triagem');
-        CONTINUE;
-      END IF;
+      CONTINUE;
+    END IF;
 
-      v_chave := (SELECT min(k) FROM unnest(private.whatsapp_linha_provada(r.phone_key)) AS k);
-      v_antiga := r.wa_timestamp IS NULL
-               OR r.wa_timestamp - r.created_at > c_adiantado
-               OR r.created_at - r.wa_timestamp > make_interval(mins => v_cfg.idade_maxima_mensagem_min);
-      IF v_antiga THEN
-        -- uma por telefone e dia de chegada (São Paulo): o histórico da ativação não vira milhares de entradas
-        SELECT e.id, e.estado INTO v_entrada, v_estado FROM public.agente_pedido_entrada e
-         WHERE e.telefone_chave = v_chave AND e.resultado = 'antiga'
-           AND (e.primeira_mensagem_em AT TIME ZONE 'America/Sao_Paulo')::date = (r.created_at AT TIME ZONE 'America/Sao_Paulo')::date
-         ORDER BY e.id LIMIT 1 FOR UPDATE;
-      ELSE
-        SELECT e.id, e.estado INTO v_entrada, v_estado FROM public.agente_pedido_entrada e
-         WHERE e.telefone_chave = v_chave AND e.estado <> 'fechada' FOR UPDATE;
-      END IF;
+    v_chave := (SELECT min(k) FROM unnest(private.whatsapp_linha_provada(r.phone_key)) AS k);
+    v_antiga := r.wa_timestamp IS NULL
+             OR r.wa_timestamp - r.created_at > c_adiantado
+             OR r.created_at - r.wa_timestamp > make_interval(mins => v_cfg.idade_maxima_mensagem_min);
+    IF v_antiga THEN
+      -- uma por telefone e dia de chegada (São Paulo): o histórico da ativação não vira milhares de entradas
+      SELECT e.id, e.estado INTO v_entrada, v_estado FROM public.agente_pedido_entrada e
+       WHERE e.telefone_chave = v_chave AND e.resultado = 'antiga'
+         AND (e.primeira_mensagem_em AT TIME ZONE 'America/Sao_Paulo')::date = (r.created_at AT TIME ZONE 'America/Sao_Paulo')::date
+       ORDER BY e.id LIMIT 1 FOR UPDATE;
+    ELSE
+      SELECT e.id, e.estado INTO v_entrada, v_estado FROM public.agente_pedido_entrada e
+       WHERE e.telefone_chave = v_chave AND e.estado <> 'fechada' FOR UPDATE;
+    END IF;
 
-      IF v_entrada IS NULL THEN
-        INSERT INTO public.agente_pedido_entrada (telefone_chave, conversation_id, cliente_user_id, cliente_origem,
-               cliente_escolhido_em, contato_nome, estado, resultado, mensagens_seq, primeira_mensagem_em, ultima_mensagem_em, rodada_desde, fechada_em, criada_em)
-        SELECT v_chave, r.conversation_id, o.cliente, o.origem,
-               o.escolhido_em, r.contact_name, CASE WHEN v_antiga THEN 'fechada' ELSE 'coletando' END, CASE WHEN v_antiga THEN 'antiga' END,
-               1, r.created_at, r.created_at, CASE WHEN NOT v_antiga THEN r.created_at END, CASE WHEN v_antiga THEN v_agora END, v_agora
-          FROM (SELECT 1) AS sempre  -- telefone sem cliente devolve zero linhas, e a entrada nasce assim mesmo
-          LEFT JOIN private.whatsapp_cliente_do_telefone_com_origem(r.phone_key) AS o ON true
-        RETURNING id, estado INTO v_entrada, v_estado;
-        INSERT INTO public.agente_pedido_evento (entrada_id, tipo, para, ator)
-        VALUES (v_entrada, CASE WHEN v_antiga THEN 'entrada_antiga' ELSE 'entrada_aberta' END, v_estado, 'triagem');
-        v_abertas := v_abertas + (NOT v_antiga)::int;
-      ELSE
-        -- resultado e motivo ficam: só uma leitura nova os troca
-        UPDATE public.agente_pedido_entrada
-           SET estado             = CASE WHEN v_estado = 'processada' THEN 'coletando' ELSE v_estado END,
-               tentativas         = CASE WHEN v_estado IN ('coletando', 'processada') THEN 0 ELSE tentativas END,
-               mensagens_seq      = mensagens_seq + 1,
-               ultima_mensagem_em = GREATEST(ultima_mensagem_em, r.created_at),
-               rodada_desde       = CASE WHEN NOT v_antiga THEN LEAST(rodada_desde, r.created_at) END  -- LEAST ignora nulo
-         WHERE id = v_entrada;
-        INSERT INTO public.agente_pedido_evento (entrada_id, tipo, de, para, ator)
-        VALUES (v_entrada, CASE WHEN v_estado = 'processada' THEN 'entrada_reaberta' ELSE 'mensagem_anexada' END,
-                v_estado, CASE WHEN v_estado = 'processada' THEN 'coletando' ELSE v_estado END, 'triagem');
-      END IF;
-      INSERT INTO public.agente_pedido_mensagem_destino (message_id, destino, entrada_id) VALUES (r.id, 'entrada', v_entrada);
-    END LOOP;
+    IF v_entrada IS NULL THEN
+      -- a chave estrangeira trava a conversa. Ocupada (webhook, ou a equipe escolhendo o cliente), a mensagem fica para o
+      -- próximo minuto: esperar com outras conversas travadas daria deadlock, e o cliente lido antes seria o velho
+      PERFORM 1 FROM public.whatsapp_conversations c WHERE c.id = r.conversation_id FOR KEY SHARE SKIP LOCKED;
+      IF NOT FOUND THEN CONTINUE; END IF;
+      INSERT INTO public.agente_pedido_entrada (telefone_chave, conversation_id, cliente_user_id, cliente_origem,
+             cliente_escolhido_em, contato_nome, estado, resultado, mensagens_seq, primeira_mensagem_em, ultima_mensagem_em, rodada_desde, fechada_em, criada_em)
+      SELECT v_chave, r.conversation_id, o.cliente, o.origem,
+             o.escolhido_em, r.contact_name, CASE WHEN v_antiga THEN 'fechada' ELSE 'coletando' END, CASE WHEN v_antiga THEN 'antiga' END,
+             1, r.created_at, r.created_at, CASE WHEN NOT v_antiga THEN r.created_at END, CASE WHEN v_antiga THEN v_agora END, v_agora
+        FROM (SELECT 1) AS sempre  -- telefone sem cliente devolve zero linhas, e a entrada nasce assim mesmo
+        LEFT JOIN private.whatsapp_cliente_do_telefone_com_origem(r.phone_key) AS o ON true
+      RETURNING id, estado INTO v_entrada, v_estado;
+      INSERT INTO public.agente_pedido_evento (entrada_id, tipo, para, ator)
+      VALUES (v_entrada, CASE WHEN v_antiga THEN 'entrada_antiga' ELSE 'entrada_aberta' END, v_estado, 'triagem');
+      v_abertas := v_abertas + (NOT v_antiga)::int;
+    ELSE
+      -- resultado e motivo ficam: só uma leitura nova os troca
+      UPDATE public.agente_pedido_entrada
+         SET estado             = CASE WHEN v_estado = 'processada' THEN 'coletando' ELSE v_estado END,
+             -- a leitura em curso não inclui esta mensagem: se o lease vencer, o + 1 devolve 0, e não a última chance
+             tentativas         = CASE WHEN v_estado = 'processando' THEN -1 WHEN v_estado IN ('coletando', 'processada') THEN 0 ELSE tentativas END,
+             mensagens_seq      = mensagens_seq + 1,
+             primeira_mensagem_em = LEAST(primeira_mensagem_em, r.created_at),  -- o commit pode chegar fora de ordem
+             ultima_mensagem_em = GREATEST(ultima_mensagem_em, r.created_at),
+             rodada_desde       = CASE WHEN NOT v_antiga THEN LEAST(rodada_desde, r.created_at) END  -- LEAST ignora nulo
+       WHERE id = v_entrada;
+      INSERT INTO public.agente_pedido_evento (entrada_id, tipo, de, para, ator)
+      VALUES (v_entrada, CASE WHEN v_estado = 'processada' THEN 'entrada_reaberta' ELSE 'mensagem_anexada' END,
+              v_estado, CASE WHEN v_estado = 'processada' THEN 'coletando' ELSE v_estado END, 'triagem');
+    END IF;
+    INSERT INTO public.agente_pedido_mensagem_destino (message_id, destino, entrada_id) VALUES (r.id, 'entrada', v_entrada);
+    v_destinadas := v_destinadas + 1;
+  END LOOP;
 
+  IF v_cfg.ativo THEN
     -- c) prazo de leitura, contado da primeira mensagem não lida: quem escreve sem parar também vence
     FOR r IN SELECT e.id FROM public.agente_pedido_entrada e
               WHERE e.estado = 'coletando' AND v_agora - e.rodada_desde > make_interval(mins => v_cfg.prazo_leitura_min)
@@ -194,11 +211,14 @@ BEGIN
     END LOOP;
   END IF;
 
-  -- d) a já processada fecha pelo silêncio (ligado) ou pelo tempo desligado, sempre com o resultado que tem
+  -- d) a já processada fecha pelo silêncio (ligado) ou pelo tempo desligado, sempre com o resultado que tem. Não fecha
+  -- com mensagem da linha por destinar (fora do lote, ou confirmada durante a rodada): ela abriria outra entrada
   FOR r IN SELECT e.id FROM public.agente_pedido_entrada e
             WHERE e.estado = 'processada'
               AND CASE WHEN v_cfg.ativo THEN v_agora - e.ultima_mensagem_em >= v_fechamento
                        ELSE v_agora - COALESCE(v_cfg.desligado_em, v_cfg.updated_at) > v_fechamento END
+              AND NOT EXISTS (SELECT 1 FROM private.agente_pedido_mensagem_pendente p
+                               WHERE p.phone_key = ANY (private.whatsapp_linha_provada(e.telefone_chave)))
             ORDER BY e.id FOR UPDATE LOOP
     UPDATE public.agente_pedido_entrada SET estado = 'fechada', fechada_em = v_agora WHERE id = r.id;
     INSERT INTO public.agente_pedido_evento (entrada_id, tipo, de, para, ator, detalhe)
@@ -239,7 +259,6 @@ SELECT cron.schedule('agente-pedido-triagem', '* * * * *', $$SELECT private.agen
 DO $post$
 DECLARE
   f text;
-  p text;
   v jsonb;
 BEGIN
   FOREACH f IN ARRAY ARRAY['private.agente_pedido_dia_util_seguinte(date)',
@@ -248,19 +267,26 @@ BEGIN
                       AND NOT x.prosecdef AND x.proconfig = ARRAY['search_path=""']) THEN
       RAISE EXCEPTION 'POS_AGENTE_TRIAGEM_FALHOU: % ausente, SECURITY DEFINER ou sem search_path vazio', f;
     END IF;
-    FOREACH p IN ARRAY ARRAY['public', 'anon', 'authenticated', 'service_role'] LOOP
-      IF has_function_privilege(p, to_regprocedure(f), 'EXECUTE') THEN
-        RAISE EXCEPTION 'POS_AGENTE_TRIAGEM_FALHOU: % executa %', p, f;
-      END IF;
-    END LOOP;
+    -- pelo ACL, e não por uma lista de papéis: concessão antiga ou privilégio padrão a um papel fora da lista também conta
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_proc x, pg_catalog.aclexplode(COALESCE(x.proacl, pg_catalog.acldefault('f', x.proowner))) a
+                WHERE x.oid = to_regprocedure(f) AND a.grantee IS DISTINCT FROM x.proowner) THEN
+      RAISE EXCEPTION 'POS_AGENTE_TRIAGEM_FALHOU: alguem além do dono executa %', f;
+    END IF;
   END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid = to_regclass('private.agente_pedido_mensagem_pendente')
+                    AND 'security_invoker=on' = ANY (c.reloptions)
+                    AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))) a
+                                     WHERE a.grantee IS DISTINCT FROM c.relowner)) THEN
+    RAISE EXCEPTION 'POS_AGENTE_TRIAGEM_FALHOU: a view das pendentes não existe, perdeu o security_invoker ou está aberta';
+  END IF;
   IF (SELECT count(*) FROM cron.job j WHERE j.jobname = 'agente-pedido-triagem') IS DISTINCT FROM 1
      OR NOT EXISTS (SELECT 1 FROM cron.job j WHERE j.jobname = 'agente-pedido-triagem' AND j.active
                       AND j.schedule = '* * * * *' AND j.command = 'SELECT private.agente_pedido_triar()') THEN
     RAISE EXCEPTION 'POS_AGENTE_TRIAGEM_FALHOU: o job agente-pedido-triagem não está único, ativo e a cada minuto';
   END IF;
-  -- com o agente desligado, uma rodada de verdade não pode dar destino a nada
-  IF NOT EXISTS (SELECT 1 FROM public.agente_pedido_config c WHERE c.ativo) THEN
+  -- com o agente desligado e nada pendente do período ligado, uma rodada de verdade não pode dar destino a nada
+  IF NOT EXISTS (SELECT 1 FROM public.agente_pedido_config c WHERE c.ativo)
+     AND NOT EXISTS (SELECT 1 FROM private.agente_pedido_mensagem_pendente) THEN
     v := private.agente_pedido_triar();
     IF (v->>'destinadas')::int IS DISTINCT FROM 0 OR (v->>'entradas_abertas')::int IS DISTINCT FROM 0 THEN
       RAISE EXCEPTION 'POS_AGENTE_TRIAGEM_FALHOU: desligada, a triagem deu destino a mensagem (%)', v;
