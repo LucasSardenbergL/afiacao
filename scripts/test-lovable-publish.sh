@@ -30,7 +30,7 @@ done
 echo "$met $url" >> "$F/log"
 emite() { if [ -n "$out" ]; then printf '%s' "$2" > "$out"; else printf '%s' "$2"; fi; [ -n "$fmt" ] && printf '%s' "$1"; return 0; }
 case "$url" in
-  https://app.test/) [ -f "$F/fora" ] && exit 22; emite 200 '<script src="/assets/index-AbC123.js"></script>' ;;
+  https://app.test/) [ -f "$F/fora" ] && exit 22; emite 200 "$([ -f "$F/meta_falha" ] && echo '<meta name="app-commit-falha" content="sem-repo/sem-pasta">')"'<script src="/assets/index-AbC123.js"></script>' ;;
   https://app.test/assets/index-AbC123.js)
     # $F/vira_em: o ar vira depois de N leituras do entry SEM POST (o Publish do vigia, visto de fora)
     if [ -f "$F/vira_em" ]; then
@@ -366,6 +366,7 @@ sabota_dec semv_ultra 's/^    \[ -n "\$L" \] \&\& ! git merge-base --is-ancestor
 # o motivo diz o que o bundle traz no lugar do carimbo (27/11: o asset sumiu antes de alguém olhar)
 CENARIO=dec_fb_sem;  semeia "$BASE" x; vigia; touch "$F/sem_carimbo"; decide 6 MECANICA "$FRONT" && tem_dec "visto: nenhum __BUILD_SHA__"
 CENARIO=dec_fb_dev;  semeia "$BASE" x; vigia; touch "$F/carimbo_dev"; decide 6 MECANICA "$FRONT" && tem_dec "visto: __BUILD_SHA__=dev"
+CENARIO=dec_dev_git; semeia "$BASE" x; vigia; touch "$F/carimbo_dev" "$F/meta_falha"; decide 6 MECANICA "$FRONT" && tem_dec "git: sem-repo/sem-pasta"
 # com o último ar MEDIDO (o vigia passa depois de N ticks): julga dele, com o gate inteiro
 # shellcheck disable=SC2329
 s_fb() { semeia "$BASE" x; vigia; rm -f "$F/vigia"/*; touch "$F/sem_carimbo"; }

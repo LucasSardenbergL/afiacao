@@ -859,3 +859,20 @@ dano; FALTA num estado certo, por normalização imperfeita, é falso vermelho a
   - *Ainda aberto, por natureza:* uma escrita fora do envelope entre a prova fresca e o COMMIT (milissegundos)
     ou depois dele é igual a uma escrita depois de qualquer recibo, e nenhum recibo pontual a impede.
 
+
+## 27/12 — `dev` no ar depois do nosso Publish era lido como "o ar segue no antigo"
+
+- **Incidente.** `vigia.log` 27/12: `17:44:29 PUBLICAR 540c2a6e..d3facf3d`, `17:53:09 FALHOU (1/3) … o ar segue em
+  540c2a6e após 498s`, `17:54:13 MECANICA CARIMBO_INVALIDO … (visto: __BUILD_SHA__=dev …)`. O bundle novo estava no
+  ar. A republicação só saiu às 18:05, quando a intenção venceu (1200 s), e provou `d3facf3d` em 26 s.
+- **Tamanho.** De 22/11 a 27/12: 202 disparos, 56 `FALHOU`, e em 37 deles o `dev` apareceu logo depois. Nas 2ªs
+  tentativas: 16 publicadas e nenhuma `dev`. O mesmo commit sai `dev` num build e certo no seguinte, então a causa
+  está no builder do Lovable, não no código publicado.
+- **Causa do falso FALHOU.** O laço da prova só saía com carimbo hex diferente do anterior. `dev` virava "sem
+  leitura", e o laço esperava os 480 s inteiros.
+- **Correção no vigia.** Se o ar tinha carimbo antes do deploy e o mesmo entry aparece com `dev` em 2 leituras
+  seguidas: loga `NO_AR_SEM_CARIMBO`, não debita tentativa, encerra a intenção e o próximo tick decide do `ar-ultimo`
+  com o gate inteiro (camada pendente segue RETIDO). `dev` de novo na republicação cai no `FALHOU` com backoff.
+- **Por que o `git` falha no builder: AINDA NÃO SABEMOS.** O `catch` do `vite.config.ts` jogava o erro fora. Agora o
+  build `dev` leva `<meta name="app-commit-falha" content="<motivo>/<estado do .git>">` (só categoria: o HTML é
+  público), e o vigia copia para o log como `git: …`. Para ler: `grep 'git: ' vigia.log`.
