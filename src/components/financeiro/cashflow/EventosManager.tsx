@@ -21,6 +21,7 @@ import { Plus, Trash2, Pencil, History } from 'lucide-react';
 import { toast } from 'sonner';
 import { AuditTrailDrawer } from '@/components/financeiro/AuditTrailDrawer';
 import { formatBRL } from '@/lib/financeiro/cashflow-format';
+import { mensagemEventoEmMesFechado } from '@/lib/financeiro/mes-fechado';
 import { EventosOnboarding } from './EventosOnboarding';
 import { hojeSP } from '@/lib/time/sp-day';
 
@@ -44,6 +45,8 @@ export function EventosManager() {
       else await delEv.mutateAsync(id);
       toast.success('Evento removido');
     } catch (err) {
+      const fechado = mensagemEventoEmMesFechado(err, kind, 'remover');
+      if (fechado) return void toast.error('Mês fechado', { description: fechado });
       toast.error('Falha: ' + String((err as Error).message ?? err));
     }
   };
@@ -223,6 +226,8 @@ function EventoFormDialog({
       toast.success(isNew ? 'Evento criado' : 'Evento atualizado');
       onClose();
     } catch (err) {
+      const fechado = mensagemEventoEmMesFechado(err, kind, isNew ? 'criar' : 'alterar');
+      if (fechado) return void toast.error('Mês fechado', { description: fechado });
       toast.error('Falha: ' + String((err as Error).message ?? err));
     }
   };
