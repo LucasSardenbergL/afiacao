@@ -26,7 +26,8 @@ MIG_TRAVAS="$M/20261223210000_oportunidade_travas_embalagem_e_prazo.sql"
 MIG_RECOMPRA="$M/20261224233000_reposicao_falha_recomprada_disparo_sem_desfecho.sql"
 MIG_IMPORTA="$M/20261116130000_sayerlack_cancelado_antes_do_pedido.sql"
 MIG_PILOTO="$M/20261206180000_tint_politica_wp_pre_piloto.sql"
-TOTAL_ESPERADO=86
+MIG_NAO="$M/20261227150000_reposicao_portal_nao_recebeu.sql"
+TOTAL_ESPERADO=101
 
 # shellcheck disable=SC1091  # helper versionado ao lado
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -129,6 +130,12 @@ cruzada() {
   P -At -v VERBOSITY=verbose -c "$LIBERA" >"$TMPD/b.out" 2>&1 || true; wait "$a" || true
   if grep -q 40P01 "$TMPD/a.out" "$TMPD/b.out"; then echo "40P01"; else grep -oE '^linha$' "$TMPD/a.out" || echo "INFRA"; fi
 }
+# "A fábrica não recebeu", como usuário real: $1 papel | $2 justificativa. Devolve ok, NEGADO, o início do erro.
+declara() {
+  local u=00000000-0000-0000-0000-0000000000a1; [ "$1" = master ] || u=00000000-0000-0000-0000-0000000000b2
+  P -At -v VERBOSITY=verbose -c "SET request.jwt.claim.sub='$u'; SET ROLE authenticated; SELECT COALESCE(r->>'status', left(r->>'error', 14)) FROM public.reposicao_portal_nao_recebeu(700, '${2-conferi a lista do portal}') r;" 2>&1 | grep -v '^SET$' | sed -E 's/.*42501: Só o master.*/NEGADO/' | head -1
+}
+velho() { P -q -c "UPDATE public.pedido_compra_sugerido SET atualizado_em=now()-interval '16 minutes' WHERE id=700" >/dev/null; }
 LOTE="SELECT COALESCE(string_agg(id::text,','),'nenhum') FROM public.envio_portal_lock_candidatos(5);"
 SISTEMA="UPDATE public.pedido_compra_sugerido SET status_envio_portal='pendente_envio_portal', portal_tentativas=0 WHERE id=700 RETURNING 'liberado';"
 LIBERA="SET request.jwt.claim.sub='00000000-0000-0000-0000-000000000001'; UPDATE public.pedido_compra_sugerido SET status_envio_portal='pendente_envio_portal', portal_tentativas=0 WHERE id=700 RETURNING 'liberado';"
@@ -188,6 +195,14 @@ caso() {
     R2) cena aprovado_aguardando_disparo erro_nao_retentavel $A $A; echo "$(tenta "$SISTEMA") $(estado)" ;;
     R3) cena aprovado_aguardando_disparo erro_nao_retentavel $A $A; echo "$(dupla "$MOTOR" "$SISTEMA" ate_o_fim)$(estado)" ;;
     R4) cena aprovado_aguardando_disparo erro_nao_retentavel $A $A; cruzada ;;
+    N1) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; echo "$(declara master) $(roda "$MOTOR") $(P -Atc "SELECT status||' '||status_envio_portal||' '||(justificativa_cancelamento LIKE '[PORTAL-NAO-RECEBEU] (estava em indeterminado%conferi%')||' '||(cancelado_por IS NOT NULL) FROM public.pedido_compra_sugerido WHERE id=700")" ;;
+    N2) cena falha_envio aceito_portal_sem_protocolo $A $A; velho; echo "$(declara master) $(estado)" ;;
+    N3) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; echo "$(declara employee) $(estado)" ;;
+    N4) cena falha_envio indeterminado_requer_conciliacao $A $A; P -q -c "UPDATE public.pedido_compra_sugerido SET atualizado_em=now()-interval '14 minutes' WHERE id=700" >/dev/null; echo "$(declara master) $(estado)" ;;
+    N5) cena falha_envio enviando_portal $A $A; velho; echo "$(declara master) $(estado)" ;;
+    N6) cena falha_envio indeterminado_requer_conciliacao $A $A 1 4321; velho; echo "$(declara master) $(estado)" ;;
+    N7) cena falha_envio indeterminado_requer_conciliacao $A $A; velho; echo "$(declara master curto) $(estado)" ;;
+    N8) cena disparado indeterminado_requer_conciliacao $A $A; velho; echo "$(declara master) $(estado)" ;;
     C1) cena falha_envio erro_retentavel $A $A 10; echo "$(dupla "$MOTOR" "$CLAIM") $(novos) $(estado)" ;;
     C2) cena falha_envio erro_retentavel $A $A 10; echo "$(dupla "$CLAIM" "$MOTOR") $(novos) $(estado)" ;;
     C3) cena falha_envio erro_retentavel $A $A 10; echo "$(dupla "$OPORT" "$CLAIM") $(novos) $(estado)" ;;
@@ -246,6 +261,24 @@ eq R1 "troca de senha: o pedido recomprado fica, o resto grava" "$(caso R1)" "SE
 eq R2 "troca de senha: o não recomprado volta à fila" "$(caso R2)" "liberado pendente_envio_portal"
 eq R3 "troca de senha com o gerador ocupado: não falha" "$(caso R3)" "erro_nao_retentavel"
 eq R4 "reenvio e reagrupamento juntos: sem travamento mútuo" "$(caso R4)" "linha"
+P -q >/dev/null <<'SQL'
+INSERT INTO auth.users (id, email) VALUES ('00000000-0000-0000-0000-0000000000a1','m@x'),('00000000-0000-0000-0000-0000000000b2','e@x') ON CONFLICT DO NOTHING;
+-- os grants de prod que o snapshot não traz (conferidos em 2026-12-27)
+GRANT USAGE ON SCHEMA private, public, auth TO authenticated;
+GRANT EXECUTE ON FUNCTION private.cap_compras_escrever(uuid), private.cap_compras_ler(uuid), public.has_role(uuid, public.app_role) TO authenticated;
+GRANT SELECT, UPDATE ON public.pedido_compra_sugerido TO authenticated;
+SET session_replication_role=replica;
+INSERT INTO public.user_roles (user_id, role) VALUES ('00000000-0000-0000-0000-0000000000a1','master'),('00000000-0000-0000-0000-0000000000b2','employee');
+SQL
+eq N0 "a saída aplica, duas vezes" "$(aplica "$MIG_NAO") $(aplica "$MIG_NAO")" "APLICOU APLICOU"
+eq N1 "não recebeu: cancela, assina e o motor compra" "$(caso N1)" "ok 14 cancelado_humano nao_aplicavel true true"
+eq N2 "vale para aceito sem protocolo" "$(caso N2)" "ok nao_aplicavel"
+eq N3 "funcionário não declara" "$(caso N3)" "NEGADO indeterminado_requer_conciliacao"
+eq N4 "robô mexeu há 14 min: espera" "$(caso N4)" "o robô mexeu n indeterminado_requer_conciliacao"
+eq N5 "em envio agora: não" "$(caso N5)" "só vale para p enviando_portal"
+eq N6 "com nº no Omie: não" "$(caso N6)" "o pedido já te indeterminado_requer_conciliacao"
+eq N7 "sem justificativa: não" "$(caso N7)" "escreva como v indeterminado_requer_conciliacao"
+eq N8 "já disparado: não" "$(caso N8)" "só vale para p indeterminado_requer_conciliacao"
 eq C1 "motor primeiro: envio recusado" "$(caso C1)" "nenhum 14 erro_retentavel"
 eq C2 "envio primeiro: motor não compra" "$(caso C2)" "1 0 enviando_portal"
 eq C3 "oportunidade primeiro: envio recusado" "$(caso C3)" "nenhum 30 erro_retentavel"
@@ -290,6 +323,11 @@ sabota S9 reposicao_falha_recomprada "OR (f.status = 'aprovado_aguardando_dispar
 sabota S10 reposicao__veta_reenvio_recomprado "v_livre := pg_try_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(OLD.empresa)));" "v_livre := true;" C9 "liberado pendente_envio_portal" U1 "14 REENVIO-RECOMPRADO erro_nao_retentavel"
 sabota S18 reposicao__veta_reenvio_recomprado "auth.uid() IS NULL AND (" "false AND (" R1 "VERNIZ erro_nao_retentavel" R2 "liberado pendente_envio_portal"
 sabota S19 reposicao__veta_reenvio_recomprado "v_livre := pg_try_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(OLD.empresa)));" "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(OLD.empresa))); v_livre := true;" R4 "40P01" U1 "14 REENVIO-RECOMPRADO erro_nao_retentavel"
+NR=reposicao_portal_nao_recebeu; MIG_BLOQ="$MIG"; MIG="$MIG_NAO"
+sabota S20 $NR "IF NOT private.cap_compras_escrever(auth.uid()) THEN" "IF false THEN" N3 "ok nao_aplicavel" N1 "ok 14 cancelado_humano nao_aplicavel true true"
+sabota S21 $NR "AND p.atualizado_em < now() - interval '15 minutes'" "" N4 "ok nao_aplicavel" N5 "só vale para p enviando_portal"
+sabota S22 $NR "AND COALESCE(NULLIF(btrim(p.omie_pedido_compra_numero), ''), '0') = '0'" "" N6 "ok nao_aplicavel" N4 "o robô mexeu n indeterminado_requer_conciliacao"
+MIG="$MIG_BLOQ"
 sabota S11 sayerlack_importar_pedido_portal "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:oben'));" "" I1 "700 enviando_portal" I3 "600"
 sabota S12 envio_portal_claim_ids "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:oben'));" "" C3 "700 30 enviando_portal" M1 "0 810001=pedido_em_envio_portal"
 sabota S13 envio_portal_lock_candidatos "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:oben'));" "" C5 "700 30 enviando_portal" C3 "nenhum 30 erro_retentavel"

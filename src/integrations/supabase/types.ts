@@ -35463,6 +35463,10 @@ export type Database = {
         Args: { p_itens: Json; p_run: Json }
         Returns: number
       }
+      reposicao_portal_nao_recebeu: {
+        Args: { p_justificativa: string; p_pedido_id: number }
+        Returns: Json
+      }
       reposicao_pos_candidatos: {
         Args: { p_empresa: string }
         Returns: {
