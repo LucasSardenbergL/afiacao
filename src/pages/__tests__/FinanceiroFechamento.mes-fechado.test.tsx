@@ -12,10 +12,13 @@ const m = vi.hoisted(() => ({
   toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
 }));
 vi.mock('sonner', () => ({ toast: m.toast }));
-vi.mock('@/hooks/useIcMatches', () => ({ useIcMatches: () => ({ data: [], isSuccess: true, status: 'success' }) }));
-vi.mock('@/integrations/supabase/client', () => ({
-  supabase: { from: () => ({ select: () => ({ eq: () => ({ limit: async () => ({ data: [], error: null }) }) }) }) },
-}));
+// Toda consulta direta da tela (inclusive a de matches intercompany) responde lista vazia, em qualquer encadeamento.
+vi.mock('@/integrations/supabase/client', () => {
+  const consulta: unknown = new Proxy({}, {
+    get: (_alvo, p) => (p === 'then' ? (ok: (v: unknown) => void) => ok({ data: [], error: null }) : () => consulta),
+  });
+  return { supabase: { from: () => consulta } };
+});
 vi.mock('@/services/financeiroService', () => ({ triggerFinanceiroSync: m.sync }));
 vi.mock('@/services/financeiroV2Service', () => ({
   getFechamentos: async () => m.fechamentos, criarFechamento: m.criar, atualizarFechamento: m.atualizar, getFechamentoLog: async () => [],
@@ -48,7 +51,7 @@ describe('FinanceiroFechamento — só muda se reabrir', () => {
     montar();
     fireEvent.click((await screen.findAllByRole('button', { name: /Iniciar/ }))[0]);
     await waitFor(() => expect(m.toast.warning).toHaveBeenCalledTimes(1));
-    expect(m.toast.warning.mock.calls[0][1].description).toContain('Oben 01/2026 (pelo fechamento de 02/2026)');
+    expect(m.toast.warning.mock.calls[0][1].description).toContain('Oben 01/2026 no regime de caixa (pelo fechamento de 02/2026)');
   });
 
   it('aprovar sem DRE mostra o motivo que o banco deu', async () => {
@@ -57,5 +60,13 @@ describe('FinanceiroFechamento — só muda se reabrir', () => {
     montar();
     fireEvent.click(await screen.findByRole('button', { name: /Aprovar/ }));
     await waitFor(() => expect(m.toast.error).toHaveBeenCalledWith('Erro', { description: 'O DRE de 01/2026 da empresa oben ainda não foi calculado.' }));
+  });
+
+  it('fechado sem aprovação ainda muda: a tela não diz "Fechado"; aprovado, diz', async () => {
+    m.fechamentos = [fech({ status: 'fechado', aprovado_em: null }), fech({ id: 'f2', mes: 2, status: 'fechado', aprovado_em: '2026-02-10' })];
+    montar();
+    expect(await screen.findAllByText('Aguardando aprovação')).toHaveLength(1);
+    expect(screen.getAllByText('Fechado')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /Aprovar/ })).toHaveLength(1);
   });
 });

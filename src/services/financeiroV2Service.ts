@@ -318,12 +318,15 @@ export async function atualizarFechamento(
   }
   if (detalhes?.notas) updates.notas = detalhes.notas;
 
-  const { error } = await supabase
+  const { data: alteradas, error } = await supabase
     .from("fin_fechamentos")
     .update(updates)
-    .eq("id", id);
+    .eq("id", id)
+    .select("id");
 
   if (error) throw error;
+  // Sem permissão de fechamento o banco filtra a linha e não dá erro: nada mudou, então não é sucesso.
+  if (!alteradas?.length) throw new Error("Nada foi alterado: você não tem permissão para esta ação de fechamento.");
 
   const logPayload: FinFechamentoLogInsert = {
     fechamento_id: id,

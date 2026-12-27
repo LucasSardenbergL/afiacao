@@ -26,6 +26,16 @@
 - **Recorrente:** compara as OCORRÊNCIAS antes × depois (mesma regra de dia de `fin-cashflow-engine/recorrente.ts` — mudou lá, mude em
   `fin_recorrente_ocorrencias`). Trocar o valor: encerrar no último mês fechado, criar outro no primeiro aberto.
 
+- **A marca de reabertura destrava, então só entra reabrindo** (`FECHAMENTO_FORA_DE_ORDEM`): fechamento não nasce aprovado nem
+  reaberto, não muda de mês, tem uma aprovação por mês, e aprovação que chega atrasada (depois de alguém reabrir) é recusada.
+- **Recorrente e DRE não têm override, bypass nem isenção do servidor.** O override de emergência segue valendo para lançamentos.
+  (Estes dois itens vieram do Codex; a revisão anterior, por Fable, não os viu.)
+
+## Em aberto (pergunta ao founder)
+
+Aprovar um mês trava os anteriores mesmo que lhes falte DRE. Em 2026-12-26 o regime de caixa não existia para 2023–2025 e faltava em
+parte de 2026. O que falta continua ausente (nunca zero) até alguém reabrir o mês que trava.
+
 ## O que ainda lê o mapeamento AO VIVO para mês fechado
 
 O detalhe por categoria do Orçamento (`drillLinha`) e a nota de `fin_calcular_confiabilidade`. Nenhum altera o resultado: o detalhe

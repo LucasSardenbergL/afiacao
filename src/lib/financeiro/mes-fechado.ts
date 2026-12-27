@@ -8,19 +8,22 @@ const NOMES: Record<string, string> = { oben: 'Oben', colacor: 'Colacor', colaco
 const nome = (co: string) => NOMES[co] ?? co;
 const br = (iso: string) => iso.split('-').reverse().join('/');
 
-type MesPulado = { company: string; ano: number; mes: number; travado_por: string | null };
+type MesPulado = { company: string; ano: number; mes: number; regime: string; travado_por: string | null };
 
 /** Frase com os meses que o recálculo do DRE pulou por estarem fechados; null = recalculou tudo o que foi pedido. */
 export function avisoMesesPulados(resposta: unknown): string | null {
   const pulados = (resposta as { meses_pulados?: MesPulado[] } | null | undefined)?.meses_pulados;
   if (!Array.isArray(pulados) || pulados.length === 0) return null;
   const porEmpresa = new Map<string, Set<string>>();
+  const regimes = (p: MesPulado) => pulados.filter((q) => q.company === p.company && q.ano === p.ano && q.mes === p.mes).map((q) => q.regime);
   for (const p of pulados) {
     const mes = `${String(p.mes).padStart(2, '0')}/${p.ano}`;
+    // Um regime só: o outro pode ter sido recalculado (fecharam no meio), então a frase diz qual ficou de fora.
+    const soUm = new Set(regimes(p)).size > 1 ? '' : p.regime === 'caixa' ? ' no regime de caixa' : ' no regime de competência';
     // Pode travar um fechamento POSTERIOR: é esse que precisa ser reaberto, então a frase diz qual.
     const trava = p.travado_por ? p.travado_por.split('-').reverse().join('/') : mes;
     const meses = porEmpresa.get(p.company) ?? new Set<string>();
-    meses.add(trava === mes ? mes : `${mes} (pelo fechamento de ${trava})`);
+    meses.add(`${mes}${soUm}${trava === mes ? '' : ` (pelo fechamento de ${trava})`}`);
     porEmpresa.set(p.company, meses);
   }
   const lista = [...porEmpresa].map(([co, meses]) => `${nome(co)} ${[...meses].join(', ')}`).join('; ');
@@ -42,11 +45,11 @@ export function mensagemEventoEmMesFechado(
   const fim = br(e.lastClosed);
   const inicio = br(addDias(e.lastClosed, 1));
   if (acao === 'criar') return `${base} Cadastre com início a partir de ${inicio}. ${reabrir}`;
-  if (acao === 'remover') return `${base} Em vez de remover, edite o evento e preencha o fim com ${fim}. ${reabrir}`;
+  if (acao === 'remover') return `${base} Em vez de remover, edite o evento e preencha o fim com ${fim}; se ele já terminou antes disso, deixe como histórico. ${reabrir}`;
   return `${base} Para mudar daqui em diante, preencha só o fim deste evento com ${fim} e crie outro com início em ${inicio}. ${reabrir}`;
 }
 
 /** Erro das ações de fechamento, sem o código interno na frente. */
 export function mensagemDeFechamento(err: unknown): string {
-  return (mensagemDeErro(err) ?? 'Erro desconhecido').replace(/^FECHAMENTO_SEM_DRE: o/, 'O').replace(/^FECHAMENTO_SO_REABRINDO: /, '');
+  return (mensagemDeErro(err) ?? 'Erro desconhecido').replace(/^FECHAMENTO_SEM_DRE: o/, 'O').replace(/^FECHAMENTO_(SO_REABRINDO|FORA_DE_ORDEM): /, '');
 }

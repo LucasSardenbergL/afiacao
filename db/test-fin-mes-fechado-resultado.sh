@@ -93,7 +93,7 @@ BEGIN
   EXECUTE p_sql; GET DIAGNOSTICS n = ROW_COUNT;
   RETURN 'gravou:' || n;
 EXCEPTION WHEN SQLSTATE 'P0001' OR SQLSTATE 'P0002' THEN
-  IF SQLERRM ~ '^(PERIOD_LOCKED|DRE_MES_FECHADO|FECHAMENTO_SEM_DRE|FECHAMENTO_SO_REABRINDO): ' THEN
+  IF SQLERRM ~ '^(PERIOD_LOCKED|DRE_MES_FECHADO|FECHAMENTO_SEM_DRE|FECHAMENTO_SO_REABRINDO|FECHAMENTO_FORA_DE_ORDEM): ' THEN
     RETURN 'recusou ' || split_part(SQLERRM, ':', 1) || ' ' || (regexp_match(SQLERRM, '(\d\d/\d{4}) da empresa (\S+)'))[1]
       || ' ' || (regexp_match(SQLERRM, '(\d\d/\d{4}) da empresa (\S+)'))[2] || COALESCE(' ate ' || (regexp_match(SQLERRM, ' em (\d{4}-\d\d-\d\d)\.'))[1], '');
   ELSIF SQLERRM LIKE 'MAPPING\_INCOMPLETE: %' THEN RETURN 'recusou MAPPING_INCOMPLETE';
@@ -147,9 +147,16 @@ caso fech_refecha_sem_aprovar    u - "$FECHA WHERE company='R' AND mes=2; SELECT
 caso fech_refecha_segue_aberto   s - "$FECHA WHERE company='R' AND mes=2; $(upsert R 2)" "gravou:1"
 caso fech_aprova_amarra_dre      u - "$APROVA WHERE company='N' AND mes=1; SELECT 1 FROM public.fin_fechamentos f JOIN public.fin_dre_snapshots a ON a.id=f.snapshot_dre_caixa_id AND a.regime='caixa' AND a.mes=1 JOIN public.fin_dre_snapshots b ON b.id=f.snapshot_dre_competencia_id AND b.regime='competencia' AND b.mes=1 WHERE f.company='N' AND f.mes=1" "gravou:1"
 caso fech_aprova_sem_dre         u - "$APROVA WHERE company='N' AND mes=2" "recusou FECHAMENTO_SEM_DRE 02/2026 N"
-caso fech_insere_aprovado_sem_dre s - "INSERT INTO public.fin_fechamentos (company,ano,mes,status,aprovado_em) VALUES ('B',2026,9,'fechado','2026-05-01')" "recusou FECHAMENTO_SEM_DRE 09/2026 B"
+caso fech_nasce_aprovado         s - "INSERT INTO public.fin_fechamentos (company,ano,mes,status,aprovado_em) VALUES ('B',2026,2,'fechado','2026-05-01')" "recusou FECHAMENTO_FORA_DE_ORDEM 02/2026 B"
+caso fech_nasce_reaberto         s - "INSERT INTO public.fin_fechamentos (company,ano,mes,status,aprovado_em,reaberto_em) VALUES ('A',2026,1,'aberto',NULL,'2026-05-01')" "recusou FECHAMENTO_FORA_DE_ORDEM 01/2026 A"
+caso fech_marca_sem_reabrir      s - "INSERT INTO public.fin_fechamentos (company,ano,mes,status,aprovado_em) VALUES ('A',2026,1,'aberto',NULL); UPDATE public.fin_fechamentos SET reaberto_em='2026-05-01' WHERE company='A' AND mes=1" "recusou FECHAMENTO_FORA_DE_ORDEM 01/2026 A"
+caso fech_reaberto_muda_de_mes   s - "UPDATE public.fin_fechamentos SET mes=1 WHERE company='R' AND mes=2" "recusou FECHAMENTO_FORA_DE_ORDEM 02/2026 R"
+caso fech_aprovacao_atrasada     u - "$APROVA WHERE company='R' AND mes=2" "recusou FECHAMENTO_FORA_DE_ORDEM 02/2026 R"
+caso fech_segunda_versao         s - "INSERT INTO public.fin_fechamentos (company,ano,mes,status,versao) VALUES ('A',2026,3,'fechado',2); $APROVA WHERE company='A' AND mes=3 AND versao=2" "recusou FECHAMENTO_FORA_DE_ORDEM 03/2026 A"
+caso fech_aprova_dre_vazio       s - "UPDATE public.fin_dre_snapshots SET resultado_liquido=NULL WHERE company='N' AND mes=1 AND regime='competencia'; $APROVA WHERE company='N' AND mes=1" "recusou FECHAMENTO_SEM_DRE 01/2026 N"
+caso fech_troca_o_dre_aprovado   s - "UPDATE public.fin_fechamentos SET snapshot_dre_caixa_id=(SELECT id FROM public.fin_dre_snapshots WHERE company='A' AND mes=4 AND regime='caixa') WHERE company='A' AND mes=3" "recusou FECHAMENTO_SO_REABRINDO 03/2026 A"
 caso fech_reaprova_passa_pelo_mapa u - "$FECHA WHERE company='M'; $APROVA WHERE company='M'" "recusou MAPPING_INCOMPLETE"
-caso fech_aprova_atras_de_fechado s - "INSERT INTO public.fin_fechamentos (company,ano,mes,status,aprovado_em) VALUES ('A',2026,1,'fechado','2026-05-01')" "recusou FECHAMENTO_SEM_DRE 01/2026 A"
+caso fech_aprova_atras_de_fechado s - "INSERT INTO public.fin_fechamentos (company,ano,mes,status) VALUES ('A',2026,1,'fechado'); $APROVA WHERE company='A' AND mes=1" "recusou FECHAMENTO_SEM_DRE 01/2026 A"
 caso fech_sai_sem_reabrir        s - "UPDATE public.fin_fechamentos SET status='em_revisao' WHERE company='A' AND mes=3" "recusou FECHAMENTO_SO_REABRINDO 03/2026 A"
 caso fech_reabre_sem_data        s - "UPDATE public.fin_fechamentos SET status='reaberto' WHERE company='A' AND mes=3" "recusou FECHAMENTO_SO_REABRINDO 03/2026 A"
 caso fech_apaga_aprovacao        s - "UPDATE public.fin_fechamentos SET aprovado_em=NULL WHERE company='A' AND mes=3" "recusou FECHAMENTO_SO_REABRINDO 03/2026 A"
@@ -184,11 +191,9 @@ caso rec_estende_encerrado       u - "UPDATE public.fin_eventos_recorrentes SET 
 caso rec_apaga                   u - "DELETE FROM public.fin_eventos_recorrentes WHERE id=1" "recusou PERIOD_LOCKED 03/2026 A ate 2026-03-31"
 caso rec_apaga_so_aberto         u - "DELETE FROM public.fin_eventos_recorrentes WHERE id=2" "gravou:1"
 caso rec_muda_no_reaberto        u - "UPDATE public.fin_eventos_recorrentes SET valor=99 WHERE id=4" "gravou:1"
-caso rec_override                u A:3 "$(rec A 5 2026-03-01 NULL)" "gravou:1"
-caso rec_override_de_outro       u outro "$(rec A 5 2026-03-01 NULL)" "recusou PERIOD_LOCKED 03/2026 A ate 2026-03-31"
-caso rec_override_so_de_um_mes   u A:3 "$(rec A 5 2026-02-01 NULL)" "recusou PERIOD_LOCKED 02/2026 A ate 2026-03-31"
-caso rec_servidor                s - "$(rec A 5 2025-01-01 NULL)" "gravou:1"
-caso rec_bypass                  u bypass "$(rec A 5 2025-01-01 NULL)" "gravou:1"
+caso rec_override                u A:3 "$(rec A 5 2026-03-01 NULL)" "recusou PERIOD_LOCKED 03/2026 A ate 2026-03-31"
+caso rec_servidor                s - "$(rec A 5 2025-01-01 NULL)" "recusou PERIOD_LOCKED 03/2026 A ate 2026-03-31"
+caso rec_bypass                  u bypass "$(rec A 5 2025-01-01 NULL)" "recusou PERIOD_LOCKED 03/2026 A ate 2026-03-31"
 # ── a trava geral, agora lendo a definição única ──
 caso orc_fechado                 u - "INSERT INTO public.fin_orcamento VALUES (90,'A',2026,3,1)" "recusou PERIOD_LOCKED 03/2026 A ate 2026-03-31"
 caso evt_ultimo_dia_fechado      u - "INSERT INTO public.fin_eventos_eventuais VALUES (90,'A','2026-03-31',1)" "recusou PERIOD_LOCKED 03/2026 A ate 2026-03-31"
@@ -220,10 +225,10 @@ confere() {
 
 echo "── ANTES: corpo e gatilhos de produção (a brecha) ──"
 DRE_ABRE="dre_fechado_servidor dre_fechado_bypass dre_anterior_sem_fechamento dre_fechado_apaga dre_tira_de_fechado dre_vizinho_do_reaberto dre_reaberto_e_reaprovado"
-REC_CRIA="rec_cria_no_passado rec_cria_clamp_ultimo_dia rec_override_de_outro rec_override_so_de_um_mes"
+REC_CRIA="rec_cria_no_passado rec_cria_clamp_ultimo_dia rec_override rec_servidor rec_bypass"
 REC_INICIO="rec_encerra_no_ultimo_fechado rec_encerra_antes rec_troca_em_duas_etapas rec_muda_valor rec_muda_categoria rec_muda_folha rec_muda_tipo rec_muda_dia rec_desativa rec_muda_empresa rec_muda_descricao rec_estende_encerrado rec_apaga rec_muda_no_reaberto"
 bateria "$RODADA/antes.txt"
-confere "estado de producao" "$RODADA/antes.txt" "$DRE_ABRE $REC_CRIA $REC_INICIO fech_refecha_sem_aprovar fech_aprova_amarra_dre fech_aprova_sem_dre fech_insere_aprovado_sem_dre fech_aprova_atras_de_fechado fech_sai_sem_reabrir fech_reabre_sem_data fech_apaga_aprovacao fech_muda_de_mes fech_apaga_aprovado map_altera map_apaga evt_reaberto_no_meio"
+confere "estado de producao" "$RODADA/antes.txt" "$DRE_ABRE $REC_CRIA $REC_INICIO fech_refecha_sem_aprovar fech_aprova_amarra_dre fech_aprova_sem_dre fech_nasce_aprovado fech_nasce_reaberto fech_marca_sem_reabrir fech_reaberto_muda_de_mes fech_aprovacao_atrasada fech_segunda_versao fech_aprova_dre_vazio fech_troca_o_dre_aprovado fech_aprova_atras_de_fechado fech_sai_sem_reabrir fech_reabre_sem_data fech_apaga_aprovacao fech_muda_de_mes fech_apaga_aprovado map_altera map_apaga evt_reaberto_no_meio"
 
 echo "── migration real, duas vezes (idempotente) ──"
 if [ "${MOSTRA_MD5:-}" = 1 ]; then
@@ -270,7 +275,7 @@ limpa_corrida() { P -q -c "ALTER TABLE public.fin_dre_snapshots DISABLE TRIGGER 
   DELETE FROM public.fin_dre_snapshots WHERE company='N' AND mes=2 AND regime='competencia'; UPDATE public.fin_dre_snapshots SET resultado_liquido=100 WHERE company='N';
   DELETE FROM public.fin_eventos_recorrentes WHERE id=90;
   ALTER TABLE public.fin_dre_snapshots ENABLE TRIGGER USER; ALTER TABLE public.fin_fechamentos ENABLE TRIGGER USER;" >/dev/null; }
-DRE_N2="INSERT INTO public.fin_dre_snapshots (company,ano,mes,regime) VALUES ('N',2026,2,'competencia')"
+DRE_N2="INSERT INTO public.fin_dre_snapshots (company,ano,mes,regime,resultado_liquido) VALUES ('N',2026,2,'competencia',100)"
 corridas() {
   CORRIDA_1="$(corrida "$APROVA WHERE company='N' AND mes=1" "$(upsert N 1)")"; limpa_corrida
   CORRIDA_2="$(corrida "$DRE_N2" "$APROVA WHERE company='N' AND mes=2")"; limpa_corrida
@@ -335,26 +340,30 @@ sabota "S6 so o proprio mes trava, o anterior nao" "s/ELSE (SELECT max(m) FROM f
   "dre_anterior_sem_fechamento dre_fechado_apaga"
 sabota "S7 reaberto vence o proprio mes ja reaprovado" "/ AND travado)  THEN make_date/d" "dre_reaberto_e_reaprovado"
 sabota "S8 refechar herda a aprovacao antiga" "/^      NEW.aprovado_em := NULL;\$/d; /^      NEW.aprovado_por := NULL;\$/d" "fech_refecha_sem_aprovar fech_refecha_segue_aberto"
-sabota "S9 aprova sem DRE" "s/IF v_caixa IS NULL OR v_competencia IS NULL THEN/IF false THEN/" "fech_aprova_sem_dre fech_insere_aprovado_sem_dre fech_aprova_atras_de_fechado"
-sabota "S10 aprova com um regime so" "s/IF v_caixa IS NULL OR v_competencia IS NULL THEN/IF v_caixa IS NULL THEN/" "fech_aprova_sem_dre"
+sabota "S9 aprova sem DRE" "s/IF v_caixa IS NULL OR v_competencia IS NULL THEN/IF false THEN/" "fech_aprova_sem_dre fech_aprova_dre_vazio fech_aprova_atras_de_fechado"
+sabota "S10 aprova com um regime so" "s/IF v_caixa IS NULL OR v_competencia IS NULL THEN/IF v_caixa IS NULL THEN/" "fech_aprova_sem_dre fech_aprova_dre_vazio"
 sabota "S11 nao amarra o DRE aprovado" "/^    NEW.snapshot_dre_caixa_id := v_caixa;\$/d" "fech_aprova_amarra_dre"
 sabota "S12 recorrente ignora o que some" "s/^      (SELECT \* FROM fin_recorrente_ocorrencias(v_antes.*/      (SELECT * FROM fin_recorrente_ocorrencias(NULL, v_ate))/" \
   "rec_encerra_antes rec_desativa rec_apaga rec_muda_empresa"
 sabota "S13 recorrente ignora o que aparece" "s/^      (SELECT \* FROM fin_recorrente_ocorrencias(v_depois.*/      (SELECT * FROM fin_recorrente_ocorrencias(NULL, v_ate))/" \
-  "rec_cria_no_passado rec_cria_clamp_ultimo_dia rec_estende_encerrado rec_override_de_outro rec_override_so_de_um_mes"
+  "rec_cria_no_passado rec_cria_clamp_ultimo_dia rec_estende_encerrado rec_override rec_servidor rec_bypass"
 sabota "S14 ocorrencia sem o clamp do ultimo dia" "s/LEAST((p).dia_do_mes, EXTRACT(DAY FROM g.m + interval '1 month - 1 day')::int)/(p).dia_do_mes/" "rec_cria_clamp_ultimo_dia"
 sabota "S15 ocorrencia ignora o fim" "s/ AND ((p).fim IS NULL OR o.data <= (p).fim)//" \
   "rec_encerra_antes rec_estende_encerrado rec_cria_clamp_ultimo_dia rec_cria_no_reaberto rec_muda_no_reaberto"
 sabota "S16 inativo continua ocorrendo" "s/WHERE (p).ativo AND/WHERE/" "rec_desativa"
-sabota "S17 override de qualquer um" "s/          AND o.opened_by = auth.uid())/)/" "rec_override_de_outro"
-sabota "S18 override de qualquer mes" "/^          AND o.mes = /d" "rec_override_so_de_um_mes"
 sabota "S19 valor nao conta" "s/(p).valor, (p).tipo/0::numeric, (p).tipo/" "rec_muda_valor"
 sabota "S20 trava geral deixa de ler a definicao" "s/CONTINUE WHEN v_travado_por IS NULL;/CONTINUE;/" "orc_fechado evt_ultimo_dia_fechado est_fechado"
 sabota "S21 trava geral deixa de isentar o servidor" "/^CREATE OR REPLACE FUNCTION public.fin_period_lock_trigger/,/^END/ s/IF auth.role() = 'service_role' THEN RETURN COALESCE(NEW, OLD); END IF;//" "evt_servidor"
 
 sabota "S22 aprovado sai para outro status" "s/IF TG_OP <> 'INSERT' AND OLD.status = 'fechado' AND OLD.aprovado_em IS NOT NULL THEN/IF false THEN/" \
-  "fech_sai_sem_reabrir fech_reabre_sem_data fech_apaga_aprovacao fech_muda_de_mes fech_apaga_aprovado"
+  "fech_sai_sem_reabrir fech_reabre_sem_data fech_apaga_aprovacao fech_muda_de_mes fech_apaga_aprovado fech_troca_o_dre_aprovado"
 sabota "S23 reabrir sem data" "s/(NEW.status = 'reaberto' AND NEW.reaberto_em IS NOT NULL\$/(NEW.status = 'reaberto'/; s/^                AND NEW.reaberto_em IS DISTINCT FROM OLD.reaberto_em) IS NOT TRUE/                ) IS NOT TRUE/" "fech_reabre_sem_data"
+sabota "S17 recorrente isenta o servidor" "/^CREATE OR REPLACE FUNCTION public.fin_recorrente_trava/,/^END/ s/^BEGIN\$/BEGIN IF auth.role() = 'service_role' THEN RETURN COALESCE(NEW, OLD); END IF;/" "rec_servidor"
+sabota "S18 recorrente respeita o bypass" "/^CREATE OR REPLACE FUNCTION public.fin_recorrente_trava/,/^END/ s/^BEGIN\$/BEGIN IF current_setting('fin.bypass_lock', true) = 'true' THEN RETURN COALESCE(NEW, OLD); END IF;/" "rec_bypass"
+sabota "S24 transicao fora de ordem passa" "s/IF v_fora IS NOT NULL THEN/IF false THEN/" \
+  "fech_nasce_aprovado fech_nasce_reaberto fech_marca_sem_reabrir fech_reaberto_muda_de_mes fech_aprovacao_atrasada"
+sabota "S25 duas versoes aprovadas" "s/AND f.id <> NEW.id AND f.status = 'fechado'/AND false/" "fech_segunda_versao"
+sabota "S26 DRE vazio vale como calculado" "s/ AND resultado_liquido IS NOT NULL//" "fech_aprova_dre_vazio"
 echo "── SABOTAGENS da corrida ──"
 # shellcheck disable=SC2016
 sed "/^CREATE OR REPLACE FUNCTION public.fin_dre_snapshot_trava/,/^END/ s/PERFORM pg_advisory_xact_lock_shared.*//" "$RODADA/orig.sql" > "$RODADA/sab.sql"

@@ -14,6 +14,7 @@
 -- 4. fin_categoria_dre_mapping deixa de ter trava de mês: mudar categoria é livre e vale para os meses abertos.
 -- 5. fin_eventos_recorrentes: em vez de olhar só `inicio`, compara as OCORRÊNCIAS antes × depois e recusa quando alguma de
 --    mês fechado aparece, some ou muda. Passa a valer no INSERT; gravar `fim` depois da última fechada é permitido.
+--    Como no DRE, sem override, bypass nem isenção do servidor.
 --
 -- Medido em prod (psql-ro, 2026-12-26): fin_fechamentos, fin_eventos_recorrentes e fin_period_overrides com 0 linhas — nada
 -- passa a ser recusado hoje. Prova: db/test-fin-mes-fechado-resultado.sh. Molde TRAVA → PRE → CREATE → PÓS; predecessor =
@@ -175,6 +176,7 @@ DECLARE
   v_caixa uuid;
   v_competencia uuid;
   v_travado_por date;
+  v_fora text;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('fin_fechamentos'), hashtext(COALESCE(NEW.company, OLD.company)));
 
@@ -183,6 +185,7 @@ BEGIN
   IF TG_OP <> 'INSERT' AND OLD.status = 'fechado' AND OLD.aprovado_em IS NOT NULL THEN
     IF TG_OP = 'DELETE'
        OR (OLD.company, OLD.ano, OLD.mes) IS DISTINCT FROM (NEW.company, NEW.ano, NEW.mes)
+       OR (OLD.snapshot_dre_caixa_id, OLD.snapshot_dre_competencia_id) IS DISTINCT FROM (NEW.snapshot_dre_caixa_id, NEW.snapshot_dre_competencia_id)
        OR ((NEW.status = 'fechado' AND NEW.aprovado_em IS NOT NULL) IS NOT TRUE
            AND (NEW.status = 'reaberto' AND NEW.reaberto_em IS NOT NULL
                 AND NEW.reaberto_em IS DISTINCT FROM OLD.reaberto_em) IS NOT TRUE) THEN
@@ -192,6 +195,24 @@ BEGIN
     END IF;
   END IF;
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+
+  -- A marca de reabertura destrava o mês, então só entra reabrindo; e fechamento não nasce pronto nem muda de mês.
+  v_fora := CASE
+    WHEN TG_OP = 'INSERT' THEN
+      CASE WHEN (NEW.status = 'fechado' AND NEW.aprovado_em IS NOT NULL) OR NEW.status = 'reaberto' OR NEW.reaberto_em IS NOT NULL
+           THEN 'não pode nascer aprovado nem reaberto' END
+    WHEN (OLD.company, OLD.ano, OLD.mes) IS DISTINCT FROM (NEW.company, NEW.ano, NEW.mes) THEN 'não pode mudar de mês nem de empresa'
+    WHEN NEW.reaberto_em IS DISTINCT FROM OLD.reaberto_em AND NEW.status IS DISTINCT FROM 'reaberto' THEN 'só recebe data de reabertura ao ser reaberto'
+    WHEN NEW.status = 'reaberto' AND OLD.status IS DISTINCT FROM 'reaberto'
+         AND (NEW.reaberto_em IS NULL OR NEW.reaberto_em IS NOT DISTINCT FROM OLD.reaberto_em) THEN 'só é reaberto com a data da reabertura'
+    -- Aprovação que chega atrasada, depois de outra pessoa reabrir, congelaria o mês sem revisão nova.
+    WHEN NEW.status = 'fechado' AND NEW.aprovado_em IS NOT NULL AND NEW.aprovado_em IS DISTINCT FROM OLD.aprovado_em
+         AND OLD.status IS DISTINCT FROM 'fechado' THEN 'não está fechado aguardando aprovação; atualize a tela'
+  END;
+  IF v_fora IS NOT NULL THEN
+    RAISE EXCEPTION 'FECHAMENTO_FORA_DE_ORDEM: o fechamento de %/% da empresa % %.', LPAD(NEW.mes::text, 2, '0'), NEW.ano, NEW.company, v_fora
+      USING ERRCODE = 'P0001';
+  END IF;
 
   IF TG_OP = 'UPDATE' THEN
     -- Reaberto e fechado de novo: a aprovação da rodada anterior não vale para esta.
@@ -206,10 +227,16 @@ BEGIN
   END IF;
 
   IF NEW.status = 'fechado' AND NEW.aprovado_em IS NOT NULL THEN
+    -- Uma aprovação por mês: com duas, reabrir a que a tela mostra não destravaria nada.
+    IF EXISTS (SELECT 1 FROM fin_fechamentos f WHERE f.company = NEW.company AND f.ano = NEW.ano AND f.mes = NEW.mes
+                  AND f.id <> NEW.id AND f.status = 'fechado' AND f.aprovado_em IS NOT NULL) THEN
+      RAISE EXCEPTION 'FECHAMENTO_FORA_DE_ORDEM: o fechamento de %/% da empresa % já tem outra versão aprovada. Reabra a outra antes.',
+        LPAD(NEW.mes::text, 2, '0'), NEW.ano, NEW.company USING ERRCODE = 'P0001';
+    END IF;
     SELECT id INTO v_caixa FROM fin_dre_snapshots
-     WHERE company = NEW.company AND ano = NEW.ano AND mes = NEW.mes AND regime = 'caixa';
+     WHERE company = NEW.company AND ano = NEW.ano AND mes = NEW.mes AND regime = 'caixa' AND resultado_liquido IS NOT NULL;
     SELECT id INTO v_competencia FROM fin_dre_snapshots
-     WHERE company = NEW.company AND ano = NEW.ano AND mes = NEW.mes AND regime = 'competencia';
+     WHERE company = NEW.company AND ano = NEW.ano AND mes = NEW.mes AND regime = 'competencia' AND resultado_liquido IS NOT NULL;
     IF v_caixa IS NULL OR v_competencia IS NULL THEN
       -- Mês anterior a um já fechado: calcular também é recusado, então o caminho é reabrir o que trava.
       v_travado_por := fin_mes_travado_por(NEW.company, NEW.ano, NEW.mes);
@@ -266,9 +293,7 @@ DECLARE
   v_ate date;
   v_barrada record;
 BEGIN
-  IF current_setting('fin.bypass_lock', true) = 'true' THEN RETURN COALESCE(NEW, OLD); END IF;
-  IF auth.role() = 'service_role' THEN RETURN COALESCE(NEW, OLD); END IF;
-
+  -- Sem bypass, override nem isenção do servidor, como no DRE: o caminho é reabrir.
   IF TG_OP <> 'INSERT' THEN v_antes := OLD; END IF;
   IF TG_OP <> 'DELETE' THEN v_depois := NEW; END IF;
   v_empresas := ARRAY[v_antes.company, v_depois.company];
@@ -289,14 +314,6 @@ BEGIN
       (SELECT * FROM fin_recorrente_ocorrencias(v_depois, v_ate) EXCEPT SELECT * FROM fin_recorrente_ocorrencias(v_antes, v_ate))
     ) x
    WHERE fin_mes_travado_por(x.company, EXTRACT(YEAR FROM x.data)::int, EXTRACT(MONTH FROM x.data)::int) IS NOT NULL
-     AND NOT EXISTS (
-       SELECT 1 FROM fin_period_overrides o
-        WHERE o.company = x.company
-          AND o.ano = EXTRACT(YEAR FROM x.data)::int
-          AND o.mes = EXTRACT(MONTH FROM x.data)::int
-          AND o.expires_at > now()
-          AND o.closed_at IS NULL
-          AND o.opened_by = auth.uid())
    ORDER BY x.data DESC
    LIMIT 1;
 

@@ -14,7 +14,7 @@ describe('avisoMesesPulados', () => {
     expect(avisoMesesPulados({ meses_pulados: [
       pulado('oben', 3, 'caixa', '2026-03'), pulado('oben', 3, 'competencia', '2026-03'),
       pulado('colacor_sc', 1, 'caixa', '2026-12'),
-    ] })).toBe('Não recalculado, porque está fechado: Oben 03/2026; Colacor SC 01/2026 (pelo fechamento de 12/2026). Para recalcular, reabra o mês em Fechamento.');
+    ] })).toBe('Não recalculado, porque está fechado: Oben 03/2026; Colacor SC 01/2026 no regime de caixa (pelo fechamento de 12/2026). Para recalcular, reabra o mês em Fechamento.');
   });
 });
 
@@ -26,7 +26,7 @@ describe('mensagemEventoEmMesFechado', () => {
   });
   it('criar e remover têm a saída de cada um', () => {
     expect(mensagemEventoEmMesFechado(erro, 'recorrentes', 'criar')).toContain('Cadastre com início a partir de 01/01/2027.');
-    expect(mensagemEventoEmMesFechado(erro, 'recorrentes', 'remover')).toContain('preencha o fim com 31/12/2026.');
+    expect(mensagemEventoEmMesFechado(erro, 'recorrentes', 'remover')).toContain('preencha o fim com 31/12/2026; se ele já terminou antes disso, deixe como histórico.');
   });
   it('eventual não recebe a orientação do recorrente e diz qual mês reabrir, que pode ser posterior', () => {
     expect(mensagemEventoEmMesFechado(erro, 'eventuais', 'alterar')).toBe(

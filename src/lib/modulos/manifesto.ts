@@ -236,6 +236,7 @@ export const MODULOS: ModuloApp[] = [
       "src/hooks/__tests__/usePeriodOverride.test.tsx",
       "src/hooks/__tests__/useUtiContas.test.ts",
       "src/services/__tests__/getAnaliseDimensional.test.ts",
+      "src/services/__tests__/atualizarFechamento.test.ts",
       "src/services/__tests__/exportContasCSV.baixa-indisponivel.test.ts",
       "src/services/__tests__/exportDRECSV.test.ts",
       "src/services/__tests__/contas-aging.single-shot.test.ts",

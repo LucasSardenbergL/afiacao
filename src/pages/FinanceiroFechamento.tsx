@@ -228,7 +228,11 @@ const FinanceiroFechamento = () => {
                   const fech = coFechamentos
                     .filter(f => f.mes === mes)
                     .sort((a, b) => b.versao - a.versao)[0];
-                  const cfg = fech ? statusConfig[fech.status] : null;
+                  // Fechado sem aprovação ainda muda: só o aprovado trava (fin_mes_travado_por), então o rótulo não pode dizer "Fechado".
+                  const aguardaAprovacao = fech?.status === 'fechado' && !fech.aprovado_em;
+                  const cfg = !fech ? null : aguardaAprovacao
+                    ? { label: 'Aguardando aprovação', color: statusConfig.em_revisao.color, icon: Clock }
+                    : statusConfig[fech.status];
                   const Icon = cfg?.icon || Clock;
                   const isFuture = ano > new Date().getFullYear() ||
                     (ano === new Date().getFullYear() && mes > new Date().getMonth() + 1);
@@ -238,7 +242,7 @@ const FinanceiroFechamento = () => {
                       key={mes}
                       className={`p-3 rounded-lg border text-center space-y-2 ${
                         isFuture ? 'opacity-40' : ''
-                      } ${fech?.status === 'fechado' ? 'border-status-success/40 bg-status-success-bg/30' : ''}`}
+                      } ${fech?.status === 'fechado' && !aguardaAprovacao ? 'border-status-success/40 bg-status-success-bg/30' : ''}`}
                     >
                       <p className="text-xs font-medium">{mesesNome[mes - 1].slice(0, 3)}</p>
                       {ehProvisorio(co, mes) && (
@@ -267,7 +271,7 @@ const FinanceiroFechamento = () => {
                                 <Lock className="w-3 h-3 mr-1" /> Fechar
                               </Button>
                             )}
-                            {fech.status === 'fechado' && !fech.aprovado_por && (
+                            {aguardaAprovacao && (
                               <Button size="sm" variant="outline" className="text-[10px] h-6"
                                 onClick={() => handleAcao(fech.id, 'aprovar')} disabled={acting}>
                                 <ShieldCheck className="w-3 h-3 mr-1" /> Aprovar
