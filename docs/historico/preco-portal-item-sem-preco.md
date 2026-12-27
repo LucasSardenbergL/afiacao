@@ -13,7 +13,7 @@ O motor usa o CMC do Omie e, sem ele, a média das compras recebidas. Item nunca
 ## Decisões
 - Gatilho no INSERT do item, em vez de mudar o motor: ele apaga e refaz os pedidos várias vezes ao dia, e quem chama são três caminhos diferentes.
 - Falha do gatilho vira aviso, nunca derruba a geração do pedido.
-- Automático 10 min depois de cada geração, e só se houver item a buscar. Item tentado nas últimas 20 h espera; o botão no pedido não espera.
+- Automático 10 min depois de cada geração, e só se houver item a buscar. Item tentado nas últimas 20 h espera; o botão no pedido não espera. Item que não chegou a ser lido porque o portal caiu espera só 90 min; senha recusada, rascunho de pessoa e motivo desconhecido seguem em 20 h (`20261227220000`).
 - Rodada de item avulso não conta como a captura mensal.
 - A busca de item avulso nunca limpa o rascunho do portal: código igual não prova que a linha é nossa. Havendo linha lá, ela para e diz isso no item.
 - O preço do portal já é o cobrado: a promoção do ciclo não desconta de novo (antes, o valor dependia da ordem entre leitura e promoção).
