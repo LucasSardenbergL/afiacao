@@ -844,6 +844,12 @@ export const ACL_ONLY_INTERNAL = new Set<string>([
   // morreriam no SELECT de ipi_aliquota_ncm (REVOKE ALL + RLS sem policy) — o REVOKE do EXECUTE é a 2ª tranca,
   // e cada camada é falsificada sozinha em db/test-sayerlack-ipi-po.sh. Fecho: 20261006120000_preco_exato_po_sayerlack_ipi.sql.
   'public.sayerlack_ipi_itens',
+  // Preço do portal para item sem preço: só a edge `sayerlack-captura-precos` (service_role), o gatilho do INSERT do item
+  // e o cron (owner) chamam. Sem GRANT a anon/authenticated: a postcondição da migration aborta se houver, e
+  // db/test-preco-portal-item-sem-preco.sh prova a recusa 42501. Fecho: 20261226233000_preco_portal_item_sem_preco.sql.
+  'public.reposicao_aplicar_preco_portal',
+  // Reserva do rascunho do portal: só a mesma edge, com o mesmo fecho.
+  'public.reposicao_captura_portal_reservar',
 ]);
 
 /** chave de lookup a partir de schema+name (case-insensitive, sem assinatura) */
