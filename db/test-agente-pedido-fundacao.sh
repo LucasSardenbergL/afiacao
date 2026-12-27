@@ -104,11 +104,11 @@ EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS c = CONSTRAINT_NAME; RETURN c
 SQL
 rec() { q "SELECT public.t_rec(\$q\$$1\$q\$)"; }
 
-PSQL_PROVE=("${PSQL[@]}")
+# shellcheck disable=SC2034  # PSQL é lido por P()/Pq(), do setup carregado por "."
 usa() { PSQL=("$PGBIN/psql" -X -p "$PORT" -h /tmp -U postgres -d "$1" -v ON_ERROR_STOP=1); }
 "$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres -T prove antes   # foto do banco ANTES desta migration
 novo() { "$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres -T antes "$1"; usa "$1"; }
-prod() { PSQL=("${PSQL_PROVE[@]}"); }
+prod() { usa prove; }
 EXPF="private.expurgar_conteudo_conversas(integer)"
 ORI="private.whatsapp_cliente_do_telefone_com_origem(text)"
 # só devolve o marcador da PÓS com exit 0, e só devolve erro com exit diferente de 0
