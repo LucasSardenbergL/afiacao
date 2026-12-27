@@ -5,7 +5,7 @@
 // mês fechado não derruba o lote das outras empresas e meses, e a resposta diz quais ficaram de fora e por quê.
 // "Fechado" tem UMA definição, no banco: fin_mes_travado_por. Não a reimplemente aqui.
 
-export const PREFIXO_TRAVA = "DRE_MES_FECHADO: ";
+const PREFIXO_TRAVA = "DRE_MES_FECHADO: ";
 
 /** Recusa do gatilho do banco ao gravar o DRE de um mês fechado. */
 export class DreMesFechado extends Error {}

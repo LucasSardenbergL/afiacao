@@ -1,16 +1,12 @@
 // Textos da regra "depois de fechado, o resultado do mês só muda se alguém reabrir". Quem decide é o banco (migration
 // 20261226200000); aqui a recusa e o recálculo pulado viram frase para quem está na tela.
 import { mensagemDeErro } from '@/lib/erro-mensagem';
+import { addDias } from '@/lib/time/sp-day';
 import { parsePostgresFinanceiroError } from './error-handler';
 
 const NOMES: Record<string, string> = { oben: 'Oben', colacor: 'Colacor', colacor_sc: 'Colacor SC' };
 const nome = (co: string) => NOMES[co] ?? co;
 const br = (iso: string) => iso.split('-').reverse().join('/');
-
-function diaSeguinte(iso: string): string {
-  const [a, m, d] = iso.split('-').map(Number);
-  return new Date(Date.UTC(a, m - 1, d + 1)).toISOString().slice(0, 10);
-}
 
 type MesPulado = { company: string; ano: number; mes: number; travado_por: string | null };
 
@@ -44,7 +40,7 @@ export function mensagemEventoEmMesFechado(
   // Pode travar um fechamento POSTERIOR ao mês do evento: é esse que precisa ser reaberto.
   if (tipo === 'eventuais') return `${base} Para corrigir o passado, reabra ${br(e.lastClosed).slice(3)} em Fechamento.`;
   const fim = br(e.lastClosed);
-  const inicio = br(diaSeguinte(e.lastClosed));
+  const inicio = br(addDias(e.lastClosed, 1));
   if (acao === 'criar') return `${base} Cadastre com início a partir de ${inicio}. ${reabrir}`;
   if (acao === 'remover') return `${base} Em vez de remover, edite o evento e preencha o fim com ${fim}. ${reabrir}`;
   return `${base} Para mudar daqui em diante, preencha só o fim deste evento com ${fim} e crie outro com início em ${inicio}. ${reabrir}`;

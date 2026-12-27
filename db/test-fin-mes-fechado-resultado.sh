@@ -236,18 +236,34 @@ P -q --single-transaction -f "$MIG" >/dev/null
 echo "── DEPOIS ──"
 bateria "$RODADA/depois.txt"; confere "migration aplicada" "$RODADA/depois.txt" ""
 
-# ── Corrida em duas conexões. A primeira segura a transação aberta; a segunda só começa quando a primeira já escreveu. ──
+# ── Corrida em duas conexões. A primeira escreve e segura a transação até a segunda ficar esperando trava, ou terminar
+# (é o que acontece sabotada). Espera por ESTADO, não por tempo: com a máquina carregada um segundo fixo passava antes. ──
+P -q >/dev/null <<'SQL'
+CREATE TABLE public.t_sinal (x int);
+CREATE FUNCTION public.t_segura() RETURNS void LANGUAGE plpgsql AS $f$
+BEGIN
+  PERFORM pg_advisory_lock(424242);
+  FOR i IN 1..2400 LOOP
+    PERFORM pg_stat_clear_snapshot();
+    EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'segunda' AND wait_event_type = 'Lock')
+           OR EXISTS (SELECT 1 FROM public.t_sinal);
+    PERFORM pg_sleep(0.05);
+  END LOOP;
+END $f$;
+SQL
 # corrida <sql da 1ª> <sql da 2ª> → o que a 2ª obteve. As duas são desfeitas depois por limpa_corrida.
 corrida() {
-  echo "SET application_name='primeira'; SET test.role='service_role'; BEGIN; $1; SELECT pg_sleep(1); COMMIT;" | P -q >"$RODADA/c1.log" 2>&1 &
-  local pid=$! i
-  for i in $(seq 1 100); do
-    [ "$(P -qtA -c "SELECT count(*) FROM pg_stat_activity WHERE application_name='primeira' AND wait_event='PgSleep'")" = 1 ] && break
+  P -q -c "TRUNCATE public.t_sinal" >/dev/null
+  echo "SET test.role='service_role'; BEGIN; $1; SELECT public.t_segura(); COMMIT;" | P -q >"$RODADA/c1.log" 2>&1 &
+  local pid=$! segura=0
+  for _ in $(seq 1 600); do
+    segura="$(P -qtA -c "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND objid=424242 AND granted")"
+    [ "$segura" = 1 ] && break
     sleep 0.05
   done
-  [ "$i" -lt 100 ] || { echo "HARNESS VERMELHO: a primeira conexão não chegou a segurar a transação"; exit 1; }
-  P -qtA -c "SET test.role='service_role'" -c "SELECT public.t_tenta(\$q\$$2\$q\$)"
-  wait "$pid" || { echo "HARNESS VERMELHO: a primeira conexão falhou: $(cat "$RODADA/c1.log")"; exit 1; }
+  [ "$segura" = 1 ] || { echo "HARNESS VERMELHO: a primeira conexão não chegou a segurar a transação: $(cat "$RODADA/c1.log")" >&2; exit 1; }
+  P -qtA -c "SET application_name='segunda'" -c "SET test.role='service_role'" -c "SELECT public.t_tenta(\$q\$$2\$q\$)" -c "INSERT INTO public.t_sinal VALUES (1)"
+  wait "$pid" || { echo "HARNESS VERMELHO: a primeira conexão falhou: $(cat "$RODADA/c1.log")" >&2; exit 1; }
 }
 limpa_corrida() { P -q -c "ALTER TABLE public.fin_dre_snapshots DISABLE TRIGGER USER; ALTER TABLE public.fin_fechamentos DISABLE TRIGGER USER;
   UPDATE public.fin_fechamentos SET status='fechado', aprovado_em=NULL, aprovado_por=NULL, snapshot_dre_caixa_id=NULL, snapshot_dre_competencia_id=NULL WHERE company='N';
