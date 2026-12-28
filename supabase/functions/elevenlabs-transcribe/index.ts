@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { consumirCota, headersDeCota } from "../_shared/ia-cota.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { transcreverAudio } from "../_shared/transcricao-audio.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 
 const corsHeaders = {
@@ -146,34 +147,37 @@ Deno.serve(async (req) => {
 
     console.log('Received audio file:', audioFile.name, 'size:', audioFile.size, 'type:', audioFile.type);
 
-    const apiFormData = new FormData();
-    apiFormData.append('file', audioFile);
-    apiFormData.append('model_id', 'scribe_v2');
-    apiFormData.append('language_code', 'por');
-
-    const response = await fetch('https://api.elevenlabs.io/v1/speech-to-text', {
-      method: 'POST',
-      headers: {
-        'xi-api-key': ELEVENLABS_API_KEY,
+    const resultado = await transcreverAudio(
+      {
+        bytes: new Uint8Array(await audioFile.arrayBuffer()),
+        mime: audioFile.type,
+        nome: audioFile.name,
       },
-      body: apiFormData,
-    });
+      // Sinal que nunca aborta: esta edge não impõe prazo próprio à transcrição.
+      { buscar: fetch, chave: ELEVENLABS_API_KEY, sinal: new AbortController().signal },
+    );
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error('ElevenLabs API error:', response.status, errorText);
+    if (!resultado.ok && resultado.falha !== 'vazio') {
+      if (resultado.status === undefined) {
+        // Rede ou resposta ilegível: o mesmo 500 do catch abaixo.
+        console.error('Error in elevenlabs-transcribe:', resultado.detalhe);
+        return new Response(
+          JSON.stringify({ error: 'Erro ao processar transcrição' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      console.error('ElevenLabs API error:', resultado.status, resultado.detalhe);
       return new Response(
         JSON.stringify({ error: 'Erro no serviço de transcrição' }),
-        { status: response.status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        { status: resultado.status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
-    const transcription = await response.json();
-
+    // Áudio sem fala é 200 com texto vazio: as telas do ditado tratam esse caso.
     return new Response(
       JSON.stringify({
-        text: transcription.text || '',
-        words: transcription.words || [],
+        text: resultado.texto,
+        words: resultado.words ?? [],
       }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );

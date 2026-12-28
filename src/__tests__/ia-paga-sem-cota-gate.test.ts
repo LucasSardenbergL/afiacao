@@ -55,8 +55,10 @@ const DIR_EDGES = 'supabase/functions';
 
 // `criarClienteAnthropic(` (M-33): a edge que usa o cliente com coleira de `_shared/anthropic-cliente.ts`
 // não importa mais o SDK no próprio `index.ts` — sem este termo ela SAIRIA da população em silêncio.
+// `transcreverAudio(` (F1.5 do agente de pedido): mesma razão — a URL da ElevenLabs mora em
+// `_shared/transcricao-audio.ts`, e a `elevenlabs-transcribe`, âncora deste gate, só chama a função.
 const PROVEDOR_PAGO =
-  /api\.elevenlabs\.io|api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis|ai\.gateway\.lovable\.dev|@anthropic-ai\/sdk|\bcriarClienteAnthropic\s*\(/;
+  /api\.elevenlabs\.io|api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis|ai\.gateway\.lovable\.dev|@anthropic-ai\/sdk|\bcriarClienteAnthropic\s*\(|\btranscreverAudio\s*\(/;
 const COTA_DE_USUARIO = /\bconsumirCota\s*\(/;
 // Cota de SISTEMA (`ia_consumir_cota_sistema`): uma só para todos os chamadores da função. Serve a edge de cron,
 // que não tem usuário. Numa edge que identifica o principal pelo JWT ela NÃO vale: um customer sozinho esgotaria
