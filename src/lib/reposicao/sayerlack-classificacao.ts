@@ -63,6 +63,7 @@ const ERROS_LOGICOS_PRE_SUBMIT: ReadonlySet<string> = new Set([
   "LOTE_MINIMO_PORTAL",
   // Há linha no portal que este pedido não digitou: repetir repete. Sai quando alguém limpa o rascunho.
   "GRADE_COM_LINHA_A_MAIS",
+  "GRADE_ITEM_TROCADO",
 ]);
 
 const STATUS_CONHECIDOS: ReadonlySet<string> = new Set<EnvelopeStatus>([

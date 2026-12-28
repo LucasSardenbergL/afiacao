@@ -394,7 +394,7 @@ export default async ({ page, context }) => {
       tipo === 'LOGIN_FAILED' || tipo === 'PASSWORD_CHANGE_REQUIRED'
       || tipo === 'CLIENTE_NOT_FOUND' || tipo === 'SKU_NOT_FOUND'
       || tipo === 'GRUPO_LEADTIME_MISMATCH' || tipo === 'LOTE_MINIMO_PORTAL'
-      || tipo === 'GRADE_COM_LINHA_A_MAIS';
+      || tipo === 'GRADE_COM_LINHA_A_MAIS' || tipo === 'GRADE_ITEM_TROCADO';
 
     if (data.success === true) {
       ok = true;
@@ -1105,7 +1105,18 @@ export default async ({ page, context }) => {
       await page.waitForSelector('.select2-search__field', { timeout: budgetFor('item-' + i + '-select2-search', 5_000) });
       await fillInput('.select2-search__field', item.sku_portal);
       await sleep(2000);
-      const skuOption = await page.$('.select2-results__option:not(.select2-results__message)');
+      // Só a opção que COMEÇA pelo código exato ("CODIGO - DESCRICAO", mesma regra da captura de preço): a primeira da lista pode ser o código
+      // parecido ("WP06.3900QTX" para "WP06.3900QT"), e aí a compra sai errada.
+      const escolhaSku = await page.evaluate(function(cod) {
+        var alvo = String(cod || '').trim().toUpperCase();
+        var ops = Array.from(document.querySelectorAll('.select2-results__option:not(.select2-results__message)'));
+        for (var k = 0; k < ops.length; k++) {
+          if ((ops[k].innerText || '').trim().toUpperCase().split(/\\s+/)[0] === alvo) { ops[k].setAttribute('data-envio-alvo', '1'); return { achou: true, n_opcoes: ops.length }; }
+        }
+        return { achou: false, n_opcoes: ops.length, amostra: ops.slice(0, 3).map(function(o){ return (o.innerText || '').trim().substring(0, 60); }) };
+      }, item.sku_portal);
+      trace.push({ step: 'item_' + i + '_select2_escolha', escolha: escolhaSku, t: Date.now() - t0 });
+      const skuOption = escolhaSku.achou ? await page.$('.select2-results__option[data-envio-alvo="1"]') : null;
       if (!skuOption) {
         const errorScreenshot = await page.screenshot({ type: 'png', encoding: 'base64' });
         return {
@@ -1314,6 +1325,7 @@ export default async ({ page, context }) => {
       // EXATAMENTE um header casando; 0 ou >1 ⇒ -1 (coluna ambígua não é coluna).
       function idxDe(re){ var hits = []; ths.forEach(function(h, i){ if (re.test(h)) hits.push(i); }); return hits.length === 1 ? hits[0] : -1; }
       var przIdx = idxDe(/prz|prazo/i);
+      var itemIdx = idxDe(/^item$/i);
       var idx = {
         qtd_un: idxDe(/qtd\\.?\\s*un\\b/i),
         preco_venda: idxDe(/pre[çc]o\\s*venda/i),
@@ -1345,6 +1357,7 @@ export default async ({ page, context }) => {
         if (ri < 2) amostra.push(tds.slice(0, 20).map(function(_td, ci){ return compacta(cellVal(tds, ci), 30); }));
         return {
           sku_portal: achados.length === 1 ? achados[0] : '',
+          codigo_item: cellVal(tds, itemIdx).toUpperCase().split(/\\s+/)[0],
           prz_ent_raw: cellVal(tds, przIdx),
           qtd_un_raw: cellVal(tds, idx.qtd_un),
           preco_venda_raw: cellVal(tds, idx.preco_venda),
@@ -1366,6 +1379,23 @@ export default async ({ page, context }) => {
         data: { success: false, erro: 'O pedido no portal tem ' + linhasPortal.length + ' linhas e o aprovado tem ' + items.length + '. Nada foi enviado. Limpe o pedido em digitação no portal e reenvie.', erroTipo: 'GRADE_COM_LINHA_A_MAIS', trace: trace },
         type: 'application/json',
       };
+    }
+
+    // Cada item aprovado tem de estar na grade com o SEU código. Nos 109 envios com registro (até dez/2026) a grade
+    // reconheceu todos; faltar um é item trocado ou grade ilegível, e nenhum dos dois se efetiva. O código vem do
+    // começo da coluna "Item": a descrição de outro produto pode citar o nosso.
+    {
+      var naGrade = linhasPortal.map(function(l) { return l.codigo_item || ''; });
+      // Cada linha da grade atende UM item: código repetido no pedido exige a mesma repetição na grade.
+      var sobram = naGrade.slice();
+      var faltando = skusConhecidos.filter(function(s) { var k = sobram.indexOf(s); if (k === -1) return true; sobram.splice(k, 1); return false; });
+      if (!scrape.ok || linhasPortal.length !== items.length || faltando.length > 0) {
+        trace.push({ step: 'grade_item_trocado', faltando: faltando.slice(0, 5), grade_lida: scrape.ok, linhas: linhasPortal.length, t: Date.now() - t0 });
+        return {
+          data: { success: false, erro: 'A lista no portal não confere com os itens aprovados' + (faltando.length ? ' (falta ' + faltando.slice(0, 5).join(', ') + ')' : '') + '. Nada foi enviado. Limpe o pedido em digitação no portal e confira o código do item.', erroTipo: 'GRADE_ITEM_TROCADO', trace: trace },
+          type: 'application/json',
+        };
+      }
     }
 
     // === Condição de pagamento que o PORTAL aplicou (D-1, 2026-11-07) — SÓ LEITURA, nenhum clique ===

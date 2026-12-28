@@ -1,0 +1,3 @@
+# Retentativa sem pedido barrado pelo mínimo, total certo com promoção e preço do portal ao mesmo tempo (duas conexões), aprovação
+# conferida com registro da recusa, e 9 sabotagens (20261227234500).
+db/test-reposicao-retry-minimo-e-conferencia.sh 31

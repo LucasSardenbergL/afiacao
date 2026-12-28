@@ -6,7 +6,7 @@
 // e ESPERAVAM o cron de corte (o operador achava que tinha disparado; o pedido ficava parado).
 //
 // Sequência:
-//   1. RPC aprovar_pedido_sugerido (flip de status + carimbo de quem aprovou).
+//   1. RPC aprovar_pedido_conferido (compara os itens vistos com os do pedido, flip de status + carimbo de quem aprovou).
 //   2. Se a aprovação falha (erro de transporte OU { error } no jsonb de retorno) → curto-circuito,
 //      NÃO dispara, retorna erro.
 //   3. Invoca a edge disparar-pedidos-aprovados { empresa, pedido_id }.
@@ -19,12 +19,44 @@
 // re-disparar um pedido já disparado é seguro.
 import { supabase as defaultClient } from '@/integrations/supabase/client';
 import { logger } from '@/lib/logger';
+import type { AjusteItem } from './salvar-ajustes-pedido';
 import { interpretarRespostaDisparo, type RespostaDisparo } from './shared';
+import type { PedidoItem } from './types';
 
 export interface AprovarDispararParams {
   pedidoId: number;
   empresa: string;
   usuario: string;
+  /** O que a pessoa viu na tela, já com os ajustes dela. O servidor recusa se o pedido mudou. */
+  itensVistos: ItemVisto[];
+}
+
+export type ItemVisto = {
+  id: number;
+  sku_codigo_omie: string;
+  qtde_final: string | null;
+  fator_embalagem_portal: string | null;
+  preco_unitario: string | null;
+};
+
+const texto = (txt: string | null | undefined, n: number | null | undefined) => (txt !== undefined ? txt : n == null ? null : String(n));
+
+/** Itens como a pessoa os conferiu: o texto exato do banco, trocado pelo ajuste onde ela ajustou. */
+export function itensConferidos(
+  itens: readonly (Pick<PedidoItem, 'id' | 'sku_codigo_omie' | 'qtde_final' | 'preco_unitario'> &
+    Partial<Pick<PedidoItem, 'qtde_final_txt' | 'preco_unitario_txt' | 'fator_embalagem_portal_txt'>>)[],
+  ajustes: readonly AjusteItem[],
+): ItemVisto[] {
+  return itens.map((i) => {
+    const a = ajustes.find((x) => x.item_id === i.id);
+    return {
+      id: i.id,
+      sku_codigo_omie: i.sku_codigo_omie,
+      qtde_final: a ? String(a.qtde_final) : texto(i.qtde_final_txt, i.qtde_final),
+      fator_embalagem_portal: i.fator_embalagem_portal_txt ?? null,
+      preco_unitario: a?.preco_unitario !== undefined ? String(a.preco_unitario) : texto(i.preco_unitario_txt, i.preco_unitario),
+    };
+  });
 }
 
 export interface AprovarDispararResult {
@@ -63,13 +95,14 @@ export function mensagemRecusaAprovacao(erro: string): string {
 }
 
 export async function aprovarEDisparar(
-  { pedidoId, empresa, usuario }: AprovarDispararParams,
+  { pedidoId, empresa, usuario, itensVistos }: AprovarDispararParams,
   client: AprovarDispararClient = defaultClient,
 ): Promise<AprovarDispararResult> {
   // 1. Aprovação (flip de status). Falha aqui = não dispara.
-  const { data: rpcData, error: rpcError } = await client.rpc('aprovar_pedido_sugerido', {
+  const { data: rpcData, error: rpcError } = await client.rpc('aprovar_pedido_conferido', {
     p_pedido_id: pedidoId,
     p_usuario: usuario,
+    p_itens_vistos: itensVistos,
   });
   if (rpcError) {
     logger.error('Erro ao aprovar pedido (RPC)', { error: rpcError, pedidoId });

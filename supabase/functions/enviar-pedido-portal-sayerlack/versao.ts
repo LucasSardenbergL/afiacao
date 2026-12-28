@@ -36,7 +36,8 @@ export const respostaSonda = criarRespostaSonda("enviar-pedido-portal-sayerlack"
 // v1.22 (grade-sem-linha-a-mais): para antes de efetivar quando a grade do portal tem mais linhas que o pedido aprovado.
 // v1.23: envio só com pedido_id (o lote, sem as conferências do disparo, responde 410); nada reservado = accepted false, e a trava ocupada pelo gerador
 // também, em vez do 500 que virava falha_envio.
-export const VERSAO = "v1.23-so-envia-o-que-reservou";
+// v1.24: escolhe o item pelo código EXATO, e não pela primeira opção da lista; não efetiva se faltar na grade algum código aprovado.
+export const VERSAO = "v1.24-codigo-exato";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

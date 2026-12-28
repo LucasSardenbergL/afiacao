@@ -97,6 +97,11 @@ export interface CondicaoPagamento {
 
 export interface PedidoItem {
   id: number;
+  // Os três números como TEXTO, do jeito que estão no banco. A aprovação os devolve para o servidor comparar: o preço com
+  // promoção passa das 15 casas que o número do JavaScript guarda, e a comparação acusaria mudança que não houve.
+  qtde_final_txt?: string | null;
+  preco_unitario_txt?: string | null;
+  fator_embalagem_portal_txt?: string | null;
   pedido_id: number;
   sku_codigo_omie: string;
   sku_descricao: string | null;

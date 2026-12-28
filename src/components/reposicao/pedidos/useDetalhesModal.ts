@@ -8,7 +8,7 @@ import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import { toast } from 'sonner';
 import { logger } from '@/lib/logger';
 import { PedidoSugerido, PedidoItem, CondicaoPagamento } from './types';
-import { aprovarEDisparar } from './aprovar-disparar';
+import { aprovarEDisparar, itensConferidos } from './aprovar-disparar';
 import { buscarPrecoNoPortal, lerPrecosDoPedido, precosQueChegaram, temItemParaBuscar } from './preco-portal';
 import { podeEditarPrecoPedido, precoEditValido } from './preco-edit';
 import { removerItensDoPedido, type ResultadoRemocao } from './remover-itens-pedido';
@@ -73,7 +73,7 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
       if (!pedido) return [] as PedidoItem[];
       const { data, error } = await supabase
         .from('pedido_compra_item')
-        .select('*')
+        .select('*, qtde_final_txt:qtde_final::text, preco_unitario_txt:preco_unitario::text, fator_embalagem_portal_txt:fator_embalagem_portal::text')
         .eq('pedido_id', pedido.id)
         .order('id', { ascending: true });
       if (error) throw error;
@@ -315,6 +315,9 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
         queryClient.invalidateQueries({ queryKey: ['pedido-itens', pedido.id] });
         throw new Error('O preço do portal chegou agora em item deste pedido. Confira o valor e aprove de novo.');
       }
+      // Fotografado ANTES de salvar: é o que a pessoa conferiu, com os ajustes dela. Preço que chegar daqui até a
+      // aprovação faz o servidor recusar, sob trava (a leitura acima só cobre até ela).
+      const itensVistos = itensConferidos(itens ?? [], montarAjustes(itens ?? [], edits, precoEdits));
       // Salvar ajustes primeiro se houver — de QUANTIDADE ou de PREÇO. Só olhar `edits` descartava
       // a edição só-de-preço no "Aprovar e disparar", e o disparo lia o preço velho do banco (M-03).
       if (Object.keys(edits).length > 0 || Object.keys(precoEdits).length > 0) {
@@ -329,6 +332,7 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
         pedidoId: pedido.id,
         empresa: pedido.empresa,
         usuario: user?.email ?? 'sistema',
+        itensVistos,
       });
     },
     onSuccess: (result) => {
@@ -336,6 +340,7 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
         // Aprovação RECUSADA: o modal fica aberto. Fechar aqui parecia "aprovado" (4493/4497,
         // 2026-11-18) — o toast some em segundos e o operador seguia achando que tinha ido.
         toast.error(result.mensagem, { duration: 15000 });
+        queryClient.invalidateQueries({ queryKey: ['pedido-itens', pedido?.id] });
         queryClient.invalidateQueries({ queryKey: ['pedidos-ciclo'] });
         return;
       }

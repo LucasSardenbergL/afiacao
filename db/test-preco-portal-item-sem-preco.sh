@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prova PG17 — preço do portal para item sem preço (migrations 20261226233000 e 20261227220000).
+# Prova PG17 — preço do portal para item sem preço (migrations 20261226233000, 20261227220000 e 20261227233000).
 #
 # Rodar:  bash db/test-preco-portal-item-sem-preco.sh > log 2>&1; echo "exit=$?"   (NÃO pipe pra tail — engole o exit)
 #         LOCALE_TESTE=pt_BR.UTF-8 bash db/test-preco-portal-item-sem-preco.sh      (o 2º idioma — money-path.md)
@@ -13,6 +13,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIG="$REPO_ROOT/supabase/migrations/20261226233000_preco_portal_item_sem_preco.sql"
 MIG_ESPERA="$REPO_ROOT/supabase/migrations/20261227220000_preco_portal_espera_falha_do_portal.sql"
+MIG_SITUACAO="$REPO_ROOT/supabase/migrations/20261227233000_preco_portal_situacao_e_condicao.sql"
 
 if [ "${1:-}" = "--falsificar" ]; then
   # <sabotagem>:<assert que TEM de acusá-la>; `POST!<marca>` = a postcondição da migration aborta.
@@ -24,8 +25,13 @@ if [ "${1:-}" = "--falsificar" ]; then
     promo_flat:A_PROMO_FLAT promo_fb:A_PROMO_FB captura_ignora_envio:A_ENVIO_BARRA captura_dupla:A_UMA_LEITURA
     envio_ignora_leitura:A_ENVIO_ESPERA trava_envio:A_TRAVA_ENVIO trava_captura:A_TRAVA_CAPTURA status_motor:A_FORA_DO_MOTOR
     portal_gasta:A_PORTAL_CAIU sem_np:A_PORTAL_NAO_PROCESSADO portal_sem_pausa:A_PORTAL_PAUSA esquece_item:A_PORTAL_NAO_APAGA
-    toda_falha:A_FALHA_DO_ITEM insiste_senha:A_SENHA_RECUSADA
-    com_linha:A_LINHA_NO_RASCUNHO nao_fechou:A_RODADA_ABERTA so_excecao:A_PORTAL_NAVEGADOR sem_erro:A_PORTAL_TEMPO_CURTO acl:POST!executavel_por_usuario"
+    toda_falha:A_FALHA_DO_ITEM toda_situacao:A_RECUSA
+    leitura_velha_conta:A_CONDICAO_NAO_GASTA pausa_so_do_item:A_PAUSA_GERAL pausa_eterna:A_PAUSA_LIBERA pausa_no_botao:A_PAUSA_BOTAO pausa_so_sem_preco:A_PAUSA_MENSAL
+    leitura_nao_aposenta:A_APOSENTA sem_gatilho_leitura:POST!gatilho_da_leitura_ausente
+    edge_antiga_captura:A_SEM_SITUACAO_CAPTURA edge_antiga_envio:A_SEM_SITUACAO_ENVIO
+    incerta_solta_captura:A_INCERTA_CAPTURA incerta_solta_envio:A_INCERTA_ENVIO mesmo_instante:A_COND_EMPATE
+    aposenta_digitado:A_APOSENTA_DIGITADO aposenta_aprovado:A_APOSENTA_APROVADO aposenta_sem_total:A_APOSENTA_TOTAL
+    aposenta_mesma:A_APOSENTA_MESMA acl_aposenta:POST!executavel_por_usuario acl:POST!executavel_por_usuario"
   LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/falsifica-preco-portal.XXXXXX")"
   echo "== CONTROLE =="
   if ! SABOTAGEM="" bash "$0" > "$LOGDIR/controle.log" 2>&1 || ! grep -q "^FIM-OK preco-portal" "$LOGDIR/controle.log"; then
@@ -69,7 +75,7 @@ trap cleanup EXIT
 P() { "$PGBIN/psql" -X -h "$RODADA" -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt "$@"; }
 
 # ── Sabotagem: uma camada por vez, na CÓPIA da migration ──
-cat "$MIG" "$MIG_ESPERA" > "$RODADA/mig.sql"
+cat "$MIG" "$MIG_ESPERA" "$MIG_SITUACAO" > "$RODADA/mig.sql"
 sab() { # <de> <para>
   DE="$1" PARA="$2" python3 - "$RODADA/mig.sql" <<'PY'
 import os, sys
@@ -112,7 +118,7 @@ case "${SABOTAGEM:-}" in
   promo_fb)         sab "AND pci.modo_promocao IS NULL
       AND pci.preco_portal_captura_id IS NULL AND pci.preco_portal_motivo IS NULL" "AND pci.modo_promocao IS NULL" ;;
   captura_ignora_envio) sab "WHERE status_envio_portal = 'enviando_portal') THEN" "WHERE false) THEN" ;;
-  captura_dupla)    sab "interval '20 minutes'" "interval '0 minutes'" ;;
+  captura_dupla)    sab "(status = 'running' AND iniciado_em > now() - interval '20 minutes')" "(false)" ;;
   envio_ignora_leitura) sab "interval '8 minutes'" "interval '0 minutes'" ;;
   trava_envio)      sab "BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('sayerlack:rascunho_portal'));
@@ -128,11 +134,28 @@ case "${SABOTAGEM:-}" in
   portal_sem_pausa) sab "now() - interval '90 minutes'" "now() - 0 * interval '90 minutes'" ;;
   esquece_item)     sab "u.em_item <= now() - interval '20 hours'" "true OR u.em_item <= now() - interval '20 hours'" ;;
   toda_falha)       sab "AND (COALESCE(r.detalhe, '') LIKE 'sem retorno do browser%' OR COALESCE(r.detalhe, '') LIKE 'não processado%')" "" ;;
-  insiste_senha)    sab "c.erro ~ '^(EXCEPTION|NAVIGATION_FAILED|BUDGET_EXHAUSTED|browserless)'" "true OR c.erro ~ '^(NAVIGATION_FAILED)'" ;;
-  com_linha)        sab "COALESCE(c.linhas_finais_portal, 0) <= 0" "COALESCE(c.linhas_finais_portal, 0) <= 99" ;;
-  nao_fechou)       sab "c.status <> 'running'" "true" ;;
-  so_excecao)       sab "|BUDGET_EXHAUSTED|browserless)" ")" ;;
-  sem_erro)         sab "c.erro IS NULL OR " "" ;;
+  toda_situacao)    sab "c.situacao = 'queda_limpa'" "true" ;;
+  leitura_velha_conta) sab "d.capturado_em > r.criado_em AND" "false AND" ;;
+  pausa_so_do_item) sab "r.situacao = 'recusa' AND" "false AND" ;;
+  pausa_eterna)     sab "b.iniciado_em > r.iniciado_em AND" "false AND" ;;
+  pausa_no_botao)   sab "IF p_disparo <> 'manual'" "IF true" ;;
+  pausa_so_sem_preco) sab "IF p_disparo <> 'manual'" "IF p_disparo = 'cron' AND p_modo = 'sem_preco'" ;;
+  leitura_nao_aposenta) sab "  PERFORM public.reposicao_aposentar_preco_portal();
+  RETURN NULL;" "  RETURN NULL;" ;;
+  sem_gatilho_leitura) sab "CREATE TRIGGER trg_leitura_aposenta_preco_portal AFTER INSERT ON public.sku_preco_fornecedor_capturado
+  FOR EACH STATEMENT EXECUTE FUNCTION public.reposicao__leitura_aposenta_preco_portal();" "" ;;
+  edge_antiga_captura) sab "OR ((situacao = 'incerta' OR (situacao IS NULL AND status = 'falha')) AND" "OR (situacao = 'incerta' AND" ;;
+  edge_antiga_envio) sab "OR situacao = 'incerta' OR (situacao IS NULL AND status = 'falha'))" "OR situacao = 'incerta')" ;;
+  incerta_solta_captura) sab "(situacao = 'incerta' OR (situacao IS NULL AND status = 'falha')) AND iniciado_em" "(situacao IS NULL AND status = 'falha') AND iniciado_em" ;;
+  incerta_solta_envio) sab "(status = 'running' OR situacao = 'incerta' OR" "(status = 'running' OR" ;;
+  mesmo_instante)   sab "d.capturado_em >= c.capturado_em" "d.capturado_em > c.capturado_em" ;;
+  aposenta_digitado) sab "AND i.preco_unitario = i.preco_portal_unitario " "" ;;
+  aposenta_aprovado) sab "WHERE p.status IN ('pendente_aprovacao', 'bloqueado_guardrail')
+       AND (p_pedido IS NULL OR p.id = p_pedido)
+       AND EXISTS" "WHERE EXISTS" ;;
+  aposenta_sem_total) sab "COALESCE(p.valor_total, 0) - s.valor" "p.valor_total" ;;
+  aposenta_mesma)   sab "AND d.condicao_portal <> i.preco_portal_condicao" "" ;;
+  acl_aposenta)     sab "REVOKE ALL ON FUNCTION public.reposicao_aposentar_preco_portal(bigint) FROM PUBLIC, anon, authenticated;" "" ;;
   acl)              sab "REVOKE ALL ON FUNCTION public.reposicao_aplicar_preco_portal(bigint[]) FROM PUBLIC, anon, authenticated;" "" ;;
   *) echo "sabotagem desconhecida: $SABOTAGEM"; exit 2 ;;
 esac
@@ -226,29 +249,75 @@ eq A_ESPERA 0 "$(P -c "SELECT count(*) FROM reposicao_sem_preco_portal_skus(true
 eq A_MANUAL_INSISTE 1 "$(P -c "SELECT count(*) FROM reposicao_sem_preco_portal_skus(false) WHERE sku_codigo_omie='13'")"
 
 # Queda do portal × falha do item. Cada caso numa transação desfeita: as sementes não vazam para os asserts seguintes.
-espera() { # <erro da rodada|NULL> <resultado> <detalhe|NULL> <minutos atrás> [SQL antes] [status da rodada] [linhas no rascunho] → o automático tentaria o item 2?
-  P -c "BEGIN" -c "INSERT INTO sku_preco_captura_run (id, empresa, modo, disparo, status, erro, linhas_finais_portal) VALUES ('00000000-0000-0000-0000-0000000000aa','oben','sem_preco','cron','${6:-falha}',$1,${7:-NULL})" \
+R=00000000-0000-0000-0000-0000000000aa
+espera() { # <situação da rodada|NULL> <resultado> <detalhe|NULL> <minutos atrás> [SQL antes] → o automático tentaria o item 2?
+  P -c "BEGIN" -c "INSERT INTO sku_preco_captura_run (id, empresa, modo, disparo, status, situacao) VALUES ('$R','oben','sem_preco','cron','falha',$1)" \
     -c "${5:-SELECT 1 WHERE false}" \
-    -c "INSERT INTO sku_preco_captura_run_item (run_id, empresa, sku_codigo_omie, sku_portal, resultado, detalhe, criado_em) VALUES ('00000000-0000-0000-0000-0000000000aa','oben','2','P.2','$2',$3, now() - interval '$4 minutes')" \
+    -c "INSERT INTO sku_preco_captura_run_item (run_id, empresa, sku_codigo_omie, sku_portal, resultado, detalhe, criado_em, condicao_portal) VALUES ('$R','oben','2','P.2','$2',$3, now() - interval '$4 minutes','COND A')" \
     -c "SELECT count(*) FROM reposicao_sem_preco_portal_skus(true) WHERE sku_codigo_omie='2'" -c "ROLLBACK"
 }
-CAIU="'EXCEPTION: Navigation timeout of 30000 ms exceeded | trace_tail: []'"
+CAIU="'queda_limpa'"
 NP="'não processado (tempo esgotado no browser)'"
 eq A_PORTAL_CAIU 1 "$(espera "$CAIU" falha "'sem retorno do browser (x)'" 100)"
 eq A_PORTAL_NAO_PROCESSADO 1 "$(espera "$CAIU" falha "$NP" 100)"
-eq A_PORTAL_TEMPO_CURTO 1 "$(espera NULL falha "$NP" 100)"
 eq A_PORTAL_PAUSA 0 "$(espera "$CAIU" falha "$NP" 60)"
 eq A_PORTAL_NAO_APAGA 0 "$(espera "$CAIU" falha "$NP" 100 "INSERT INTO sku_preco_captura_run_item (empresa, sku_codigo_omie, sku_portal, resultado, criado_em) VALUES ('oben','2','P.2','nao_encontrado', now() - interval '5 hours')")"
 eq A_FALHA_DO_ITEM 0 "$(espera "$CAIU" falha "'células de preço ilegíveis'" 100)"
 eq A_FALHA_SEM_DETALHE 0 "$(espera "$CAIU" falha NULL 100)"
-eq A_SENHA_RECUSADA 0 "$(espera "'LOGIN_FAILED: Login falhou'" falha "$NP" 100)"
-eq A_RASCUNHO_DE_PESSOA 0 "$(espera "'RASCUNHO_SUJO_HUMANO: x'" falha "$NP" 100)"
-eq A_CANCELAMENTO_SEM_PROVA 0 "$(espera "'CANCEL_NAO_COMPROVADO: x'" falha "$NP" 100)"
-eq A_PORTAL_NAVEGADOR "1/1/1" "$(for e in BUDGET_EXHAUSTED: NAVIGATION_FAILED: 'browserless HTTP 500'; do espera "'$e'" falha "'sem retorno do browser'" 100; done | paste -sd/ -)"
-eq A_LINHA_NO_RASCUNHO 0 "$(espera "$CAIU" falha "$NP" 100 "" falha 1)"
-eq A_PAGINA_SEM_TABELA 1 "$(espera "$CAIU" falha "$NP" 100 "" falha -1)"
-eq A_RODADA_ABERTA 0 "$(espera NULL falha "$NP" 100 "" running)"
-eq A_PORTAL_VENCE_20H 1 "$(espera "'LOGIN_FAILED: Login falhou'" falha "$NP" 1201)"
+eq A_RECUSA 0 "$(espera "'recusa'" falha "$NP" 100)"
+eq A_INCERTA_ITEM 0 "$(espera "'incerta'" falha "$NP" 100)"
+eq A_EDGE_ANTIGA 0 "$(espera NULL falha "$NP" 100)"
+eq A_PORTAL_VENCE_20H 1 "$(espera "'recusa'" falha "$NP" 1201)"
+OUTRA="INSERT INTO sku_preco_fornecedor_capturado (empresa, sku_codigo_omie, sku_portal, preco, fonte, condicao_portal, capturado_em) VALUES ('oben','99','P.99', 5,'portal_capturado_ok','COND"
+eq A_CONDICAO_NAO_GASTA 1 "$(espera NULL ok NULL 100 "$OUTRA NOVA', now())")"
+eq A_CONDICAO_IGUAL_GASTA 0 "$(espera NULL ok NULL 100 "$OUTRA A', now())")"
+
+echo "== 2b. recusa pausa a conta; transporte incerto segura o portal =="
+reserva() { # <situação ou NULL> <minutos atrás> <disparo> [SQL depois] [modo] → motivo, ou 'reservou'
+  P -c "BEGIN" -c "INSERT INTO sku_preco_captura_run (empresa, modo, disparo, status, situacao, iniciado_em) VALUES ('oben','sem_preco','cron','falha',NULLIF('$1','NULL'), now() - interval '$2 minutes')" \
+    -c "${4:-SELECT 1 WHERE false}" \
+    -c "SELECT COALESCE(x->>'motivo','reservou') FROM reposicao_captura_portal_reservar('${5:-sem_preco}','$3',1,'t') x" -c "ROLLBACK"
+}
+BOA="INSERT INTO sku_preco_captura_run (empresa, modo, disparo, status, situacao, iniciado_em) VALUES ('oben','sem_preco','manual'"
+eq A_PAUSA_GERAL pausa_apos_recusa "$(reserva recusa 60 cron)"
+eq A_PAUSA_BOTAO reservou "$(reserva recusa 60 manual)"
+eq A_PAUSA_MENSAL pausa_apos_recusa "$(reserva recusa 60 cron "" full)"
+eq A_PAUSA_REAJUSTE pausa_apos_recusa "$(reserva recusa 60 reajuste "" full)"
+eq A_SEM_SITUACAO_CAPTURA run_ativo "$(reserva NULL 6 manual)"
+eq A_SEM_SITUACAO_SOLTA reservou "$(reserva NULL 9 manual)"
+eq A_PAUSA_VENCE reservou "$(reserva recusa 1201 cron)"
+eq A_PAUSA_LIBERA reservou "$(reserva recusa 60 cron "$BOA,'parcial',NULL, now() - interval '30 minutes')")"
+eq A_PAUSA_NAO_LIBERA_SUJA pausa_apos_recusa "$(reserva recusa 60 cron "$BOA,'parcial','recusa', now() - interval '30 minutes')")"
+eq A_PAUSA_NAO_LIBERA_ANTES pausa_apos_recusa "$(reserva recusa 60 cron "$BOA,'ok',NULL, now() - interval '90 minutes')")"
+eq A_QUEDA_NAO_PAUSA reservou "$(reserva queda_limpa 60 cron)"
+eq A_INCERTA_CAPTURA run_ativo "$(reserva incerta 6 manual)"
+eq A_INCERTA_SOLTA reservou "$(reserva incerta 9 manual)"
+envio() { # <situação ou NULL> <minutos atrás> → o envio reservou o portal?
+  P -c "BEGIN" -c "INSERT INTO sku_preco_captura_run (empresa, modo, disparo, status, situacao, iniciado_em) VALUES ('oben','sem_preco','cron','falha',NULLIF('$1','NULL'), now() - interval '$2 minutes')" \
+    -c "WITH u AS (UPDATE pedido_compra_sugerido SET status_envio_portal='enviando_portal' WHERE id=$P1 RETURNING 1) SELECT count(*) FROM u" -c "ROLLBACK"
+}
+eq A_INCERTA_ENVIO 0 "$(envio incerta 6)"
+eq A_SEM_SITUACAO_ENVIO 0 "$(envio NULL 6)"
+eq A_INCERTA_ENVIO_SOLTA 1 "$(envio incerta 9)"
+eq A_RECUSA_NAO_PRENDE_ENVIO 1 "$(envio recusa 1)"
+
+echo "== 2c. condição mudou: o preço sai do pedido pendente =="
+# Item 1 com 10 × 2 = 20 lido na COND A; o item 14 tem preço de sempre.
+aposenta() { # a leitura nova, gravada, tira o preço sozinha (gatilho)
+  # <SQL extra> <SELECT final>
+  P -c "BEGIN" -c "UPDATE pedido_compra_item SET preco_unitario=10, valor_linha=20, preco_portal_captura_id=1, preco_portal_unitario=10, preco_portal_lido_em=now() - interval '1 day', preco_portal_condicao='COND A', preco_portal_motivo=NULL WHERE pedido_id=$P1 AND sku_codigo_omie='1'" \
+    -c "UPDATE pedido_compra_sugerido SET valor_total=70 WHERE id=$P1" -c "$1" \
+    -c "$2" -c "ROLLBACK"
+}
+PRECO1="SELECT COALESCE(trim_scale(preco_unitario)::text,'NULL') FROM pedido_compra_item WHERE pedido_id=$P1 AND sku_codigo_omie='1'"
+eq A_APOSENTA NULL "$(aposenta "$OUTRA NOVA', now())" "$PRECO1")"
+eq A_APOSENTA_TOTAL 50 "$(aposenta "$OUTRA NOVA', now())" "SELECT trim_scale(valor_total) FROM pedido_compra_sugerido WHERE id=$P1")"
+eq A_APOSENTA_MOTIVO 1 "$(aposenta "$OUTRA NOVA', now())" "SELECT count(*) FROM pedido_compra_item WHERE pedido_id=$P1 AND preco_portal_motivo LIKE 'a condi% mudou%'")"
+eq A_APOSENTA_MESMA 10 "$(aposenta "$OUTRA A', now())" "$PRECO1")"
+eq A_APOSENTA_ANTERIOR 10 "$(aposenta "$OUTRA NOVA', now() - interval '2 days')" "$PRECO1")"
+eq A_APOSENTA_DIGITADO 12 "$(aposenta "UPDATE pedido_compra_item SET preco_unitario=12 WHERE pedido_id=$P1 AND sku_codigo_omie='1'; $OUTRA NOVA', now())" "$PRECO1")"
+eq A_APOSENTA_APROVADO 10 "$(aposenta "UPDATE pedido_compra_sugerido SET status='aprovado_aguardando_disparo' WHERE id=$P1; $OUTRA NOVA', now())" "$PRECO1")"
+eq A_COND_EMPATE 0 "$(P -c BEGIN -c "$OUTRA A', now())" -c "$OUTRA NOVA', now())" -c "SELECT count(*) FROM reposicao_preco_portal_valido('99','P.99')" -c ROLLBACK)"
 
 P -c "INSERT INTO sku_preco_captura_run_item (empresa, sku_codigo_omie, sku_portal, resultado, criado_em) VALUES ('oben','1','P.1','falha', now() - interval '2 days')"
 eq A_ORDEM "2,3,6,7,8,9,1,13" "$(P -c "SELECT string_agg(sku_codigo_omie, ',') FROM reposicao_sem_preco_portal_skus(false)")"

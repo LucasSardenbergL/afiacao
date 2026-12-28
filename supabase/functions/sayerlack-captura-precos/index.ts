@@ -26,6 +26,7 @@ import {
   decidirLeituraEmbalagem,
   decidirExecucaoRun,
   resumirRun,
+  situacaoDaRodada,
   montarInsertPreco,
   condicaoLida,
   exigirCondicao,
@@ -65,7 +66,7 @@ const BROWSERLESS_TOKEN = Deno.env.get("BROWSERLESS_TOKEN");
 // Regex dentro deste template literal: '\\' produz '\' no código enviado.
 const BROWSERLESS_FUNCTION = `
 export default async ({ page, context }) => {
-  const { user, pass, portalUrl, clienteCodigo, items, todosSkusPortal } = context;
+  const { user, pass, portalUrl, clienteCodigo, items } = context;
   const trace = [];
   const t0 = Date.now();
 
@@ -219,27 +220,65 @@ export default async ({ page, context }) => {
   // ESCOPO ESTRITO (achado Codex P0): só #btnCancelarItem OU botões DENTRO da
   // última linha. NUNCA a tabela/tfoot inteira — um matcher amplo fora da
   // linha poderia acertar um botão errado do formulário.
-  const removerUltimaLinha = () => page.evaluate(function() {
+  // DONO da linha (Codex 2026-12-27): o rascunho de uma pessoa pode reaparecer DEPOIS da conferência inicial. Linha já
+  // gravada (com lixeira) só sai se o código dela é desta captura, sem outra igual na grade, ou se está vazia (nenhum
+  // código escolhido). A linha em edição é sempre desta sessão do navegador.
+  const removerUltimaLinha = (skus, seqNossa) => page.evaluate(function(skus, seqNossa) {
     function visivel(el) { return el && el.offsetParent !== null; }
     function blob(b) {
       return ((b.className || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.innerHTML || '')).toLowerCase();
     }
     var table = document.querySelector('#datatable_itens');
     if (!table) return { clicked: false, motivo: 'sem_tabela' };
-    var rows = table.querySelectorAll('tbody tr');
+    var rows = Array.from(table.querySelectorAll('tbody tr')).filter(function(tr) {
+      if (tr.querySelector('td.dataTables_empty')) return false;
+      var t = (tr.innerText || '').trim().toLowerCase();
+      return t.indexOf('nenhum dado dispon') === -1 && t.indexOf('no data available') === -1;
+    });
     if (!rows.length) return { clicked: true, tier: 'sem_linha' };
+    // Identidade = começo da coluna "Item" ("CODIGO - DESCRICAO"), nunca o texto da linha: a descrição de outro produto pode
+    // citar o nosso código. Sem a coluna, null: ninguém é dono.
+    var cols = Array.from(table.querySelectorAll('thead th')).reduce(function(acc, th, k) {
+      if ((th.textContent || '').trim().toLowerCase() === 'item') acc.push(k);
+      return acc;
+    }, []);
+    // "Seq" da linha: a que saiu da edição tem de ser a MESMA na lixeira (código igual, em outra Seq, é linha de outra pessoa).
+    function seq(tr) {
+      var pos = Array.from(table.querySelectorAll('thead th')).findIndex(function(th) { return (th.textContent || '').trim().toLowerCase() === 'seq'; });
+      var td = pos >= 0 ? tr.querySelectorAll('td')[pos] : null;
+      var campo = td ? td.querySelector('input:not([type=hidden])') : null;
+      return td ? String((campo ? campo.value : td.textContent) || '').trim() : '';
+    }
+    var seqUltima = seq(rows[rows.length - 1]);
+    function codigo(tr) {
+      var td = cols.length === 1 ? tr.querySelectorAll('td')[cols[0]] : null;
+      if (!td) return null;
+      var sel = td.querySelector('select');
+      var campo = td.querySelector('input:not([type=hidden])');
+      var texto = sel ? (sel.selectedOptions && sel.selectedOptions.length ? sel.selectedOptions[0].textContent : '')
+        : campo ? campo.value : td.textContent;
+      texto = (texto || '').trim().toUpperCase();
+      return texto.indexOf('SELECIONE') === 0 ? '' : texto.split(/\\s+/)[0];
+    }
+    var nossos = (skus || []).map(function(s) { return String(s).trim().toUpperCase(); });
+    function nossa(tr) { var c = codigo(tr); return !!c && nossos.indexOf(c) !== -1; }
     var cands = Array.from(rows[rows.length - 1].querySelectorAll('button, a')).filter(visivel);
     var remocao = cands.find(function(b){ return /fa-trash|trash|lixeira|excluir|delete|remover/.test(blob(b)); });
     if (remocao) {
+      var ultima = rows[rows.length - 1];
+      var vazia = codigo(ultima) === '';
+      var repetida = nossos.length === 1 && rows.filter(nossa).length > 1;
+      var outraSeq = !!seqNossa && seqUltima !== seqNossa;
+      if (outraSeq || (!vazia && (!nossa(ultima) || repetida))) return { clicked: false, motivo: 'linha_de_outro', linhas: rows.length };
       remocao.click();
       return { clicked: true, tier: 'remocao', debug: (remocao.outerHTML || '').substring(0, 120) };
     }
     var byId = document.querySelector('#btnCancelarItem');
-    if (visivel(byId)) { byId.click(); return { clicked: true, tier: 'edicao', via: 'btnCancelarItem' }; }
+    if (visivel(byId)) { byId.click(); return { clicked: true, tier: 'edicao', via: 'btnCancelarItem', seq: seqUltima }; }
     var edicao = cands.find(function(b){ return /cancel|fa-times|fa-ban|times-circle|btn-danger/.test(blob(b)); });
     if (edicao) {
       edicao.click();
-      return { clicked: true, tier: 'edicao', debug: (edicao.outerHTML || '').substring(0, 120) };
+      return { clicked: true, tier: 'edicao', seq: seqUltima, debug: (edicao.outerHTML || '').substring(0, 120) };
     }
     return {
       clicked: false,
@@ -247,7 +286,7 @@ export default async ({ page, context }) => {
         return { id: b.id || '', cls: (b.className || '').substring(0, 60), txt: (b.innerText || '').trim().substring(0, 30) };
       }).slice(0, 8),
     };
-  });
+  }, skus, seqNossa);
 
   // Conta só linhas REAIS: o DataTables renderiza "Nenhum dado disponível na
   // tabela" como <tr> quando vazio (classe dataTables_empty) — contá-lo dava
@@ -270,13 +309,20 @@ export default async ({ page, context }) => {
   // prova. Até 3 fases de clique (spike-B 91de2708): a 1ª pode só SAIR do modo
   // edição (tier 'edicao'); as seguintes acham a lixeira e removem de fato.
   // Poll por fase (não sleep fixo): remoção é roundtrip AJAX no portal legado.
-  const exigirCancelamento = async (i, contexto, rowsAlvo) => {
-    const alvo = typeof rowsAlvo === 'number' ? rowsAlvo : 0;
+  // Linha a mais que a nossa = rascunho de alguém: tira só a nossa e para, sem perseguir o zero.
+  const exigirCancelamento = async (i, contexto, skus, rowsAlvo) => {
+    const alvoPedido = typeof rowsAlvo === 'number' ? rowsAlvo : 0;
+    const rowsAntes = await contarRows().catch(function() { return -1; });
+    let seqNossa = '';
+    let deOutro = rowsAntes > alvoPedido + 1;
+    const alvo = deOutro ? rowsAntes - 1 : alvoPedido;
     const fases = [];
     let rowsApos = -1;
     for (let fase = 0; fase < 3; fase++) {
-      const clique = await removerUltimaLinha().catch(function() { return { clicked: false, motivo: 'evaluate_erro' }; });
+      const clique = await removerUltimaLinha(skus, seqNossa).catch(function() { return { clicked: false, motivo: 'evaluate_erro' }; });
+      if (clique.seq) seqNossa = clique.seq;
       fases.push(clique);
+      if (clique && clique.motivo === 'linha_de_outro') { deOutro = true; break; }
       const polls = clique && clique.tier === 'remocao' ? 34 : 8; // ~10s remoção; ~2.4s pós-saída-de-edição
       for (let tent = 0; tent < polls; tent++) {
         await sleep(300);
@@ -288,6 +334,11 @@ export default async ({ page, context }) => {
       await sleep(500);
     }
     trace.push({ step: 'item_' + i + '_cancel_' + contexto, fases, rows_apos: rowsApos, rows_alvo: alvo, t: Date.now() - t0 });
+    if (deOutro) {
+      const err = new Error('há linha no rascunho que não é desta leitura (item ' + i + ', ' + contexto + '): ' + rowsAntes + ' linha(s). Nada de outra pessoa foi apagado; feche o pedido em digitação no portal');
+      err.code = 'RASCUNHO_SUJO_HUMANO';
+      throw err;
+    }
     if (rowsApos !== alvo) {
       const err = new Error('cancelamento não comprovado no item ' + i + ' (' + contexto + '): rows_apos=' + rowsApos + ' alvo=' + alvo + ' fases=' + fases.map(function(f){ return (f && f.tier) || 'sem_clique'; }).join('>'));
       err.code = 'CANCEL_NAO_COMPROVADO';
@@ -298,6 +349,8 @@ export default async ({ page, context }) => {
   const runFlow = async () => {
     const itens = [];
     const naoProcessados = [];
+    // Enquanto falso, nenhuma linha foi aberta: queda aqui não deixa nada no portal.
+    let mexeuNoRascunho = false;
     let headersVistos = [];
    try {
     await applyStealth();
@@ -472,6 +525,7 @@ export default async ({ page, context }) => {
           success: false,
           erro: 'Não conseguiu navegar até Pedidos/Propostas pelo menu lateral',
           erroTipo: 'NAVIGATION_FAILED',
+          mexeu_no_rascunho: mexeuNoRascunho,
           itens, itens_nao_processados: items.map(function(it){ return it.sku_portal; }),
           trace,
         },
@@ -536,13 +590,9 @@ export default async ({ page, context }) => {
     }
     trace.push({ step: 'cliente_selecionado', cliente: String(clienteSelecionado).substring(0, 80), t: Date.now() - t0 });
 
-    // Guard: a grade de um pedido NOVO nasce vazia. Linha pré-existente =
-    // rascunho re-hidratado pelo portal (proposta "em digitação" do usuário da
-    // captura — em prod a 341069 renasce mesmo após exclusão manual). Se TODAS
-    // as linhas são de SKUs do NOSSO mapa (todosSkusPortal, os 28 — não só os
-    // do run atual), é resíduo nosso → auto-limpeza comprovada linha a linha.
-    // Qualquer linha fora do mapa → rascunho possivelmente HUMANO → aborta sem
-    // tocar (RASCUNHO_SUJO_HUMANO).
+    // Guard: a grade de um pedido NOVO nasce vazia. Linha pré-existente = rascunho que o portal trouxe de volta, e para aqui
+    // sem tocar (RASCUNHO_SUJO_HUMANO). Havia uma auto-limpeza quando todas as linhas eram de códigos do nosso mapa; saiu
+    // (Codex 2026-12-27): são os códigos que compramos, então o pedido de uma pessoa também passava por resíduo nosso.
     const rowsIniciais = await contarRows().catch(function() { return -1; });
     if (rowsIniciais !== 0) {
       const textosLinhas = await page.evaluate(function() {
@@ -556,30 +606,22 @@ export default async ({ page, context }) => {
           return (tr.innerText || '').trim().substring(0, 200);
         });
       }).catch(function() { return []; });
-      const cls = classificarLinhasRascunho(textosLinhas, todosSkusPortal || []);
-      trace.push({ step: 'rascunho_sujo_detectado', rows: rowsIniciais, cancelaveis: cls.cancelaveis, desconhecidas: cls.desconhecidas.slice(0, 3), t: Date.now() - t0 });
-      if (!cls.cancelaveis || rowsIniciais < 0 || textosLinhas.length !== rowsIniciais) {
-        const errorScreenshot = await page.screenshot({ type: 'jpeg', quality: 70, encoding: 'base64' }).catch(() => null);
-        return {
-          data: {
-            success: false,
-            erro: 'Rascunho com ' + rowsIniciais + ' linha(s) pré-existente(s) NÃO reconhecida(s) como resíduo da captura' +
-              (cls.desconhecidas.length ? ' (ex.: "' + cls.desconhecidas[0] + '")' : '') +
-              ' — pode ser rascunho humano; limpar no portal antes de re-rodar',
-            erroTipo: 'RASCUNHO_SUJO_HUMANO',
-            itens, itens_nao_processados: items.map(function(it){ return it.sku_portal; }),
-            trace,
-          },
-          type: 'application/json',
-          screenshot: errorScreenshot,
-        };
-      }
-      // Resíduo nosso comprovado: cancela da última à primeira, cada remoção
-      // provada pelo decremento exato da contagem (mesma prova do fluxo normal).
-      for (let alvoRows = rowsIniciais - 1; alvoRows >= 0; alvoRows--) {
-        await exigirCancelamento('preexistente', 'limpeza_inicial_' + alvoRows, alvoRows);
-      }
-      trace.push({ step: 'rascunho_limpo', linhas_removidas: rowsIniciais, t: Date.now() - t0 });
+      const cls = classificarLinhasRascunho(textosLinhas, []);
+      trace.push({ step: 'rascunho_sujo_detectado', rows: rowsIniciais, desconhecidas: cls.desconhecidas.slice(0, 3), t: Date.now() - t0 });
+      const errorScreenshot = await page.screenshot({ type: 'jpeg', quality: 70, encoding: 'base64' }).catch(() => null);
+      return {
+        data: {
+          success: false,
+          erro: 'Rascunho com ' + rowsIniciais + ' linha(s) pré-existente(s) ' +
+            (cls.desconhecidas.length ? ' (ex.: "' + cls.desconhecidas[0] + '")' : '') +
+            ' — pode ser rascunho humano; limpar no portal antes de re-rodar',
+          erroTipo: 'RASCUNHO_SUJO_HUMANO',
+          itens, itens_nao_processados: items.map(function(it){ return it.sku_portal; }),
+          trace,
+        },
+        type: 'application/json',
+        screenshot: errorScreenshot,
+      };
     }
 
     // === Loop de captura: selecionar → ler linha em edição → cancelar ===
@@ -608,6 +650,15 @@ export default async ({ page, context }) => {
         return temIncluirItem && !temValidando;
       }, { timeout: budgetFor('item-' + i + '-incluir-visivel', 12_000, { minMs: 1_000 }), polling: 250 }).catch(() => null);
       await sleep(300);
+
+      // O rascunho de alguém pode aparecer DEPOIS da conferência inicial: com linha na grade, não abre outra.
+      const rowsAntesDeIncluir = await contarRows().catch(function() { return -1; });
+      if (rowsAntesDeIncluir !== 0) {
+        const err = new Error('a grade deixou de estar vazia antes do item ' + i + ': ' + rowsAntesDeIncluir + ' linha(s). Nada foi incluído nem apagado');
+        if (rowsAntesDeIncluir > 0) err.code = 'RASCUNHO_SUJO_HUMANO';
+        throw err;
+      }
+      mexeuNoRascunho = true;
 
       // Só seletores allowlisted: texto exato "Incluir Item" (sem Múltiplos) e o
       // ID #colSpanBtnIncluirItem no 1º item. SEM fallback genérico de tfoot —
@@ -647,8 +698,9 @@ export default async ({ page, context }) => {
       if (!domInfo.exact && domInfo.cands.length > 0) select2Sel = '#' + domInfo.cands[0];
       const select2Ok = await page.waitForSelector(select2Sel, { timeout: budgetFor('item-' + i + '-select2', 10_000, { minMs: 1_000 }) }).then(() => true).catch(() => false);
       if (!select2Ok) {
-        await exigirCancelamento(i, 'select2_indisponivel');
-        itens.push({ sku_portal: item.sku_portal, achado: false, motivo_nao_achado: 'select2_item_indisponivel', cancelamento_ok: true });
+        await exigirCancelamento(i, 'select2_indisponivel', []);
+        // O código nem foi digitado: não é "o portal não tem", é item não lido.
+        naoProcessados.push(item.sku_portal);
         continue;
       }
       await page.click(select2Sel);
@@ -659,16 +711,15 @@ export default async ({ page, context }) => {
 
       // Seleção EXATA no dropdown (run a5094f98: clicar a 1ª opção selecionou
       // item ERRADO — a conferência de identidade do Deno reprovou os 2 itens).
-      // A opção certa é a cujo texto TOKENIZA o código exato (mesma regra do
-      // helper: separadores fora de [A-Z0-9.]); sem match exato = tratado como
+      // A opção certa é a que COMEÇA pelo código ("CODIGO - DESCRICAO"; a descrição
+      // pode citar outro código); sem match exato = tratado como
       // não-encontrado (precisão > recall), nunca "a primeira que veio".
       const escolha = await page.evaluate(function(cod) {
         var alvo = String(cod || '').trim().toUpperCase();
         var ops = Array.from(document.querySelectorAll('.select2-results__option:not(.select2-results__message)'));
         for (var k = 0; k < ops.length; k++) {
           var txt = (ops[k].innerText || '').trim();
-          var tokens = txt.toUpperCase().split(/[^A-Z0-9.]+/).filter(Boolean);
-          if (tokens.indexOf(alvo) !== -1) {
+          if (txt.toUpperCase().split(/\\s+/)[0] === alvo) {
             ops[k].setAttribute('data-captura-alvo', '1');
             return { achou: true, opcao: txt.substring(0, 90), n_opcoes: ops.length };
           }
@@ -695,7 +746,7 @@ export default async ({ page, context }) => {
         // parciais — ambos marcam e SEGUEM (≠ fluxo de pedido, que aborta).
         await page.keyboard.press('Escape').catch(() => null);
         await sleep(300);
-        await exigirCancelamento(i, 'nao_encontrado');
+        await exigirCancelamento(i, 'nao_encontrado', []);
         itens.push({ sku_portal: item.sku_portal, achado: false, motivo_nao_achado: escolha.msg || (escolha.n_opcoes > 0 ? 'sem_opcao_exata (' + escolha.n_opcoes + ' parciais)' : 'nenhum_resultado_select2'), cancelamento_ok: true });
         continue;
       }
@@ -724,7 +775,7 @@ export default async ({ page, context }) => {
       trace.push({ step: 'item_' + i + '_lido', linha_ok: !!(linha && linha.ok), preco_venda: String((linha && linha.preco_venda_raw) || '').substring(0, 30), preco_un: String((linha && linha.preco_un_raw) || '').substring(0, 30), desconto: String((linha && linha.desconto_raw) || '').substring(0, 30), colunas: headersVistos.length, condicao: String((linha && linha.condicao_raw) || '').substring(0, 60), t: Date.now() - t0 });
 
       // Cancelamento é PROVA (Codex P0): sem comprovação, aborta o run.
-      await exigirCancelamento(i, 'pos_leitura');
+      await exigirCancelamento(i, 'pos_leitura', [item.sku_portal]);
 
       itens.push({
         sku_portal: item.sku_portal,
@@ -750,6 +801,7 @@ export default async ({ page, context }) => {
         itens,
         itens_nao_processados: naoProcessados,
         linhas_finais: linhasFinais,
+        mexeu_no_rascunho: mexeuNoRascunho,
         headers: headersVistos,
         durationMs: Date.now() - t0,
         trace,
@@ -777,6 +829,7 @@ export default async ({ page, context }) => {
         itens,
         itens_nao_processados: pendentes,
         linhas_finais: linhasFinaisErr,
+        mexeu_no_rascunho: mexeuNoRascunho,
         elapsedMs: Date.now() - t0,
         trace,
       },
@@ -797,6 +850,7 @@ interface BrowserlessData {
   itens?: CapturaItemBruto[];
   itens_nao_processados?: string[];
   linhas_finais?: number | null;
+  mexeu_no_rascunho?: boolean | null;
   headers?: string[];
   trace?: unknown[];
   [key: string]: unknown;
@@ -1071,13 +1125,6 @@ Deno.serve(async (req) => {
     sku_codigo_omie: String(e.sku_codigo_omie),
     sku_portal: portalPorOmie.get(String(e.sku_codigo_omie)) ?? null,
   }));
-  // Capturado ANTES do filtro de spike: a auto-limpeza de rascunho reconhece
-  // resíduo de qualquer grupo do mapa, não só do grupo deste run. O item avulso
-  // NUNCA limpa: roda várias vezes ao dia, e código igual não prova que a linha é nossa. Rascunho com linha para a busca.
-  const todosSkusPortal = modo === "sem_preco"
-    ? []
-    : [...new Set(alvo.filter((a) => a.sku_portal).map((a) => a.sku_portal!))];
-
   if (modo === "spike") {
     const grupoSpike = escolherGrupoSpike(
       alvo.filter((a) => a.sku_portal).map((a) => ({ grupo_id: a.grupo_id!, sku_portal: a.sku_portal! })),
@@ -1173,9 +1220,6 @@ Deno.serve(async (req) => {
               portalUrl: SAYERLACK_PORTAL_URL,
               clienteCodigo: SAYERLACK_PORTAL_CLIENTE_CODIGO,
               items: comDepara.map((a) => ({ sku_portal: a.sku_portal })),
-              // Universo COMPLETO do mapa (pré-filtro de spike): a auto-limpeza
-              // reconhece resíduo de QUALQUER run nosso, não só do grupo atual.
-              todosSkusPortal,
             },
           }),
         },
@@ -1206,8 +1250,8 @@ Deno.serve(async (req) => {
 
     const erroGlobal: string | null =
       httpErr ? `browserless fetch: ${httpErr}`
-      : httpStatus < 200 || httpStatus >= 300 ? `browserless HTTP ${httpStatus}`
       : envelope.success === false ? `${envelope.erroTipo ?? "ERRO"}: ${envelope.erro ?? "sem detalhe"}`
+      : httpStatus < 200 || httpStatus >= 300 ? `browserless HTTP ${httpStatus}`
       : null;
     if (envelope.success === false && envelope.erroTipo === "PASSWORD_CHANGE_REQUIRED") {
       await solicitarRotacaoSenha(supabase, "captura-precos", { supabaseUrl: SUPABASE_URL, serviceKey: SERVICE_ROLE_KEY });
@@ -1227,7 +1271,7 @@ Deno.serve(async (req) => {
         leitura = decidirLeituraEmbalagem(bruto);
         if (modo === "sem_preco") leitura = exigirCondicao(leitura, bruto.condicao_raw);
       } else if (naoProcessados.has(key)) {
-        leitura = { sku_portal: key, resultado: "falha", preco: null, fonte: null, detalhe: "não processado (tempo esgotado no browser)" };
+        leitura = { sku_portal: key, resultado: "falha", preco: null, fonte: null, detalhe: `não processado (${(envelope.success === false && envelope.erroTipo) || "tempo esgotado no browser"})` };
       } else {
         leitura = { sku_portal: key, resultado: "falha", preco: null, fonte: null, detalhe: erroGlobal ? `sem retorno do browser (${erroGlobal})` : "sem retorno do browser" };
       }
@@ -1272,6 +1316,22 @@ Deno.serve(async (req) => {
     // restantes reportadas pelo browser. Sem prova → nada persiste (o run-log
     // ainda registra as leituras para auditoria; o retry 11/12 cobre o recall).
     let precosGravados = 0;
+    let persistenciaRecusada = false;
+    // A tabela de preço muda com a condição: rodada que leu duas não diz qual vale. Nada entra.
+    // Conta toda condição legível, e não só a dos preços que seriam gravados: item de preço ilegível também mostra a troca.
+    const condicaoMudou = modo === "sem_preco" &&
+      new Set((envelope.itens ?? []).map((i) => condicaoLida((i as { condicao_raw?: string | null }).condicao_raw)).filter(Boolean)).size > 1;
+    if (condicaoMudou) {
+      // Leitura jogada fora não é leitura boa: volta à fila na espera curta.
+      for (const it of runItems) {
+        if (it.resultado === "ok") {
+          Object.assign(it, { resultado: "falha", preco: null, detalhe: "não processado (a condição de pagamento mudou durante a leitura)" });
+        }
+      }
+      erroFinal = `${erroFinal ? erroFinal + " | " : ""}a condição de pagamento mudou no meio da rodada — nenhum preço gravado`;
+      resumo = { ...resumo, status: "falha" };
+      insertsPreco.length = 0;
+    }
     if (insertsPreco.length > 0) {
       const gate = podePersistirRun(
         (envelope.itens ?? []).map((i) => ({ cancelamento_ok: (i as { cancelamento_ok?: boolean | null }).cancelamento_ok })),
@@ -1279,6 +1339,7 @@ Deno.serve(async (req) => {
       );
       if (!gate.pode) {
         erroFinal = `${erroFinal ? erroFinal + " | " : ""}${gate.motivo}`;
+        persistenciaRecusada = true;
         resumo = { ...resumo, status: "falha" };
         insertsPreco.length = 0;
       }
@@ -1356,6 +1417,16 @@ Deno.serve(async (req) => {
         evidencia_url: evidencia.path,
         erro: erroFinal,
         linhas_finais_portal: typeof envelope.linhas_finais === "number" ? envelope.linhas_finais : null,
+        situacao: situacaoDaRodada({
+          transporteFalhou: httpErr !== null,
+          httpStatus,
+          success: typeof envelope.success === "boolean" ? envelope.success : null,
+          erroTipo: envelope.erroTipo ?? null,
+          mexeuNoRascunho: envelope.mexeu_no_rascunho ?? null,
+          linhasFinais: typeof envelope.linhas_finais === "number" ? envelope.linhas_finais : null,
+          temNaoLidos: naoProcessados.size > 0,
+          persistenciaRecusada,
+        }) ?? (condicaoMudou ? "queda_limpa" : null),
       })
       .eq("id", runId);
     if (updErr) {
