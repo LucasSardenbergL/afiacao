@@ -367,8 +367,12 @@ deps)`. A `elevenlabs-transcribe` (ditado por voz do app) chama o módulo e resp
 sem edição depois: status, corpo, cabeçalhos, log, o que vai à ElevenLabs campo a campo, tetos e ordem das recusas.
 A fotografia ensinou que áudio sem tipo já era recusado: o `FormData` o transforma em `application/octet-stream`.
 
-**Diferença conhecida:** campo `audio` mandado como texto, e não como arquivo, ia até a ElevenLabs e voltava com o erro
-dela; agora para em 500 antes da chamada paga. Nenhuma tela faz isso.
+**Diferenças conhecidas.** Campo `audio` mandado como texto, e não como arquivo, ia até a ElevenLabs e voltava com o erro
+dela; agora para em 500 antes da chamada paga. Nenhuma tela faz isso. E `text` que não seja texto, contra o contrato da
+ElevenLabs, era repassado; agora é resposta ilegível, 500.
+
+**O que o Codex pegou:** a limpeza da chave comparava com o valor configurado, mas o cabeçalho sai aparado. Chave colada
+com quebra de linha no fim escaparia no eco do erro. Corrigido com teste.
 
 **Gate de IA paga.** Ele acha a edge pelo texto do `index.ts`; com a URL no módulo, a edge âncora sumiria da lista. O
 detector ganhou `transcreverAudio(`.

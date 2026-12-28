@@ -84,6 +84,8 @@ Deno.test("transcreverAudio: a chave nunca aparece no resultado de erro", async 
     ["4xx que ecoa a chave", responde(`invalid key ${CHAVE} (${CHAVE})`, 401), CHAVE],
     ["5xx que ecoa a chave", responde(`upstream ${CHAVE}`, 502), CHAVE],
     ["exceção que cita a chave", () => Promise.reject(new Error(`header ${CHAVE}`)), CHAVE],
+    // O cabeçalho sai sem as pontas: a ElevenLabs ecoa a chave APARADA, que não é igual à configurada.
+    ["chave com espaço e quebra nas pontas", responde("invalid key sk_aparada", 401), " sk_aparada\n"],
     // Chave colada errada: aqui quem reclama do cabeçalho é o próprio runtime, antes da rede.
     ["chave com quebra de linha no meio", responde({ text: "x" }), "sk_parte1\nsk_parte2"],
     ["chave com caractere fora do ASCII", responde({ text: "x" }), "sk_parte1€sk_parte2"],
@@ -92,6 +94,21 @@ Deno.test("transcreverAudio: a chave nunca aparece no resultado de erro", async 
     const r = await transcreverAudio(AUDIO, deps(responder, chave).deps);
     igual(r.ok, false, `${nome}: tinha de falhar`);
     const saida = JSON.stringify(r);
-    for (const pedaco of chave.split(/[\n€]/)) igual(saida.includes(pedaco), false, `${nome}: vazou em ${saida}`);
+    for (const pedaco of chave.split(/[\s€]/).filter(Boolean)) igual(saida.includes(pedaco), false, `${nome}: vazou em ${saida}`);
   }
+});
+
+Deno.test("transcreverAudio: id que não é texto é ignorado, e text que não é texto é resposta ilegível", async () => {
+  igual(await transcreverAudio(AUDIO, deps(responde({ text: "", transcription_id: 42 })).deps), {
+    ok: false,
+    falha: "vazio",
+    texto: "",
+  }, "id numérico");
+  const r = await transcreverAudio(AUDIO, deps(responde({ text: 42 })).deps);
+  igual([r.ok, !r.ok && r.falha, "status" in r], [false, "transporte", false], "text numérico");
+});
+
+Deno.test("transcreverAudio: motivo de aborto que não vira texto também não lança", async () => {
+  const r = await transcreverAudio(AUDIO, deps(() => Promise.reject(Object.create(null))).deps);
+  igual([r.ok, !r.ok && r.falha], [false, "transporte"], "motivo exótico");
 });

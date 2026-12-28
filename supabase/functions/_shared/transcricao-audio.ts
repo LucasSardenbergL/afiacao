@@ -37,7 +37,9 @@ export async function transcreverAudio(
   deps: { buscar: typeof fetch; chave: string; sinal: AbortSignal },
 ): Promise<ResultadoTranscricao> {
   const { buscar, chave, sinal } = deps;
-  const semChave = (texto: string) => (chave ? texto.replaceAll(chave, "[chave]") : texto);
+  // Limpa também a chave APARADA: o cabeçalho sai sem espaço nem quebra nas pontas, e é essa que voltaria no eco.
+  const semChave = (texto: string) =>
+    [chave, chave.trim()].filter(Boolean).reduce((t, c) => t.replaceAll(c, "[chave]"), texto);
 
   try {
     const formulario = new FormData();
@@ -62,14 +64,15 @@ export async function transcreverAudio(
     }
 
     const corpo = await resposta.json();
-    const texto: string = corpo.text || "";
+    const texto: unknown = corpo.text || "";
+    if (typeof texto !== "string") throw new TypeError("resposta com `text` que não é texto");
     const extras: Extras = {
       ...(corpo.words ? { words: corpo.words } : {}),
-      ...(corpo.transcription_id ? { transcricaoId: corpo.transcription_id } : {}),
+      ...(corpo.transcription_id && typeof corpo.transcription_id === "string" ? { transcricaoId: corpo.transcription_id } : {}),
     };
     if (!texto.trim()) return { ok: false, falha: "vazio", texto, ...extras };
     return { ok: true, texto, ...extras };
   } catch (erro) {
-    return { ok: false, falha: "transporte", detalhe: semChave(String(erro)) };
+    return { ok: false, falha: "transporte", detalhe: semChave(erro instanceof Error ? String(erro) : "erro sem mensagem") };
   }
 }
