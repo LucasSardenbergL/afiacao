@@ -2068,7 +2068,9 @@ async function processarPedido(
         portal_tentativas: result.tentativas,
         portal_erro: result.erro,
         portal_proximo_retry_em: esgotado ? null : new Date(Date.now() + 15 * 60 * 1000).toISOString(),
-      }).eq("id", pedido.id),
+      }).eq("id", pedido.id)
+        // Só se ainda é deste run: devolver à fila um pedido que o watchdog já deu como incerto tiraria a proteção dele.
+        .eq("status_envio_portal", "enviando_portal"),
     );
     await gravarTentativa(supabase, pedido.id, {
       iniciadoEm,
@@ -2289,10 +2291,24 @@ async function processarPedido(
     return await recusarPreBrowserless("fator_conversao_invalido", e, { sku: e.sku });
   }
 
-  // 4. Marcar como enviando
-  await supabase.from("pedido_compra_sugerido").update({
-    status_envio_portal: "enviando_portal",
-  }).eq("id", pedido.id);
+  // 4. Última conferência antes do efeito externo: só envia se o pedido ainda é o que este run reservou. Entre a reserva e aqui o watchdog
+  // pode tê-lo dado como incerto e o master declarado "a fábrica não recebeu": enviar agora compraria o item em dobro. O carimbo faz
+  // o watchdog e os 15 min da declaração contarem do envio, e não da reserva.
+  const { data: aindaReservado, error: reservaErr } = await supabase.from("pedido_compra_sugerido")
+    .update({ status_envio_portal: "enviando_portal", atualizado_em: new Date().toISOString() })
+    .eq("id", pedido.id)
+    .eq("status_envio_portal", "enviando_portal")
+    .in("status", ["aprovado_aguardando_disparo", "disparado", "falha_envio"])
+    .select("id");
+  if (reservaErr) return await falharTransientePreBrowserless("reserva_nao_conferida", reservaErr.message);
+  if (!aindaReservado || aindaReservado.length === 0) {
+    // Sem gravar nada: o estado é de quem mudou o pedido.
+    result.status_final = "reserva_perdida";
+    result.erro = "o pedido mudou de estado depois da reserva; nada foi enviado ao portal";
+    result.duracao_ms = Date.now() - t0;
+    console.warn(`[envio-portal] Pedido #${pedido.id}: ${result.erro}`);
+    return result;
+  }
   console.log(`[envio-portal] Pedido #${pedido.id}: ${result.status_inicial} -> enviando_portal (locked)`);
   console.log(`[envio-portal] Pedido #${pedido.id}: chamando Browserless... (${itemsPortal.length} SKUs)`);
 
@@ -2936,7 +2952,7 @@ async function runWatchdog(supabase: SupabaseClient, minutos = 5) {
   const agora = new Date().toISOString();
   for (const p of (stuck ?? []) as Array<{ id: number }>) {
     const erroMsg = `Watchdog: pedido travou em enviando_portal por mais de ${minutos}min — requer conciliacao`;
-    await supabase.from("pedido_compra_sugerido").update({
+    const { data: marcado } = await supabase.from("pedido_compra_sugerido").update({
       status_envio_portal: "indeterminado_requer_conciliacao",
       portal_erro: erroMsg,
       portal_proximo_retry_em: null,
@@ -2947,7 +2963,10 @@ async function runWatchdog(supabase: SupabaseClient, minutos = 5) {
       portal_resposta: { phase: "watchdog", motivo: "travado_em_enviando_portal", efetivarAttempted: null },
     })
       .eq("id", p.id)
-      .eq("status_envio_portal", "enviando_portal"); // condicional: nao pisa conclusao concorrente
+      .eq("status_envio_portal", "enviando_portal") // condicional: nao pisa conclusao concorrente
+      .lt("atualizado_em", cutoff) // nem o robô que acabou de renovar o carimbo para enviar
+      .select("id");
+    if (!marcado || marcado.length === 0) continue;
     await gravarTentativa(supabase, p.id, {
       iniciadoEm: agora,
       statusResultado: "indeterminado_requer_conciliacao",

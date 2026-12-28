@@ -129,3 +129,27 @@ export function dividaLiquidaEbitda(
   }
   return { valor: (dividaBruta - caixa) / ebitda, motivo: 'ok' };
 }
+
+/**
+ * Nºs das parcelas com vencimento, amortização, juros ou total em branco. O DRE usa os juros da parcela como
+ * despesa: em branco não pode virar "0 de juros" (ausente ≠ zero). Sem juros se escreve 0.
+ */
+export function parcelasIncompletas(
+  linhas: ReadonlyArray<{
+    numero_parcela: string;
+    data_vencimento: string;
+    valor_amortizacao: string;
+    valor_juros: string;
+    valor_total: string;
+  }>,
+): string[] {
+  const legivel = (v: string) => /^\d{1,15}([.,]\d{1,2})?$/.test(v.trim());
+  return linhas.flatMap((l, i) =>
+    l.data_vencimento.trim() !== '' &&
+    legivel(l.valor_amortizacao) &&
+    legivel(l.valor_juros) &&
+    legivel(l.valor_total)
+      ? []
+      : [l.numero_parcela.trim() || String(i + 1)],
+  );
+}

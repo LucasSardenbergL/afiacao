@@ -11,7 +11,7 @@ import { useQuery } from '@tanstack/react-query';
 import { getDRE, DRE_LINHAS, getCategoryMappings, type FinDRE } from '@/services/financeiroService';
 import { getOrcamento, upsertOrcamento, getCategoriasCompetenciaRaw, getTitulosEntidadeRaw, type OrcamentoLinha } from '@/services/financeiroV2Service';
 import { projetarDRE, seedOrcamento, mesesFechados, LINHAS_INPUT, type MesDRE, type LinhaInput } from '@/lib/financeiro/orcamento-forecast-helpers';
-import { drillLinha, fontesDaLinha, codigosDaLinha } from '@/lib/financeiro/orcamento-drill-helpers';
+import { jurosSeparadosNoDRE, drillLinha, fontesDaLinha, codigosDaLinha } from '@/lib/financeiro/orcamento-drill-helpers';
 import { regimeVigente } from '@/lib/financeiro/dre-helpers';
 import { entidadeDaLinha, concentrarPorEntidade, combinarOrigensEntidade } from '@/lib/financeiro/orcamento-entidade-helpers';
 import { DrillVarianciaPanel } from '@/components/financeiro/DrillVarianciaPanel';
@@ -19,6 +19,7 @@ import { toast } from 'sonner';
 import { Loader2, Save, Building2, Calendar, TrendingUp, TrendingDown, Target, History, Plane, ChevronDown, ChevronRight } from 'lucide-react';
 import { AuditTrailDrawer } from '@/components/financeiro/AuditTrailDrawer';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
+import { anosDoSeletor } from '@/lib/financeiro/anos-seletor';
 
 const fmt = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const fmtCompact = (v: number) => {
@@ -222,6 +223,11 @@ const FinanceiroOrcamento = () => {
     },
   });
 
+  const jurosSeparados = useMemo(() => ({
+    ano: jurosSeparadosNoDRE(dre, mesesFechadosArr),
+    anoAnterior: jurosSeparadosNoDRE(dreAnoAnterior, mesesFechadosArr),
+  }), [dre, dreAnoAnterior, mesesFechadosArr]);
+
   const drillResult = useMemo(() => {
     if (!expandedLinha || !drillBaseQuery.data) return null;
     const fl = forecast.linhas.find(l => l.dre_linha === expandedLinha);
@@ -237,16 +243,22 @@ const FinanceiroOrcamento = () => {
       realizadoSnapshot: fl.realizado_fechado,
       forecastRestante: fl.forecast_restante,
       varianciaAnual: fl.variancia,
+      jurosSeparados,
     });
-  }, [expandedLinha, drillBaseQuery.data, forecast.linhas, company, ano, mesesFechadosArr]);
+  }, [expandedLinha, drillBaseQuery.data, forecast.linhas, company, ano, mesesFechadosArr, jurosSeparados]);
 
   // ── Drill v2: lente "Por fornecedor·cliente" (só em linhas puras) ──
   const [drillLente, setDrillLente] = useState<'categoria' | 'entidade'>('categoria');
   useEffect(() => { setDrillLente('categoria'); }, [expandedLinha]);
 
   const entidadeInfo = useMemo(
-    () => (expandedLinha ? entidadeDaLinha(expandedLinha) : null),
-    [expandedLinha],
+    () => {
+      if (!expandedLinha) return null;
+      // Os juros separados não têm fornecedor atribuído: sem eles a concentração sairia errada.
+      if (expandedLinha === 'despesas_financeiras' && (jurosSeparados.ano !== 0 || jurosSeparados.anoAnterior !== 0)) return null;
+      return entidadeDaLinha(expandedLinha);
+    },
+    [expandedLinha, jurosSeparados],
   );
 
   const drillCodigos = useMemo(() => {
@@ -333,7 +345,7 @@ const FinanceiroOrcamento = () => {
           <Select value={String(ano)} onValueChange={v => setAno(Number(v))}>
             <SelectTrigger className="w-[100px]"><Calendar className="w-4 h-4 mr-2" /><SelectValue /></SelectTrigger>
             <SelectContent>
-              {[2025, 2026].map(y => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}
+              {anosDoSeletor(2025).map(y => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}
             </SelectContent>
           </Select>
           <Select value={company} onValueChange={v => setCompany(v as Company)}>

@@ -36,6 +36,7 @@ export const respostaSonda = criarRespostaSonda("enviar-pedido-portal-sayerlack"
 // v1.22 (grade-sem-linha-a-mais): para antes de efetivar quando a grade do portal tem mais linhas que o pedido aprovado.
 // v1.23: envio só com pedido_id (o lote, sem as conferências do disparo, responde 410); nada reservado = accepted false, e a trava ocupada pelo gerador
 // também, em vez do 500 que virava falha_envio.
+// v1.24: confere a reserva de novo antes de chamar o portal; pedido cancelado ou dado como incerto no meio do caminho não é enviado.
 // v1.25: escolhe o item pelo código EXATO, e não pela primeira opção da lista; não efetiva se faltar na grade algum código aprovado.
 export const VERSAO = "v1.25-codigo-exato";
 

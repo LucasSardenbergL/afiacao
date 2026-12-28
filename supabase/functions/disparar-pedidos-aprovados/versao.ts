@@ -22,7 +22,9 @@ export const respostaSonda = criarRespostaSonda("disparar-pedidos-aprovados");
  * Última: v1.22 — recomprado com disparo anterior sem desfecho: só consulta o Omie (registra o PO ou recusa), nunca cria.
  */
 // v1.26: "envio iniciado" só com o próprio pedido na lista reservada pelo portal; sem reserva, refaz a trava da recompra.
-export const VERSAO = "v1.26-so-o-reservado-foi-enviado";
+// v1.27: "Disparar" em pedido com resultado incerto não reinicia mais a espera de 15 min de "a fábrica não recebeu"; a resposta leva o
+// motivo do que não saiu (`motivos_nao_disparados`).
+export const VERSAO = "v1.27-disparo-nao-renova-o-relogio";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO = "esta edge cria pedido de compra REAL no Omie, inclusive em dry_run";

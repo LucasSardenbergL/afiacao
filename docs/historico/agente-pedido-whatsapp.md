@@ -248,6 +248,22 @@ produção o `private` tem privilégio padrão de `SELECT` para o `claude_ro`, o
 reproduzia. A PÓS passou a aceitar só esse `SELECT`, sem repasse; outro papel ou escrita continua derrubando (caso A9), e a
 base da prova nasce com o mesmo privilégio. Para as próximas: relação nova no `private` nasce legível pelo `claude_ro`.
 
+## F1.8 — a fila, só leitura (2026-12-27)
+
+`/vendas/pedidos-whatsapp` mostra o que o agente leu: a mensagem de um lado, o rascunho por empresa do outro. Não há botão
+que leve ao Omie. Lê `public.agente_pedido_fila(p_dias)`, um jsonb só (o PostgREST cortaria em 1.000 linhas), e
+`public.agente_pedido_fila_vista()` grava `fila_aberta` a cada abertura: é o sensor de uso.
+
+- **Releitura que falhou não esconde pedido.** "Obrigado" vira `nao_pedido`; depois chega "manda 10 caixas" e a leitura
+  falha. O veredito velho fica na linha, com `motivo`. A fila só descarta `nao_pedido` **sem** motivo.
+- **Erro nunca é fila vazia.** Forma inesperada também é erro. Quem perde o papel com a tela aberta para de ver os dados.
+- **O texto da mensagem sai inteiro, de propósito:** lê-lo é a razão da tela. Telefone sai com 4 dígitos, documento não sai,
+  e a razão social perde o CPF que a de MEI carrega.
+- **Sem item no menu.** Com o agente desligado a fila é vazia; o item entra quando ele ligar.
+
+**Codex (1 rodada, high):** 3 P1, 6 P2, 3 P3. Não aplicados: censurar o texto da mensagem (acima); paginar mensagens (a
+conversa fecha com 30 min de silêncio) e indexar `whatsapp_messages` (vazia hoje; a mesma view já roda todo minuto na triagem).
+
 ## F1.4 — a política `agente` no núcleo da extração (2026-12-27)
 
 **O que entrou.** `extrairPedido(entrada, deps, "agente")` devolve `{classe, linhas}`, a interface do plano. Dentro do
@@ -300,3 +316,77 @@ O preço é mais `incerto` em foto e mais linha pendente em pedido só com códi
 **Codex, 3ª rodada (max), de fechamento.** Tela sem achado; os seis casos fechados; nenhum P0 ou P1. Três P2 de revisão
 humana à toa, corrigidos com teste ("Codex F1.4 r3"): "4403" do nome não conta como código interno; "3 un" em comum não
 junta dois produtos distintos da foto; "PRD701" na foto é o mesmo que "PRD00701". Esta última correção não voltou ao Codex.
+
+## F1.9 — a medição da Sombra (2026-12-27)
+
+`public.agente_pedido_sombra_linhas(p_de, p_ate)` compara, linha a linha, o que o agente leu com o que virou pedido no
+Omie. O relatório semanal é `db/consultas/agente-pedido-sombra.sql`; a saúde da fila e da cota,
+`db/consultas/agente-pedido-saude.sql`. Só leitura: o app não alcança, quem lê é o `psql-ro`.
+
+**O que a produção ensinou e o plano não previa**
+
+- A linha que o app grava ao enviar não tem `order_items`, e continua `enviado` quando a gêmea da sincronização é
+  cancelada. Por isso a deduplicação vem **antes** do filtro de status, e fica a gêmea.
+- Pedido cuja gêmea ainda não sincronizou não tem o que comparar: situação `pedido_sem_itens`, fora do denominador e
+  contada no relatório (acréscimo ao plano; sem ela, o atraso da sincronização viraria erro do agente).
+- 82 de 2.332 pares (pedido, produto) em 90 dias têm o produto em mais de um item: o casamento é um a um, por item, com
+  a quantidade igual primeiro.
+- A ambiguidade olha todas as entradas, não só as do período: cortar em `p_de` esconderia a vizinha da véspera.
+
+**Limite conhecido, medido:** em 45 dias, 215 de 520 pedidos (41%) têm outro pedido do mesmo cliente, na mesma conta, a
+até dois dias. Essas entradas saem como `varios_pedidos`, fora do acerto: a amostra de 300 linhas virá mais de quem
+compra espaçado. O relatório mostra quantos pedidos e clientes ficaram de fora.
+
+- O corte do período é três dias antes da última sincronização completa das duas contas (`fin_sync_log`), não de hoje.
+
+**Revisão do Codex** (3 P1, 3 P2, 1 P3), tudo tratado. O principal: medir até "hoje − 3" contava como completo um pedido
+que ainda não tinha chegado do Omie, e isso inflava o acerto. Um item ficou parcial de propósito: na disputa cruzada entre
+linhas pendentes o casamento não é o máximo possível; o erro só rebaixa o acerto. A segunda rodada não foi pedida.
+
+**Prova:** `db/test-agente-pedido-sombra.sh`, 37 casos sob três fusos, 33 sabotagens (3 no SQL do relatório), `C` e
+`pt_BR.UTF-8`. Ela pegou dois erros meus: `LEAST` ignora nulo (sem sincronização o relatório media assim mesmo) e
+`ORDER BY 2 COLLATE "C"` não é posição, é a constante 2.
+
+## F1.5, METADE — a transcrição vira módulo compartilhado (2026-12-27)
+
+**A F1.5 não está pronta.** Saiu só a transcrição. Falta `_shared/d360-midia.ts` (baixar a mídia da 360dialog), que
+depende de um `media_id` real da F0.2 e o plano proíbe escrever de memória.
+
+`_shared/transcricao-audio.ts` passa a ser a única chamada de transcrição à ElevenLabs, com `transcreverAudio(audio,
+deps)`. A `elevenlabs-transcribe` (ditado por voz do app) chama o módulo e responde como antes.
+
+**O que a F1.6 precisa saber**
+
+- O módulo nunca lança: `vazio`, `recusado` (4xx) ou `transporte` (5xx, rede, prazo, resposta ilegível). O 429 é
+  `recusado`, como o plano manda; quem quiser tentar de novo olha `status`.
+- Não consome cota nem confere credencial. Isso é da edge, antes.
+- Não informar `nome`: o arquivo vai como `audio`. Não registrar nem gravar `detalhe`.
+- `transcricaoId` vem também em `vazio`, porque áudio sem fala também fica guardado lá.
+
+**Como se provou que o ditado não mudou.** 40 casos fotografados contra a edge antiga e commitados antes da mudança,
+sem edição depois: status, corpo, cabeçalhos, log, o que vai à ElevenLabs campo a campo, tetos e ordem das recusas.
+A fotografia ensinou que áudio sem tipo já era recusado: o `FormData` o transforma em `application/octet-stream`.
+
+**Diferenças conhecidas.** Campo `audio` mandado como texto, e não como arquivo, ia até a ElevenLabs e voltava com o erro
+dela; agora para em 500 antes da chamada paga. Nenhuma tela faz isso. E `text` que não seja texto, contra o contrato da
+ElevenLabs, era repassado; agora é resposta ilegível, 500.
+
+**O que o Codex pegou:** a limpeza da chave comparava com o valor configurado, mas o cabeçalho sai aparado. Chave colada
+com quebra de linha no fim escaparia no eco do erro. Corrigido com teste.
+
+**Gate de IA paga.** Ele acha a edge pelo texto do `index.ts`; com a URL no módulo, a edge âncora sumiria da lista. O
+detector ganhou `transcreverAudio(`.
+
+**Apagar na ElevenLabs: decisão do founder, nada implementado.** Lido em 2026-12-27 na documentação oficial:
+
+- existe `DELETE /v1/speech-to-text/transcripts/{transcription_id}`
+  (<https://elevenlabs.io/docs/api-reference/speech-to-text/delete>);
+- o `transcription_id` vem na resposta da própria transcrição, mas é opcional e pode vir nulo
+  (<https://elevenlabs.io/docs/api-reference/speech-to-text/convert>);
+- **não está escrito se o áudio sai junto.** A página de retenção zero fala em remover "audio and text", mas de gerações em
+  geral, e avisa que registros de depuração e moderação podem ficar
+  (<https://elevenlabs.io/docs/resources/zero-retention-mode>);
+- não guardar nada (`enable_logging=false`) é só do plano Enterprise.
+
+Recomendação: o agente apaga cada transcrição logo depois de gravar o texto, na F1.6. Transcrição sem id não dá para
+apagar por aqui: contar, não calar.

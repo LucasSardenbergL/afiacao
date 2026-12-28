@@ -4,7 +4,8 @@
 #   M · motor REAL: fechado pula só a Sayerlack; aberto compra os dois; pendente de sábado some, aprovado fica;
 #   L · compra evitada por suspensão não conta a Sayerlack na janela; R · o reenvio automático espera o recálculo;
 #   O · gerador REAL de oportunidade: a mesma regra;
-#   e as sabotagens, uma por vez, com controle.
+#   e as sabotagens, uma por vez, com controle;
+#   T · a 20261227230000 por cima: a mesma janela para TODOS os fornecedores da OBEN.
 # Schema da prod (snapshot). A hora é a única coisa trocada: um embrulho troca o now() pela hora do teste e chama a função real.
 #
 # Rodar: bash db/test-sayerlack-portal-fechado.sh > log 2>&1; echo $?     (HARNESS_LC=C|pt_BR.UTF-8)
@@ -18,6 +19,7 @@ export LC_ALL=C LANG=C
 M="$REPO_ROOT/supabase/migrations"
 SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
 MIG="$M/20261227200000_reposicao_sayerlack_portal_fechado.sql"
+MIG_TODOS="$M/20261227230000_reposicao_fim_de_semana_sem_compra.sql"
 MIG_ANTES="$M/20261226040000_reposicao_bloqueio_item_em_envio.sql"
 MIG_OPORT="$M/20261224130000_oportunidade_gatilho_recesso_e_evento_com_sku.sql"
 MIG_TRAVAS="$M/20261223210000_oportunidade_travas_embalagem_e_prazo.sql"
@@ -25,7 +27,7 @@ MIG_RETRY="$M/20261224235500_reposicao_falha_recomprada_saidas.sql"
 MIG_RECOMPRADA="$M/20261226040000_reposicao_bloqueio_item_em_envio.sql"
 MIG_PILOTO="$M/20261206180000_tint_politica_wp_pre_piloto.sql"
 JANELA_TS="$REPO_ROOT/supabase/functions/disparar-pedidos-aprovados/janela-portal.ts"
-TOTAL_ESPERADO=34
+TOTAL_ESPERADO=52
 
 # shellcheck disable=SC1091  # helper versionado ao lado
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -221,7 +223,7 @@ eq R3 "aprovado que nunca falhou não espera" "$(caso R3)" "900"
 eq R4 "nenhum cálculo registrado: não trava" "$(caso R4)" "900"
 sabota sayerlack_retry_orfaos "AND NOT (status = 'falha_envio'" "AND NOT (false"; eq S9 "sem a espera: sai antes do recálculo" "$(caso R1)" "900"; restaura sayerlack_retry_orfaos
 eq S9c "controle: restaurado, espera" "$(caso R1)" "ninguem"
-mutada() { python3 - "$MIG" "$TMPD/mut.sql" "$1" "$2" <<'PY'
+mutada() { python3 - "${3:-$MIG}" "$TMPD/mut.sql" "$1" "$2" <<'PY'
 import sys
 o,d,a,b=sys.argv[1:]; t=open(o,encoding='utf-8').read()
 if t.count(a)!=1: sys.exit('INFRA: trecho da mutação aparece %d vezes'%t.count(a))
@@ -230,6 +232,32 @@ PY
 aplica "$TMPD/mut.sql"; }
 eq S6 "janela começando às 13h: a PÓS aborta" "$(mutada "extract(hour FROM sp.t) >= 12" "extract(hour FROM sp.t) >= 13")" "POS-PF3 FALHOU"
 eq S7 "janela em UTC: a PÓS aborta" "$(mutada "p_momento AT TIME ZONE 'America/Sao_Paulo' AS t" "p_momento AT TIME ZONE 'UTC' AS t")" "POS-PF3 FALHOU"
+
+echo "── todos os fornecedores (20261227230000) ──"
+JAN=reposicao_portal_fechado_para
+eq T1 "aplica" "$(aplica "$MIG_TODOS")" "APLICOU"
+eq T2 "aplica de novo" "$(aplica "$MIG_TODOS")" "APLICOU"
+eq T3 "anon não executa; authenticated e service_role sim" "$(P -Atc "SELECT string_agg(has_function_privilege(r,'public.$JAN(text,text,timestamptz)','EXECUTE')::text,' ' ORDER BY r) FROM unnest(ARRAY['anon','authenticated','service_role']) r")" "false true true"
+P -Atc "SELECT public.$JAN('OBEN','MIRKA BRASIL LTDA', h::timestamptz) FROM ($GRADE) q(h) ORDER BY h" | sed 's/^t$/true/;s/^f$/false/' > "$TMPD/todos.txt"
+eq T4 "a janela do outro fornecedor = a do disparo da Sayerlack, em todos os instantes" "$(wc -l < "$TMPD/todos.txt" | tr -d ' ') $(cmp "$TMPD/todos.txt" "$TMPD/ts.txt" >/dev/null 2>&1 && echo iguais || echo diferem)" "650 iguais"
+eq T5 "outra empresa e NULL: nunca pausado" "$(P -Atc "SELECT string_agg(public.$JAN(e,f,m::timestamptz)::text,' ' ORDER BY n) FROM (VALUES (1,'COLACOR','MIRKA BRASIL LTDA','2026-12-27 12:00-03'),(2,'OBEN',NULL,'2026-12-27 12:00-03'),(3,NULL,'MIRKA BRASIL LTDA','2026-12-27 12:00-03'),(4,'OBEN','MIRKA BRASIL LTDA',NULL)) v(n,e,f,m)")" "false false false false"
+embrulha
+eq T6 "domingo: ninguém, nem cabeçalho vazio" "$(caso M1)" "S=0 M=0 cab=0"
+eq T7 "terça: os dois" "$(caso M2)" "S=14 M=14 cab=2"
+eq T8 "sábado: 11:15 os dois, 13:15 os pendentes saem" "$(caso M4 | tr '\n' '|')" "S=14 M=14 cab=2|S=0 M=0 cab=0|"
+eq T9 "sábado: os aprovados de manhã ficam" "$(caso M5)" "S=14 M=14 cab=2"
+eq T10 "fim de semana inteiro: segunda 06:15 volta com a necessidade cheia" "$(caso M8)" "S=14 M=14 cab=2"
+eq T11 "a rodada de domingo se registra, com zero" "$(caso M7)" "0 0"
+eq T12 "oportunidade no domingo: ninguém" "$(caso O1)" "S=0 M=0 cab=0"
+eq T13 "oportunidade na terça: os dois" "$(caso O2)" "S=30 M=30 cab=2"
+eq T14 "domingo: a suspensão não conta compra evitada de ninguém" "$(caso L1)" "nada"
+desembrulha
+eq T15 "o reenvio da Sayerlack segue como era: espera, e depois do recálculo sai" "$(caso R1) $(caso R2)" "ninguem 900"
+eq T16 "sabotagem: voltar a olhar só a Sayerlack, a PÓS aborta" "$(mutada "p_fornecedor_nome IS NOT NULL" "p_fornecedor_nome ILIKE '%SAYERLACK%'" "$MIG_TODOS")" "POS-FS2 FALHOU"
+eq T17 "sabotagem: segunda abrindo às 7h, a PÓS aborta" "$(mutada "extract(hour FROM sp.t) < 6" "extract(hour FROM sp.t) < 7" "$MIG_TODOS")" "POS-FS2 FALHOU"
+P -q -c "CREATE OR REPLACE FUNCTION public.$JAN(p_empresa text, p_fornecedor_nome text, p_momento timestamptz) RETURNS boolean LANGUAGE sql STABLE AS 'SELECT false'" >/dev/null
+eq T18 "janela de outra sessão em prod: a PRE aborta" "$(aplica "$MIG_TODOS")" "PRE FALHOU"
+
 P -q -c "CREATE OR REPLACE FUNCTION public.$MOT(p_empresa text DEFAULT 'OBEN'::text, p_data_ciclo date DEFAULT ((now() AT TIME ZONE 'America/Sao_Paulo'::text))::date) RETURNS TABLE(pedidos_gerados integer, skus_incluidos integer, valor_total_ciclo numeric, bloqueados integer) LANGUAGE sql AS 'SELECT 0,0,0::numeric,0'" >/dev/null
 eq S8 "motor de outra sessão em prod: a PRE aborta" "$(aplica "$MIG")" "PRE FALHOU"
 

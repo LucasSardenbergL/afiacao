@@ -71,7 +71,7 @@ export class TetoTitulosExcedido extends FalhaLeituraCritica {
 
 export type TabelaTitulos = "fin_contas_receber" | "fin_contas_pagar";
 /** v1.18: o extrato sem título (Onda B) usa o MESMO keyset + teto dos títulos. */
-type TabelaLeituraDRE = TabelaTitulos | "fin_movimentacoes";
+type TabelaLeituraDRE = TabelaTitulos | "fin_movimentacoes" | "fin_dividas" | "fin_divida_parcelas";
 type Linha = Record<string, unknown>;
 
 /**

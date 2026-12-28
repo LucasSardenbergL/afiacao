@@ -84,6 +84,12 @@ describe('resumoSyncRecalc — toast do botão "Sincronizar e recalcular"', () =
     expect(r.message).toMatch(/0 pedidos/);
   });
 
+  it('0 pedidos no fim de semana → diz que as compras estão pausadas; com pedido ou falha, o texto é o de sempre', () => {
+    expect(resumoSyncRecalc(true, true, { ok: true, pedidos: 0 }, true).message).toMatch(/pausadas no fim de semana/);
+    expect(resumoSyncRecalc(true, true, { ok: true, pedidos: 2 }, true).message).toMatch(/2 pedidos/);
+    expect(resumoSyncRecalc(true, true, { ok: false, pedidos: 0 }, true).tone).toBe('warning');
+  });
+
   it('sync ok mas recálculo falhou → warning, manda usar Recalcular', () => {
     const r = resumoSyncRecalc(true, true, { ok: false, pedidos: 0 });
     expect(r.tone).toBe('warning');
