@@ -38,7 +38,9 @@ function escolher(sku: string, cliqueFalha = false): Promise<Escolha> {
     },
     keyboard: { press: async (t: string) => void teclas.push(t) },
   };
-  const rodar = new Function('page', 'item', `return (async () => { ${fonte.slice(ini, fim)} return escolha; })();`);
+  // O trecho vive num template literal da edge: a barra dupla do arquivo chega ao navegador como uma só.
+  const trecho = fonte.slice(ini, fim).replace(/\\\\/g, '\\');
+  const rodar = new Function('page', 'item', `return (async () => { ${trecho} return escolha; })();`);
   return rodar(page, { sku_portal: sku }) as Promise<Escolha>;
 }
 
