@@ -11,6 +11,7 @@ import {
   Calendar, AlertTriangle, Receipt
 } from 'lucide-react';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
+import { anosDoSeletor } from '@/lib/financeiro/anos-seletor';
 
 const fmt = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const fmtCompact = (v: number) => {
@@ -86,7 +87,7 @@ const FinanceiroTributario = () => {
         <Select value={String(ano)} onValueChange={v => setAno(Number(v))}>
           <SelectTrigger className="w-[100px]"><Calendar className="w-4 h-4 mr-2" /><SelectValue /></SelectTrigger>
           <SelectContent>
-            {[2025, 2026].map(y => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}
+            {anosDoSeletor(2025).map(y => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}
           </SelectContent>
         </Select>
       </div>

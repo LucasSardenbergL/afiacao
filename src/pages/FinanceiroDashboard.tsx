@@ -24,6 +24,7 @@ import { ConcentracaoTab } from '@/components/financeiro/dashboard/ConcentracaoT
 import { useAuth } from '@/contexts/AuthContext';
 import { totaisReceber, totaisPagar } from '@/lib/financeiro/totais-contas';
 import { BAIXA_OMIE_LIST } from '@/lib/financeiro/procedencia-baixa';
+import { anosDoSeletor } from '@/lib/financeiro/anos-seletor';
 
 const today = new Date();
 const sixMonthsAgo = new Date(today.getFullYear(), today.getMonth() - 6, 1);
@@ -264,7 +265,7 @@ const FinanceiroDashboard = ({ embedded = false }: { embedded?: boolean } = {}) 
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {[2024, 2025, 2026].map(y => (
+                {anosDoSeletor(2024).map(y => (
                   <SelectItem key={y} value={String(y)}>{y}</SelectItem>
                 ))}
               </SelectContent>

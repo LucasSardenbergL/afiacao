@@ -12,6 +12,7 @@ import {
   ArrowDownCircle, ArrowUpCircle
 } from 'lucide-react';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
+import { anosDoSeletor } from '@/lib/financeiro/anos-seletor';
 
 const fmt = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const fmtCompact = (v: number) => {
@@ -176,7 +177,7 @@ const FinanceiroAnalytics = () => {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {[2024, 2025, 2026].map(y => (
+                {anosDoSeletor(2024).map(y => (
                   <SelectItem key={y} value={String(y)}>{y}</SelectItem>
                 ))}
               </SelectContent>
