@@ -150,6 +150,24 @@ function agg(
   return out;
 }
 
+const COMPONENTE_JUROS = 'juros_parcelas_divida';
+
+/**
+ * Juros que o motor (v1.37) separou das parcelas de empréstimo e pôs em `despesas_financeiras`. A categoria
+ * do Omie continua `fora_dre` no mapa, então o drill por categoria não os enxerga: lê do próprio snapshot.
+ */
+export function jurosSeparadosNoDRE(
+  rows: ReadonlyArray<{ mes: number; detalhamento?: { parcelas_divida?: { juros: number } } }>,
+  mesesFechados: readonly number[],
+): number {
+  let total = 0;
+  for (const r of rows) {
+    if (!mesesFechados.includes(r.mes)) continue;
+    total += r.detalhamento?.parcelas_divida?.juros ?? 0; // snapshot anterior à v1.37 não separava: nada a somar
+  }
+  return round2(total);
+}
+
 export function drillLinha(input: {
   dreLinha: string;
   regime: 'simples' | 'presumido';
@@ -160,6 +178,8 @@ export function drillLinha(input: {
   realizadoSnapshot: number;
   forecastRestante: number;
   varianciaAnual: number | null;
+  /** De `jurosSeparadosNoDRE`; só entra em `despesas_financeiras`. */
+  jurosSeparados?: { ano: number; anoAnterior: number };
   limiteResiduoAbs?: number; // default 10000
   limiteResiduoPercOk?: number; // default 0.05
   limiteResiduoPercDiag?: number; // default 0.20
@@ -225,6 +245,12 @@ export function drillLinha(input: {
   const fechadosSet = new Set(mesesFechados);
   const aggAno = agg(rowsAno, fechadosSet, codigosAlvo, dreLinha);
   const aggAnt = agg(rowsAnoAnterior, fechadosSet, codigosAlvo, dreLinha);
+  if (dreLinha === 'despesas_financeiras' && input.jurosSeparados) {
+    const entrada = (soma: number): AggEntry => ({ soma, descMaxMes: 'Juros de parcelas de empréstimo (Endividamento)', maxMes: 12 });
+    const { ano, anoAnterior } = input.jurosSeparados;
+    if (ano !== 0) aggAno.set(COMPONENTE_JUROS, entrada(ano));
+    if (anoAnterior !== 0) aggAnt.set(COMPONENTE_JUROS, entrada(anoAnterior));
+  }
 
   let somaBrutaAno = 0;
   for (const e of aggAno.values()) somaBrutaAno += e.soma;

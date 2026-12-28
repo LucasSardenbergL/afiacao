@@ -121,6 +121,8 @@ export interface FinDRE {
     receitas: Record<string, number>;
     despesas: Record<string, number>;
     categorias_nao_mapeadas?: string[];
+    /** v1.37 — juros separados das parcelas de empréstimo pelo Endividamento (já em despesas_financeiras). */
+    parcelas_divida?: { juros: number };
     // Onda 3a — sub-linhas de imposto regime-aware + confiança + flag de caixa estimado
     impostos?: Partial<Record<'ded_icms' | 'ded_iss' | 'ded_pis' | 'ded_cofins' | 'ded_ipi' | 'das' | 'irpj' | 'csll', number>>;
     regime_tributario?: 'simples' | 'presumido';
