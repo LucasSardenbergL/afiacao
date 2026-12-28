@@ -35,7 +35,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "elevenlabs-scribe-token": "b2aade1fe56a14d70f0767e3abfe54ad3fed0608cedf22c76db74f569f2c23d9",
   "elevenlabs-transcribe": "c61046b0523d8e2196fd8eda02e4238040180b1a14be68aab4ca5135fbcbb0e0",
   "email-crs-ajuste-lote": "f4654e7aebccaf73384b2a65ae1c1cb465750ffb4b0cd9c0e891cfbb9aaa49a8",
-  "enviar-pedido-portal-sayerlack": "9167720802d133d88259dbc7dc686a26c12eee15b0518f97755e39a988cac2f5",
+  "enviar-pedido-portal-sayerlack": "0522e75cf019b6f5ef4e8b5111789d6586ffee3ea82667fe288f3c0d38ceab71",
   "enviar-push": "38302707026818b24e43f4936dea80f7648c68b2c1351385c7ddd5e396bdd9d5",
   "extrair-sinais-ligacao": "eca9cc25b742126263e301466bf289f9fb97a04d8e127ef5bdd585a74f36e641",
   "fin-cashflow-engine": "a00d1db226c5ed2723baca55d181926ca0eab7491b59ebfc6b25e0eb99611232",
