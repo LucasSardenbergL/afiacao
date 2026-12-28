@@ -35,7 +35,7 @@ import { PedidoSugerido } from '@/components/reposicao/pedidos/types';
 import { RecebeEmCalendario } from '@/components/reposicao/pedidos/RecebeEmCalendario';
 import { EMPRESA, edgeSyncOk, formatBRL, frescorEstoque, interpretarRespostaDisparo, particionarCicloHoje, pedidosVisiveis, contarSuprimidosPorMotivo, resumoSyncRecalc, selecionarUltimoRunSuprimido, type RespostaDisparo } from '@/components/reposicao/pedidos/shared';
 import { StatusCiclo } from '@/components/reposicao/pedidos/StatusCiclo';
-import { comprasPausadas, portalSayerlackFechado } from '@/components/reposicao/pedidos/ciclo-agenda';
+import { comprasPausadas, soSayerlackNoCalculo, portalSayerlackFechado } from '@/components/reposicao/pedidos/ciclo-agenda';
 import { ContadoresPendencias } from '@/components/reposicao/pedidos/ContadoresPendencias';
 import { montarContadores, type ChaveContador, type Leitura } from '@/components/reposicao/pedidos/contadores';
 import { usePainelPortal } from '@/components/reposicao/pedidos/usePainelPortal';
@@ -1216,7 +1216,9 @@ export default function AdminReposicaoPedidos() {
               ) : ativos.length === 0 ? (
                 <div className="text-center py-12 text-muted-foreground">
                   {ultimoCalculo.estado === 'ok' && comprasPausadas(ultimoCalculo.valor)
-                    ? 'Compras pausadas no fim de semana (sábado 12h a segunda 6h): o último cálculo não sugeriu nada para nenhum fornecedor.'
+                    ? 'Compras pausadas no fim de semana (até segunda 6h): o último cálculo não sugeriu nada para nenhum fornecedor.'
+                    : ultimoCalculo.estado === 'ok' && soSayerlackNoCalculo(ultimoCalculo.valor)
+                    ? 'No sábado só a Sayerlack recebe sugestão, até 12h, e o último cálculo não sugeriu nada dela. Os outros fornecedores voltam na segunda.'
                     : historico.length > 0
                     ? 'Nenhum pedido ativo hoje — veja o Histórico de hoje abaixo.'
                     : 'Nenhum pedido gerado para o ciclo de hoje. Use "Sincronizar e recalcular" para criar.'}

@@ -53,6 +53,8 @@ export interface RespostaDisparo {
   falhas?: number | null;
   aguardando_portal_sayerlack?: number | null;
   portal_fechado?: number | null;
+  // Edge v1.27+: fora a Sayerlack, fornecedor não atende de sábado 0h a segunda 6h.
+  fim_de_semana?: number | null;
   portal_recusa_definitiva?: number | null;
   // Edge v1.18+: desfechos que antes só iam para o log. Bundle velho não manda → undefined.
   nao_disparados?: number | null;
@@ -147,6 +149,12 @@ export function interpretarRespostaDisparo(
     return {
       tone: 'warning',
       message: `Pedido #${pedidoId}: portal Sayerlack fora do ar (sábado 12h → segunda 6h). Nada foi enviado — dispare de novo a partir de segunda 06:00`,
+    };
+  }
+  if ((data?.fim_de_semana ?? 0) > 0) {
+    return {
+      tone: 'warning',
+      message: `Pedido #${pedidoId}: o fornecedor não atende no fim de semana. Nada foi enviado e o pedido segue aprovado — dispare de novo a partir de segunda 06:00`,
     };
   }
   // Recusa definitiva do portal (edge v1.7, #3169): nada foi enviado nem reaberto.

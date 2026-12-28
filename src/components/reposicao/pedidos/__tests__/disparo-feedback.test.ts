@@ -60,6 +60,12 @@ describe('interpretarRespostaDisparo', () => {
     expect(r.tone).toBe('warning');
     expect(r.message).toContain('fora do ar');
   });
+
+  it('fim_de_semana → warning (não conta como disparado), mesmo somado em nao_disparados', () => {
+    const r = interpretarRespostaDisparo({ disparados: 0, fim_de_semana: 1, nao_disparados: 1, falhas: 0 }, 7);
+    expect(r.tone).toBe('warning');
+    expect(r.message).toContain('não atende no fim de semana');
+  });
 });
 
 // Revisão 2026-12-19 (Codex): a edge v1.18 passa a devolver os dois desfechos que antes só iam ao log.

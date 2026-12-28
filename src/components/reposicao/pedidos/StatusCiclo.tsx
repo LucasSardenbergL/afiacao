@@ -1,7 +1,7 @@
 import { format, isSameDay } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { CalendarClock, Calculator, Store } from 'lucide-react';
-import { proximaRodadaMotor, rodadaNaoRegistrada, portalSayerlackFechado, reaberturaPortal, comprasPausadas } from './ciclo-agenda';
+import { proximaRodadaMotor, rodadaNaoRegistrada, portalSayerlackFechado, reaberturaPortal, comprasPausadas, soSayerlackNoCalculo, sabadoSoSayerlack } from './ciclo-agenda';
 import type { Leitura } from './contadores';
 
 const hhmm = (d: Date) => format(d, 'HH:mm', { locale: ptBR });
@@ -28,6 +28,8 @@ export function StatusCiclo({ ultimoCalculo, agora }: { ultimoCalculo: Leitura<s
   const reabre = reaberturaPortal(agora);
   const iso = ultimoCalculo.estado === 'ok' ? ultimoCalculo.valor : null;
   const pausadas = comprasPausadas(iso);
+  const soSayerlack = soSayerlackNoCalculo(iso);
+  const sabadoCedo = sabadoSoSayerlack(agora);
   const volta = reabre ? proximaRodadaMotor(reabre) : null;
 
   return (
@@ -48,13 +50,14 @@ export function StatusCiclo({ ultimoCalculo, agora }: { ultimoCalculo: Leitura<s
         Próxima rodada automática: {isSameDay(proxima, agora) ? hhmm(proxima) : `amanhã ${hhmm(proxima)}`}
         {naoRegistrada ? ` · a das ${hhmm(naoRegistrada)} não registrou` : ''}
       </span>
-      <span className={`${ITEM} ${fechado || pausadas ? 'text-status-warning' : 'text-muted-foreground'}`} data-testid="status-ciclo-portal">
+      <span className={`${ITEM} ${fechado || pausadas || soSayerlack || sabadoCedo ? 'text-status-warning' : 'text-muted-foreground'}`} data-testid="status-ciclo-portal">
         <Store className="h-3.5 w-3.5" aria-hidden />
         {fechado
           ? pausadas
             ? `Compras pausadas no fim de semana — novo cálculo ${volta ? format(volta, "EEE HH:mm", { locale: ptBR }) : 'na segunda'}`
             : `Portal Sayerlack fechado${reabre ? ` até ${format(reabre, "EEE HH:mm", { locale: ptBR })}` : ''} — sem sugestão nova`
-          : pausadas ? 'Compras voltam no próximo cálculo'
+          : sabadoCedo ? 'Sábado: só a Sayerlack, até 12h — os outros fornecedores voltam na segunda'
+          : pausadas || soSayerlack ? 'Compras voltam no próximo cálculo'
           : 'Portal Sayerlack aberto'}
       </span>
     </div>

@@ -121,4 +121,8 @@ lista de reservados vazia (já em voo, ou recomprado depois da última pergunta)
 a trava da recompra é refeita e o desfecho é `recomprado_em_outro_pedido` ou `nao_disparado`, sem gravar nada. O pré-claim perdido
 segue o mesmo caminho. Se outro disparo reservou primeiro, o envio está em curso: `aguardando_portal_sayerlack`, sem e-mail de problema
 e sem gravar (gravar renovava o relógio do watchdog). Funciona com a edge do portal nova ou anterior.
+
+`v1.27-fim-de-semana-so-sayerlack` (2026-12-27, pedido do founder): fora a Sayerlack, nenhum fornecedor atende no fim de semana. Pedido
+da OBEN de outro fornecedor não sai de sábado 0h a segunda 6h: `fim_de_semana`, sem gravar nada, e o pedido segue aprovado. Não há
+reenvio automático; quem dispara na segunda é o founder. Também somado em `nao_disparados`, para a tela anterior avisar.
 ```
