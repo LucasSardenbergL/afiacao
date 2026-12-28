@@ -26,6 +26,7 @@ import {
   Eye, RotateCcw, Plus, History, ShieldCheck, AlertTriangle,
   type LucideIcon,
 } from 'lucide-react';
+import { anosDoSeletor } from '@/lib/financeiro/anos-seletor';
 
 const mesesNome = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 
@@ -198,7 +199,7 @@ const FinanceiroFechamento = () => {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {[2024, 2025, 2026].map(y => (
+              {anosDoSeletor(2024).map(y => (
                 <SelectItem key={y} value={String(y)}>{y}</SelectItem>
               ))}
             </SelectContent>
