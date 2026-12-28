@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PROVA — o mínimo forçado desconta o que já está na fila (20261228000000_reposicao_minimo_forcado_desconta_fila.sql):
+# PROVA — o mínimo forçado desconta o que já está na fila (20261228030000_reposicao_minimo_forcado_desconta_fila.sql):
 #   F · o item: fila cheia, parcial, falta de verdade, já despachado, recusado, em envio, incerto, sem mínimo;
 #   G · embalagens do grupo, com e sem troca, e a decisão dos concentrados (WP);
 #   C · código substituído: abate, compra o resto, já despachado, já vendido, substituição não aplicada;
@@ -16,7 +16,7 @@ HARNESS_LC="${HARNESS_LC:-C}"
 export LC_ALL=C LANG=C
 M="$REPO_ROOT/supabase/migrations"
 SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
-MIG="$M/20261228000000_reposicao_minimo_forcado_desconta_fila.sql"
+MIG="$M/20261228030000_reposicao_minimo_forcado_desconta_fila.sql"
 MIG_ANTES="$M/20261227200000_reposicao_sayerlack_portal_fechado.sql"
 MIG_BLOQUEIO="$M/20261226040000_reposicao_bloqueio_item_em_envio.sql"
 MIG_OPORT="$M/20261224130000_oportunidade_gatilho_recesso_e_evento_com_sku.sql"
@@ -24,7 +24,7 @@ MIG_TRAVAS="$M/20261223210000_oportunidade_travas_embalagem_e_prazo.sql"
 MIG_RETRY="$M/20261224235500_reposicao_falha_recomprada_saidas.sql"
 MIG_PILOTO="$M/20261206180000_tint_politica_wp_pre_piloto.sql"
 MOT=gerar_pedidos_sugeridos_ciclo
-TOTAL_ESPERADO=43
+TOTAL_ESPERADO=50
 
 # shellcheck disable=SC1091  # helper versionado ao lado
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -171,8 +171,16 @@ echo "── antes da migration: a brecha existe (senão a prova não mede nada)
 eq A1 "o mínimo inteiro de novo com 6 na fila; o resto como hoje" "$(lista)" "F1=1x6 F2=1x6 F3=1x6 F4=1x12 F5=1x6 F6=1x6 F7=1x6 F8=1x6 F9=nada F10=nada F11=1x4 F12=1x6 F13=1x6 G1=3x6 G2=4x2 G3=3x6 G4=3x6 C1=6x6 C2=6x12 C3=6x6 C4=6x6 C5=6x12 C6=6x6 C7=6x6 C8=6x6"
 
 echo "── a migration real ──"
+# A janela de compras tem migration própria (prod: sábado inteiro, menos a Sayerlack). Esta não pode devolvê-la à regra velha.
+jan_md5() { P -tA -c "SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.reposicao_portal_fechado_para(text, text, timestamptz)')"; }
+awk '/^CREATE OR REPLACE FUNCTION public.reposicao_portal_fechado_para/{p=1} p{print} p&&/^\$function\$;/{exit}' "$MIG_ANTES" > "$TMPD/jan-velha.sql"
+sed "s/AND p_fornecedor_nome ILIKE '%SAYERLACK%'/AND p_fornecedor_nome IS NOT NULL/" "$TMPD/jan-velha.sql" > "$TMPD/jan-nova.sql"
+P -q -f "$TMPD/jan-nova.sql" >/dev/null; JAN_NOVA="$(jan_md5)"
 eq P1 "aplica" "$(aplica "$MIG")" "APLICOU"
+eq J1 "a janela nova continua igual depois da primeira aplicação" "$(jan_md5)" "$JAN_NOVA"
 eq P2 "aplica de novo" "$(aplica "$MIG")" "APLICOU"
+eq J2 "e depois da segunda" "$(jan_md5)" "$JAN_NOVA"
+P -q -f "$TMPD/jan-velha.sql" >/dev/null   # os casos abaixo não podem depender do dia da semana
 
 echo "── depois ──"
 eq F1 "precisa de 4, 6 na fila, mínimo 6: compra 4" "$(caso F1)" "1x4"
@@ -230,6 +238,22 @@ so_funcao "$MIG" "$MOT" > "$TMPD/f.sql"; P -q -f "$TMPD/f.sql" >/dev/null
 eq S11 "controle: restaurado" "$(caso F1) $(caso G1) $(caso C1) $(caso C2) $(caso G3)" "1x4 3x4 nada 6x6 4x1"
 sed "s/COALESCE(ge.fila_grupo, et.na_fila, 0) AS fila_propria,/COALESCE(et.na_fila, 0) AS fila_propria,/" "$MIG" > "$TMPD/mut.sql"
 eq S12 "migration com o motor sem a fila do grupo: a PÓS aborta" "$(aplica "$TMPD/mut.sql")" "POS-MF1 FALHOU"
+
+P -q -f "$TMPD/jan-nova.sql" >/dev/null
+cat "$MIG" "$TMPD/jan-velha.sql" > "$TMPD/mut.sql"; aplica "$TMPD/mut.sql" >/dev/null
+eq J3 "sabotagem: com a janela velha na cauda, J2 ficaria vermelho" "$([ "$(jan_md5)" = "$JAN_NOVA" ] && echo intacta || echo desfeita)" "desfeita"
+P -q -c "DO \$x\$ BEGIN EXECUTE replace(pg_get_functiondef('public.reposicao_skus_em_envio(text)'::regprocedure), 'AS \$function\$', 'AS \$function\$ /* outra sessao */'); END \$x\$;" >/dev/null
+eq J4 "itens em envio de outra sessão: a PRE aborta" "$(aplica "$MIG")" "PRE FALHOU"
+P -q -c "DO \$x\$ BEGIN EXECUTE replace(pg_get_functiondef('public.reposicao_skus_em_envio(text)'::regprocedure), ' /* outra sessao */', ''); END \$x\$;" >/dev/null
+P -q -c "ALTER FUNCTION public.reposicao_skus_em_envio(text) SECURITY DEFINER" >/dev/null
+eq J5 "só o modo de segurança mudou: a PRE aborta" "$(aplica "$MIG")" "PRE FALHOU"
+P -q -c "ALTER FUNCTION public.reposicao_skus_em_envio(text) SECURITY INVOKER" >/dev/null
+P -q -c "ALTER FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) RENAME TO janela_fora" >/dev/null
+aplica "$MIG" >/dev/null || true
+eq J6 "sem a janela: a PRE aborta por ela" "$(grep -oE 'PRE FALHOU: falta reposicao_portal_fechado_para' "$TMPD/ap.out" | head -1)" "PRE FALHOU: falta reposicao_portal_fechado_para"
+P -q -c "ALTER FUNCTION public.janela_fora(text, text, timestamptz) RENAME TO reposicao_portal_fechado_para" >/dev/null
+eq J7 "controle: tudo de volta, a migration aplica" "$(aplica "$MIG")" "APLICOU"
+
 P -q -c "CREATE OR REPLACE FUNCTION public.$MOT(p_empresa text DEFAULT 'OBEN'::text, p_data_ciclo date DEFAULT ((now() AT TIME ZONE 'America/Sao_Paulo'::text))::date) RETURNS TABLE(pedidos_gerados integer, skus_incluidos integer, valor_total_ciclo numeric, bloqueados integer) LANGUAGE sql AS 'SELECT 0,0,0::numeric,0'" >/dev/null
 eq S13 "motor de outra sessão: a PRE aborta" "$(aplica "$MIG")" "PRE FALHOU"
 

@@ -3,7 +3,7 @@
 --
 -- O guard src/lib/reposicao/__tests__/embalagem-motor-paridade.test.ts exige que este arquivo, do CREATE OR
 -- REPLACE até o FIM, seja IGUAL ao trecho da ÚLTIMA migration que recria a função (a que vence em prod).
--- Desde 2026-12-27 essa migration é a 20261228000000_reposicao_minimo_forcado_desconta_fila.sql (o mínimo forçado desconta a fila);
+-- Desde 2026-12-27 essa migration é a 20261228030000_reposicao_minimo_forcado_desconta_fila.sql (o mínimo forçado desconta a fila);
 -- antes, a 20261227200000_reposicao_sayerlack_portal_fechado.sql (Sayerlack sem sugestão com o portal
 -- fechado); antes, a 20261226040000 (nada novo do item em envio no portal); antes, a 20261226010000_reposicao_motor_nota_recebida_nao_conta.sql (horizonte de 30 dias e
 -- chave já recebida fora da nota a caminho); antes, a 20261226000000 (pedido em falha que
@@ -24,6 +24,28 @@
 ALTER TABLE public.sku_embalagem_equivalencia
   ADD COLUMN IF NOT EXISTS unidades_omie_por_embalagem numeric
   CHECK (unidades_omie_por_embalagem IS NULL OR unidades_omie_por_embalagem > 0);
+
+-- A janela de compras fica AQUI, antes do motor, e só para as provas: não é a regra viva. É a antiga (só a Sayerlack), porque
+-- a de prod pausa todo fornecedor no fim de semana e, com now(), as provas mudariam de resultado conforme o dia.
+CREATE OR REPLACE FUNCTION public.reposicao_portal_fechado_para(p_empresa text, p_fornecedor_nome text, p_momento timestamptz)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $janela$
+  -- dow: 0 domingo · 1 segunda · 6 sábado. NULL em qualquer entrada = não bloqueia, como na edge.
+  SELECT COALESCE(p_empresa = 'OBEN' AND p_fornecedor_nome ILIKE '%SAYERLACK%'
+                  AND CASE extract(dow FROM sp.t) WHEN 0 THEN true
+                                                  WHEN 6 THEN extract(hour FROM sp.t) >= 12
+                                                  WHEN 1 THEN extract(hour FROM sp.t) < 6
+                                                  ELSE false END, false)
+    FROM (SELECT p_momento AT TIME ZONE 'America/Sao_Paulo' AS t) sp
+$janela$;
+REVOKE ALL ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) TO authenticated, service_role;
+COMMENT ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) IS
+  'true = o portal deste fornecedor está fora do ar no momento dado (Sayerlack: sábado 12:00 a segunda 06:00, SP), então os geradores não sugerem compra dele.';
+-- (delimitador próprio: várias provas cortam o motor no primeiro fim de função do arquivo)
 
 CREATE OR REPLACE FUNCTION public.gerar_pedidos_sugeridos_ciclo(p_empresa text DEFAULT 'OBEN'::text, p_data_ciclo date DEFAULT ((now() AT TIME ZONE 'America/Sao_Paulo'::text))::date)
  RETURNS TABLE(pedidos_gerados integer, skus_incluidos integer, valor_total_ciclo numeric, bloqueados integer)
@@ -1307,28 +1329,8 @@ BEGIN
 END
 $pos_bq$;
 
--- ── [PORTAL FECHADO] a janela, lida pelos dois geradores. Na cauda porque as provas irmãs carregam daqui para baixo.
--- Espelha portalSayerlackFechado (supabase/functions/disparar-pedidos-aprovados/janela-portal.ts); a prova compara hora a hora.
-CREATE OR REPLACE FUNCTION public.reposicao_portal_fechado_para(p_empresa text, p_fornecedor_nome text, p_momento timestamptz)
- RETURNS boolean
- LANGUAGE sql
- STABLE
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-  -- dow: 0 domingo · 1 segunda · 6 sábado. NULL em qualquer entrada = não bloqueia, como na edge.
-  SELECT COALESCE(p_empresa = 'OBEN' AND p_fornecedor_nome ILIKE '%SAYERLACK%'
-                  AND CASE extract(dow FROM sp.t) WHEN 0 THEN true
-                                                  WHEN 6 THEN extract(hour FROM sp.t) >= 12
-                                                  WHEN 1 THEN extract(hour FROM sp.t) < 6
-                                                  ELSE false END, false)
-    FROM (SELECT p_momento AT TIME ZONE 'America/Sao_Paulo' AS t) sp
-$function$;
-REVOKE ALL ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) TO authenticated, service_role;
-COMMENT ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) IS
-  'true = o portal deste fornecedor está fora do ar no momento dado (Sayerlack: sábado 12:00 a segunda 06:00, SP), então os geradores não sugerem compra dele.';
-
--- PÓS, autocontida: o motor consulta a janela no filtro único de cabeçalho e item, e a janela responde certo.
+-- PÓS da janela de compras: o motor a consulta no filtro único de cabeçalho e item, e o acesso dela está certo. A janela em
+-- si não é recriada aqui: ela tem migration própria, e recriá-la na cauda devolveria uma regra velha à produção.
 DO $pos_pf$
 DECLARE
   v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
@@ -1342,13 +1344,6 @@ BEGIN
      OR NOT has_function_privilege('authenticated', 'public.reposicao_portal_fechado_para(text, text, timestamptz)', 'EXECUTE')
      OR NOT has_function_privilege('service_role', 'public.reposicao_portal_fechado_para(text, text, timestamptz)', 'EXECUTE') THEN
     RAISE EXCEPTION 'POS-PF2 FALHOU: acesso errado em reposicao_portal_fechado_para';
-  END IF;
-  IF (SELECT string_agg(public.reposicao_portal_fechado_para(e.emp, e.forn, e.t::timestamptz)::text, ' ' ORDER BY e.n)
-        FROM (VALUES (1, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-26 11:59:59-03'), (2, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-26 12:00:00-03'),
-                     (3, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-28 05:59:59-03'), (4, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-28 06:00:00-03'),
-                     (5, 'OBEN', 'MIRKA BRASIL LTDA', '2026-12-27 12:00:00-03')) AS e(n, emp, forn, t))
-     IS DISTINCT FROM 'false true true false false' THEN
-    RAISE EXCEPTION 'POS-PF3 FALHOU: a janela do portal responde errado (libera fechado ou trava aberto)';
   END IF;
   RAISE NOTICE 'PORTAL-FECHADO-MOTOR-OK';
 END

@@ -7,6 +7,7 @@
 -- O que já foi ao Omie não abate do mínimo; pedido em envio ou incerto continua segurando o item inteiro.
 --
 -- Só o motor muda; o que vem depois dele é a cauda de apoio que toda versão do motor carrega, idêntica à que está em prod.
+-- A janela de compras (reposicao_portal_fechado_para) saiu da cauda: a regra dela mudou depois, em migration própria.
 -- Corpo = o vivo em prod (md5 de2e4a5b1ed38c421b3de0b7bcfbb7e9) + os trechos [MÍNIMO × FILA].
 -- Prova: db/test-minimo-forcado-fila.sh
 -- ============================================================================================================
@@ -26,6 +27,15 @@ DECLARE
 BEGIN
   IF v_md5 IS NULL OR v_md5 NOT IN ('de2e4a5b1ed38c421b3de0b7bcfbb7e9', 'e5a69d08edc903c02c86bd10b5b8e03e') THEN
     RAISE EXCEPTION 'PRE FALHOU: motor vivo (md5 %) não é o predecessor revisado nem este — reconcilie antes de aplicar', v_md5;
+  END IF;
+  -- A cauda recria esta função: se a viva mudou, recriá-la apagaria a mudança de outra pessoa.
+  -- Definição inteira, não só o corpo: modo de segurança e search_path também seriam desfeitos.
+  v_md5 := md5(pg_get_functiondef(to_regprocedure('public.reposicao_skus_em_envio(text)')));
+  IF v_md5 IS DISTINCT FROM '8abcb26f8665859702ad5d6b67f526b1' THEN
+    RAISE EXCEPTION 'PRE FALHOU: reposicao_skus_em_envio viva (md5 %) não é a que esta migration recria', v_md5;
+  END IF;
+  IF to_regprocedure('public.reposicao_portal_fechado_para(text, text, timestamptz)') IS NULL THEN
+    RAISE EXCEPTION 'PRE FALHOU: falta reposicao_portal_fechado_para, que o motor consulta';
   END IF;
 END
 $pre$;
@@ -1312,28 +1322,8 @@ BEGIN
 END
 $pos_bq$;
 
--- ── [PORTAL FECHADO] a janela, lida pelos dois geradores. Na cauda porque as provas irmãs carregam daqui para baixo.
--- Espelha portalSayerlackFechado (supabase/functions/disparar-pedidos-aprovados/janela-portal.ts); a prova compara hora a hora.
-CREATE OR REPLACE FUNCTION public.reposicao_portal_fechado_para(p_empresa text, p_fornecedor_nome text, p_momento timestamptz)
- RETURNS boolean
- LANGUAGE sql
- STABLE
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-  -- dow: 0 domingo · 1 segunda · 6 sábado. NULL em qualquer entrada = não bloqueia, como na edge.
-  SELECT COALESCE(p_empresa = 'OBEN' AND p_fornecedor_nome ILIKE '%SAYERLACK%'
-                  AND CASE extract(dow FROM sp.t) WHEN 0 THEN true
-                                                  WHEN 6 THEN extract(hour FROM sp.t) >= 12
-                                                  WHEN 1 THEN extract(hour FROM sp.t) < 6
-                                                  ELSE false END, false)
-    FROM (SELECT p_momento AT TIME ZONE 'America/Sao_Paulo' AS t) sp
-$function$;
-REVOKE ALL ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) TO authenticated, service_role;
-COMMENT ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) IS
-  'true = o portal deste fornecedor está fora do ar no momento dado (Sayerlack: sábado 12:00 a segunda 06:00, SP), então os geradores não sugerem compra dele.';
-
--- PÓS, autocontida: o motor consulta a janela no filtro único de cabeçalho e item, e a janela responde certo.
+-- PÓS da janela de compras: o motor a consulta no filtro único de cabeçalho e item, e o acesso dela está certo. A janela em
+-- si não é recriada aqui: ela tem migration própria, e recriá-la na cauda devolveria uma regra velha à produção.
 DO $pos_pf$
 DECLARE
   v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
@@ -1347,13 +1337,6 @@ BEGIN
      OR NOT has_function_privilege('authenticated', 'public.reposicao_portal_fechado_para(text, text, timestamptz)', 'EXECUTE')
      OR NOT has_function_privilege('service_role', 'public.reposicao_portal_fechado_para(text, text, timestamptz)', 'EXECUTE') THEN
     RAISE EXCEPTION 'POS-PF2 FALHOU: acesso errado em reposicao_portal_fechado_para';
-  END IF;
-  IF (SELECT string_agg(public.reposicao_portal_fechado_para(e.emp, e.forn, e.t::timestamptz)::text, ' ' ORDER BY e.n)
-        FROM (VALUES (1, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-26 11:59:59-03'), (2, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-26 12:00:00-03'),
-                     (3, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-28 05:59:59-03'), (4, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-28 06:00:00-03'),
-                     (5, 'OBEN', 'MIRKA BRASIL LTDA', '2026-12-27 12:00:00-03')) AS e(n, emp, forn, t))
-     IS DISTINCT FROM 'false true true false false' THEN
-    RAISE EXCEPTION 'POS-PF3 FALHOU: a janela do portal responde errado (libera fechado ou trava aberto)';
   END IF;
   RAISE NOTICE 'PORTAL-FECHADO-MOTOR-OK';
 END
