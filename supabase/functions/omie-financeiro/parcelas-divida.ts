@@ -17,11 +17,11 @@ import { type BancoTitulos, paginarComTeto } from "./titulos-dre.ts";
 export const CODIGOS_PARCELA_EMPRESTIMO: ReadonlySet<string> = new Set(["2.05.03"]);
 
 /** Vencimento do contrato × do Omie (feriado/fim de semana). Folga bem abaixo do passo mensal. */
-export const TOLERANCIA_VENCIMENTO_DIAS = 7;
+const TOLERANCIA_VENCIMENTO_DIAS = 7;
 
-export const CONTRATO_PARCELAS_DIVIDA = "parcelas-divida-v1";
+const CONTRATO_PARCELAS_DIVIDA = "parcelas-divida-v1";
 
-export type MotivoPendente =
+type MotivoPendente =
   | "sem_parcela_cadastrada"
   | "casamento_ambiguo"
   | "parcela_estimada"
