@@ -8,6 +8,7 @@ Registro consultável de **PRs/bugs/programas/auditorias já entregues** — a n
 
 | Arquivo | O que tem |
 | --- | --- |
+| [fim-de-semana-sem-sugestao-de-compra.md](fim-de-semana-sem-sugestao-de-compra.md) | Nenhum fornecedor da OBEN recebe sugestão de compra de sábado 12h a segunda 6h (migration 20261227230000) |
 | [preco-portal-item-sem-preco.md](preco-portal-item-sem-preco.md) | Item da Sayerlack sem preço busca o preço no portal, na condição padrão, com IPI e fator; leitura e envio se excluem no banco (migration 20261226233000) |
 | [recebimento-ligar-escrita-ob.md](recebimento-ligar-escrita-ob.md) | 2026-12-23, Recebimento · PR D (edge `omie-nfe-recebimento` v2.9, sem migration, sem Publish): liga a escrita no Omie só para a NF do piloto no armazém OB (trava por id, `NFS_COM_ESCRITA`); pré-requisitos com evidência e revisão do Fable |
 | [fiscal-fase0-medicao.md](fiscal-fase0-medicao.md) | 2026-12-12, Fase 0 da Auditoria Fiscal e de Margem (só medição, Oben): cobertura do espelho contra o CR (97,8% / 96,7%; maio/2026 em 75,7%, 99,6% depois do backfill de 2026-12-13), defeitos do sync, amostra de 104 XMLs (CST 00 e zero ST em 100%, 33 números inutilizados contados como venda), relatório exploratório (ICMS 31% em solventes internos: R$ 41,8 mil se o certo for 18%), template do contador (30 operações = 85% da receita), hipótese de crédito de ICMS dentro do CMC; veredito: sinal NÃO atingido (revisão Codex) |

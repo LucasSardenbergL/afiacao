@@ -89,11 +89,11 @@ export function reaberturaPortal(agora: Date): Date | null {
 }
 
 /**
- * true ⇔ o último cálculo rodou com o portal fechado, então o motor deixou a Sayerlack fora da lista
- * (`reposicao_portal_fechado_para`, 20261227200000). Olha a hora do CÁLCULO, não a de agora: no sábado entre 12:00 e a
- * rodada seguinte a sugestão ainda está lá, e na segunda ela só volta quando o motor rodar de novo.
+ * true ⇔ o último cálculo rodou no fim de semana de compras (a mesma janela do portal), então o motor não sugeriu compra de
+ * fornecedor nenhum (`reposicao_portal_fechado_para`, 20261227230000). Olha a hora do CÁLCULO, não a de agora: no sábado entre 12:00 e a
+ * rodada seguinte as sugestões ainda estão lá, e na segunda elas só voltam quando o motor rodar de novo.
  */
-export function sayerlackForaDaLista(ultimoCalculo: string | null): boolean {
+export function comprasPausadas(ultimoCalculo: string | null): boolean {
   const calc = ultimoCalculo ? Date.parse(ultimoCalculo) : NaN;
   return Number.isFinite(calc) && portalSayerlackFechado(new Date(calc));
 }
