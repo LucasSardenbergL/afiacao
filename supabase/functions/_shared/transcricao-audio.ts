@@ -7,6 +7,8 @@
 //
 // Nunca lança: rede, prazo estourado e resposta ilegível viram `falha`. Nada é registrado em log aqui.
 
+import { mensagemDeErro } from "./erro-mensagem.ts";
+
 const URL_TRANSCRICAO = "https://api.elevenlabs.io/v1/speech-to-text";
 const MODELO = "scribe_v2";
 const IDIOMA = "por";
@@ -73,6 +75,8 @@ export async function transcreverAudio(
     if (!texto.trim()) return { ok: false, falha: "vazio", texto, ...extras };
     return { ok: true, texto, ...extras };
   } catch (erro) {
-    return { ok: false, falha: "transporte", detalhe: semChave(erro instanceof Error ? String(erro) : "erro sem mensagem") };
+    const tipo = erro instanceof Error ? `${erro.name}: ` : "";
+    const mensagem = mensagemDeErro(erro) ?? "falha sem mensagem na transcrição";
+    return { ok: false, falha: "transporte", detalhe: semChave(tipo + mensagem) };
   }
 }
