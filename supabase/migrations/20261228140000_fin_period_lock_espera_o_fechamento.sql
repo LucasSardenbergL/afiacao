@@ -6,6 +6,9 @@
 -- orçamento, eventos eventuais e estoque. O DRE aprovado nunca mudou por isso: ele tem trava própria.
 --
 -- O servidor (service_role) e o bypass continuam saindo antes: o sync do Omie não pega a trava nem espera por ela.
+-- Aceito de propósito: duas transações que cruzam empresas em ordem oposta podem dar deadlock (40P01, uma aborta e nada fica
+-- gravado); e o sync pode esperar uma aprovação se disputar a MESMA linha que um lançamento manual já segurou.
+-- Vale em READ COMMITTED, o isolamento do PostgREST.
 -- Muda só o corpo de fin_period_lock_trigger. Gatilhos, assinatura e permissões ficam como estão (REPLACE preserva o ACL).
 -- Prova: db/test-fin-period-lock-corrida.sh (duas conexões com commit, falsificada).
 
@@ -23,7 +26,7 @@ $trava$;
 DO $pre$
 DECLARE v_vivo text := (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.fin_period_lock_trigger()'));
 BEGIN
-  IF v_vivo IS NULL OR v_vivo NOT IN ('43e97c5baaf10110888c9afcffa75a86', '5ed7cf6f3bf5fa37c2daa60f6dbc3917') THEN
+  IF v_vivo IS NULL OR v_vivo NOT IN ('43e97c5baaf10110888c9afcffa75a86', '23adcab9e64889e691e8f5e4d2c2c6c3') THEN
     RAISE EXCEPTION 'PRE: fin_period_lock_trigger viva nao e a revisada (md5 %)', COALESCE(v_vivo, 'ausente');
   END IF;
 END
@@ -85,7 +88,7 @@ BEGIN
        WHERE company = v_target_company
          AND ano = EXTRACT(YEAR FROM v_target_date)::int
          AND mes = EXTRACT(MONTH FROM v_target_date)::int
-         AND expires_at > now()
+         AND expires_at > clock_timestamp()  -- now() é o início da transação, anterior à espera: aceitaria um override já vencido
          AND closed_at IS NULL
          AND opened_by = auth.uid()
     ) INTO v_has_override;
@@ -106,23 +109,26 @@ END $function$;
 DO $post$
 DECLARE v_ruim text;
 BEGIN
-  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.fin_period_lock_trigger()'::regprocedure) <> '5ed7cf6f3bf5fa37c2daa60f6dbc3917' THEN
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.fin_period_lock_trigger()'::regprocedure) <> '23adcab9e64889e691e8f5e4d2c2c6c3' THEN
     RAISE EXCEPTION 'POS: corpo de fin_period_lock_trigger nao e o desta migration';
   END IF;
-  -- A outra ponta: sem a trava exclusiva na aprovação, a compartilhada daqui não espera ninguém.
-  IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure('public.fin_fechamento_congela_dre()')
-                  AND prosrc LIKE '%pg_advisory_xact_lock(hashtext(''fin_fechamentos'')%') THEN
-    RAISE EXCEPTION 'POS: a aprovacao do mes nao pega a trava consultiva';
-  END IF;
+  -- A outra ponta: quem pega a trava exclusiva e quem diz se o mês está fechado têm de ser os corpos revisados.
+  SELECT string_agg(e.f, ', ' ORDER BY e.f) INTO v_ruim
+    FROM (VALUES ('public.fin_fechamento_congela_dre()', 'a5685fa6036585b057cc2335a54c2c4e'),
+                 ('public.fin_mes_travado_por(text,int,int)', '79dfe95b6817da14a4df29e235235995')) e(f, corpo)
+   WHERE NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure(e.f) AND md5(prosrc) = e.corpo AND prosecdef);
+  IF v_ruim IS NOT NULL THEN RAISE EXCEPTION 'POS: corpo nao revisado em: %', v_ruim; END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.fin_fechamentos'::regclass AND tgname = 'trg_fechamento_congela_dre'
-                  AND tgfoid = 'public.fin_fechamento_congela_dre()'::regprocedure AND tgenabled = 'O' AND tgtype = 31) THEN
+                  AND tgfoid = 'public.fin_fechamento_congela_dre()'::regprocedure AND tgenabled = 'O' AND tgtype = 31
+                  AND tgqual IS NULL AND cardinality(tgattr::int2[]) = 0) THEN
     RAISE EXCEPTION 'POS: fin_fechamentos sem o gatilho que congela o DRE';
   END IF;
   SELECT string_agg(t.nome, ', ' ORDER BY t.nome) INTO v_ruim
     FROM (VALUES ('fin_contas_receber'), ('fin_contas_pagar'), ('fin_movimentacoes'), ('fin_orcamento'), ('fin_eventos_eventuais'),
                  ('fin_estoque_valor')) t(nome)
    WHERE NOT EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = to_regclass('public.' || t.nome) AND g.tgname = 'trg_period_lock'
-                      AND g.tgfoid = 'public.fin_period_lock_trigger()'::regprocedure AND g.tgenabled = 'O' AND g.tgtype = 31);
+                      AND g.tgfoid = 'public.fin_period_lock_trigger()'::regprocedure AND g.tgenabled = 'O' AND g.tgtype = 31
+                      AND g.tgqual IS NULL AND cardinality(g.tgattr::int2[]) = 0);
   IF v_ruim IS NOT NULL THEN RAISE EXCEPTION 'POS: sem a trava de mes fechado em: %', v_ruim; END IF;
   IF has_function_privilege('anon', 'public.fin_period_lock_trigger()', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.fin_period_lock_trigger()', 'EXECUTE') THEN

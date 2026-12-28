@@ -5,7 +5,7 @@
 #   LOCALE_TESTE=pt_BR.UTF-8 PORT_TESTE=5493 bash db/test-fin-period-lock-corrida.sh
 #
 # Roteiro: corpos de PRODUÇÃO → a corrida mostra a brecha → migration 2x → corrida fechada nas 6 tabelas → recusas da
-# migration → sabotagens, cada uma com o conjunto exato de casos que devia mudar → restaura e reconfere.
+# migration → sabotagens, cada uma com os casos E os valores exatos que devia mudar → restaura e reconfere.
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PGVER=17
@@ -76,6 +76,8 @@ BEGIN
   FOR i IN 1..2400 LOOP
     PERFORM pg_stat_clear_snapshot();
     IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'segunda' AND wait_event_type = 'Lock' AND wait_event = 'advisory') THEN
+      -- Uma liberação de emergência vence AGORA: depois de a 2ª ter começado, antes de ela voltar da espera.
+      UPDATE public.fin_period_overrides SET expires_at = clock_timestamp();
       INSERT INTO public.t_espera VALUES (true); RETURN;
     END IF;
     IF EXISTS (SELECT 1 FROM public.t_sinal) THEN INSERT INTO public.t_espera VALUES (false); RETURN; END IF;
@@ -98,7 +100,8 @@ SQL
 zera() { { echo "SET session_replication_role = replica; TRUNCATE public.t_sinal, public.t_espera;"
   for t in $TABELAS; do echo "DELETE FROM public.$t;"; done
   echo "DELETE FROM public.fin_fechamentos; INSERT INTO public.fin_fechamentos (company,ano,mes,status) VALUES ('N',2026,1,'fechado');
-        INSERT INTO public.fin_contas_pagar VALUES (50,'B','2026-01-10',1);"; } | P -q >/dev/null; }
+        INSERT INTO public.fin_contas_pagar VALUES (50,'B','2026-01-10',1), (51,'N','2026-01-10',1), (52,'N',NULL,1);
+        DELETE FROM public.fin_period_overrides; ${EXTRA:-}"; } | P -q >/dev/null; }
 APROVA="UPDATE public.fin_fechamentos SET status='fechado', aprovado_por='$U', aprovado_em='2026-05-01' WHERE company='N' AND mes=1"
 # corrida <papel da 1ª> <sql da 1ª> <papel da 2ª> <sql da 2ª> → "<o que a 2ª obteve> esperou:<t|f>"
 corrida() {
@@ -112,7 +115,7 @@ corrida() {
     sleep 0.02
   done
   [ "$segura" = 1 ] || vermelho "a primeira conexão não chegou a segurar a transação: $(cat "$RODADA/c1.log")"
-  obtido="$(P -qtA -c "SET application_name='segunda'" -c "SET test.role='$3'" -c "SET test.uid='$U'" -c "SELECT public.t_tenta(\$q\$$4\$q\$)" -c "INSERT INTO public.t_sinal VALUES (1)")"
+  obtido="$(P -qtA -c "SET application_name='segunda'" -c "SET test.role='$3'" -c "SET test.uid='$U'" -c "SELECT public.t_tenta(\$q\$$4\$q\$)" -c "INSERT INTO public.t_sinal VALUES (1)")" || vermelho "a segunda conexão falhou"
   wait "$pid" || vermelho "a primeira conexão falhou: $(cat "$RODADA/c1.log")"
   echo "$obtido esperou:$(P -qtA -c "SELECT string_agg(esperou::text, ',') FROM public.t_espera")"
 }
@@ -124,50 +127,63 @@ insere() { case "$1" in
   fin_estoque_valor)     echo "INSERT INTO public.$1 VALUES (1,'$2',10,'2026-01-31')";;
 esac; }
 # Linhas gravadas em mês fechado e aprovado DEPOIS que as duas conexões commitaram: é o dano, medido no dado.
-dano() { P -qtA -c "SELECT count(*) FROM public.fin_contas_pagar p JOIN public.fin_fechamentos f ON f.company=p.company AND f.aprovado_em IS NOT NULL AND date_trunc('month', p.data_emissao) = make_date(f.ano,f.mes,1)"; }
-# bateria <arquivo>: uma linha "caso|obtido" por corrida.
-# shellcheck disable=SC2129  # uma corrida por linha, com o comentário dela
-bateria() {
-  : > "$1"
-  for t in $TABELAS; do echo "aprovando_$t|$(corrida service_role "$APROVA" authenticated "$(insere "$t" N)")" >> "$1"; done
-  # O dano, lido da tabela, na mesma corrida de contas a pagar.
-  corrida service_role "$APROVA" authenticated "$(insere fin_contas_pagar N)" >/dev/null; echo "linhas_em_mes_fechado|$(dano)" >> "$1"
+dano() { P -qtA -c "SELECT count(*) FROM public.fin_contas_pagar p JOIN public.fin_fechamentos f ON f.company=p.company AND f.aprovado_em IS NOT NULL AND date_trunc('month', p.data_emissao) = make_date(f.ano,f.mes,1) WHERE p.id = 1"; }
+# caso <nome> <argumentos de corrida>: grava "nome|obtido". O resultado passa por variável: dentro do echo a falha sumiria.
+caso() { local r nome="$1"; shift; r="$(corrida "$@")" || exit 1; [[ "$r" =~ ^(gravou:1|recusou)\ esperou:(true|false)$ ]] || vermelho "$nome devolveu [$r]"; echo "$nome|$r"; }
+PAGAR="public.fin_contas_pagar"
+# bateria <arquivo>
+bateria() { {
+  local t d
+  for t in $TABELAS; do
+    caso "aprovando_$t" service_role "$APROVA" authenticated "$(insere "$t" N)"
+    # O dano, lido da tabela depois dos dois commits.
+    if [ "$t" = fin_contas_pagar ]; then d="$(dano)" || exit 1; echo "linhas_em_mes_fechado|$d"; fi
+  done
   # O lançamento entra primeiro: a aprovação espera por ele e passa.
-  echo "lancando_aprova|$(corrida authenticated "$(insere fin_contas_pagar N)" service_role "$APROVA")" >> "$1"
-  # Mudar a linha de empresa confere as duas versões: sai da B (aberta) e cai na N (aprovando).
-  echo "aprovando_muda_empresa|$(corrida service_role "$APROVA" authenticated "UPDATE public.fin_contas_pagar SET company='N' WHERE id=50")" >> "$1"
+  caso lancando_aprova authenticated "$(insere fin_contas_pagar N)" service_role "$APROVA"
+  # UPDATE confere as duas versões da linha, e DELETE a antiga: entrar no mês e sair dele valem igual.
+  caso aprovando_entra_empresa service_role "$APROVA" authenticated "UPDATE $PAGAR SET company='N' WHERE id=50"
+  caso aprovando_sai_empresa   service_role "$APROVA" authenticated "UPDATE $PAGAR SET company='B' WHERE id=51"
+  caso aprovando_ganha_data    service_role "$APROVA" authenticated "UPDATE $PAGAR SET data_emissao='2026-01-20' WHERE id=52"
+  caso aprovando_perde_data    service_role "$APROVA" authenticated "UPDATE $PAGAR SET data_emissao=NULL WHERE id=51"
+  caso aprovando_apaga         service_role "$APROVA" authenticated "DELETE FROM $PAGAR WHERE id=51"
+  # Liberação de emergência válida ao começar e vencida DURANTE a espera: não passa.
+  EXTRA="INSERT INTO public.fin_period_overrides (company,ano,mes,opened_by,expires_at) VALUES ('N',2026,1,'$U', now() + interval '1 hour')" \
+    caso aprovando_liberacao_vence service_role "$APROVA" authenticated "$(insere fin_contas_pagar N)"
   # Quem não tem relação com a aprovação não espera.
-  echo "aprovando_outra_empresa|$(corrida service_role "$APROVA" authenticated "$(insere fin_contas_pagar B)")" >> "$1"
-  echo "aprovando_servidor|$(corrida service_role "$APROVA" service_role "$(insere fin_contas_pagar N)")" >> "$1"
+  caso aprovando_outra_empresa service_role "$APROVA" authenticated "$(insere fin_contas_pagar B)"
+  caso aprovando_servidor      service_role "$APROVA" service_role "$(insere fin_contas_pagar N)"
   # Dois lançamentos da mesma empresa ao mesmo tempo não esperam um pelo outro.
-  echo "lancando_lancando|$(corrida authenticated "$(insere fin_contas_pagar N)" authenticated "$(insere fin_contas_receber N)")" >> "$1"
-}
-{ for t in $TABELAS; do echo "aprovando_$t|recusou esperou:true"; done
-  echo "linhas_em_mes_fechado|0"
+  caso lancando_lancando authenticated "$(insere fin_contas_pagar N)" authenticated "$(insere fin_contas_receber N)"
+} > "$1"; }
+{ for t in $TABELAS; do
+    echo "aprovando_$t|recusou esperou:true"; [ "$t" != fin_contas_pagar ] || echo "linhas_em_mes_fechado|0"
+  done
   echo "lancando_aprova|gravou:1 esperou:true"
-  echo "aprovando_muda_empresa|recusou esperou:true"
-  echo "aprovando_outra_empresa|gravou:1 esperou:false"
-  echo "aprovando_servidor|gravou:1 esperou:false"
-  echo "lancando_lancando|gravou:1 esperou:false"
-} > "$RODADA/esperado.txt"
-# confere <rótulo> <arquivo> <casos que DEVEM divergir, em ordem>
+  for c in entra_empresa sai_empresa ganha_data perde_data apaga liberacao_vence; do echo "aprovando_$c|recusou esperou:true"; done
+  for c in aprovando_outra_empresa aprovando_servidor lancando_lancando; do echo "$c|gravou:1 esperou:false"; done
+} > "$RODADA/certo.txt"
+# confere <rótulo> <arquivo> [<valor que os casos seguintes devem ter> <caso>...]: compara o arquivo INTEIRO, valores inclusive.
 confere() {
-  local div; div="$(diff "$RODADA/esperado.txt" "$2" | sed -n 's/^> \([a-z_]*\)|.*/\1/p' | tr '\n' ' ' | sed 's/ $//')" || true
-  [ "$(wc -l < "$2")" -eq "$(wc -l < "$RODADA/esperado.txt")" ] || vermelho "a bateria não rodou inteira ($1)"
-  if [ "$div" = "$3" ]; then echo "  ✅ $1 — divergem: [${div:-nenhum}]"; PASS=$((PASS+1))
-  else echo "  ❌ $1 — deviam divergir [$3], divergiram [$div]"; diff "$RODADA/esperado.txt" "$2" | sed 's/^/      /' || true; FAIL=$((FAIL+1)); fi
+  local rotulo="$1" arq="$2" valor="${3:-}" c; cp "$RODADA/certo.txt" "$RODADA/esp.txt"; shift 2; [ $# -eq 0 ] || shift
+  for c in "$@"; do
+    grep -q "^$c|" "$RODADA/esp.txt" || vermelho "caso inexistente: $c"
+    if [ "$c" = linhas_em_mes_fechado ]; then sed "s/^$c|.*/$c|1/" "$RODADA/esp.txt"; else sed "s/^$c|.*/$c|$valor/" "$RODADA/esp.txt"; fi > "$RODADA/esp2.txt"
+    mv "$RODADA/esp2.txt" "$RODADA/esp.txt"
+  done
+  if cmp -s "$RODADA/esp.txt" "$arq"; then echo "  ✅ $rotulo — mudaram $# de $(wc -l < "$arq" | tr -d ' ') casos, com o valor esperado"; PASS=$((PASS+1))
+  else echo "  ❌ $rotulo — esperado (<) x obtido (>):"; diff "$RODADA/esp.txt" "$arq" | sed 's/^/      /' || true; FAIL=$((FAIL+1)); fi
 }
-APROVANDO="$(for t in $TABELAS; do printf 'aprovando_%s ' "$t"; done)linhas_em_mes_fechado"
+ABERTA=(lancando_aprova linhas_em_mes_fechado)
+for t in $TABELAS entra_empresa sai_empresa ganha_data perde_data apaga liberacao_vence; do ABERTA+=("aprovando_$t"); done
 
 echo "── ANTES: a brecha com os corpos de produção ──"
 bateria "$RODADA/antes.txt"; sed 's/^/     /' "$RODADA/antes.txt"
-confere "corpo de producao" "$RODADA/antes.txt" "$APROVANDO lancando_aprova aprovando_muda_empresa"
-grep -q '^aprovando_fin_contas_pagar|gravou:1 esperou:false$' "$RODADA/antes.txt" || vermelho "a brecha não se reproduziu como descrita"
-grep -q '^linhas_em_mes_fechado|1$' "$RODADA/antes.txt" || vermelho "o lançamento não ficou no mês fechado"
+confere "corpo de producao: o lancamento entra no mes fechado" "$RODADA/antes.txt" "gravou:1 esperou:false" "${ABERTA[@]}"
 
 echo "── DEPOIS: migration aplicada 2x ──"
 P -q --single-transaction -f "$MIG" >/dev/null; P -q --single-transaction -f "$MIG" >/dev/null
-bateria "$RODADA/depois.txt"; confere "migration aplicada" "$RODADA/depois.txt" ""
+bateria "$RODADA/depois.txt"; confere "migration aplicada" "$RODADA/depois.txt"
 
 echo "── A migration recusa estado errado ──"
 # recusa <rótulo> <SQL que estraga> <trecho ASCII esperado> <SQL que desfaz>
@@ -184,6 +200,14 @@ recusa "POS: aprovacao sem gatilho" "ALTER TABLE public.fin_fechamentos DISABLE 
   "POS: fin_fechamentos sem o gatilho que congela o DRE" "ALTER TABLE public.fin_fechamentos ENABLE TRIGGER trg_fechamento_congela_dre"
 recusa "POS: funcao aberta" "GRANT EXECUTE ON FUNCTION public.fin_period_lock_trigger() TO authenticated" \
   "POS: anon/authenticated executam fin_period_lock_trigger" "REVOKE EXECUTE ON FUNCTION public.fin_period_lock_trigger() FROM authenticated"
+recusa "POS: gatilho que nunca dispara" \
+  "CREATE OR REPLACE TRIGGER trg_period_lock BEFORE INSERT OR DELETE OR UPDATE ON public.fin_estoque_valor FOR EACH ROW WHEN (false) EXECUTE FUNCTION public.fin_period_lock_trigger()" \
+  "POS: sem a trava de mes fechado em: fin_estoque_valor" \
+  "CREATE OR REPLACE TRIGGER trg_period_lock BEFORE INSERT OR DELETE OR UPDATE ON public.fin_estoque_valor FOR EACH ROW EXECUTE FUNCTION public.fin_period_lock_trigger()"
+recusa "POS: aprovacao com outra chave" \
+  "DO \$d\$ BEGIN EXECUTE replace(pg_get_functiondef('public.fin_fechamento_congela_dre()'::regprocedure), 'hashtext(COALESCE(NEW.company, OLD.company))', 'hashtext(''fixa'')'); END \$d\$" \
+  "POS: corpo nao revisado em: public.fin_fechamento_congela_dre()" "$(cat "$RODADA/prod.sql")"
+P -q --single-transaction -f "$MIG" >/dev/null
 recusa "PRE: corpo desconhecido" \
   "CREATE OR REPLACE FUNCTION public.fin_period_lock_trigger() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public' AS 'BEGIN RETURN COALESCE(NEW, OLD); END'" \
   "PRE: fin_period_lock_trigger viva nao e a revisada" "SELECT 1"
@@ -192,22 +216,25 @@ echo "── SABOTAGENS (uma camada por vez) ──"
 # shellcheck disable=SC2016  # o $function$ é texto do SQL
 sed -n '/^CREATE OR REPLACE FUNCTION public.fin_period_lock_trigger/,/^END \$function\$;/p' "$MIG" > "$RODADA/nova.sql"
 [ -s "$RODADA/nova.sql" ] || vermelho "não recortei a função da migration"
-# sabota <rótulo> <arquivo de partida> <sed> <casos vermelhos>
+# sabota <rótulo> <arquivo de partida> <sed> <valor> <casos que mudam>...
 sabota() {
+  local rotulo="$1"
   sed "$3" "$2" > "$RODADA/sab.sql"; ! cmp -s "$2" "$RODADA/sab.sql" || vermelho "sed sem efeito ($1)"
   P -q -f "$RODADA/prod.sql" >/dev/null; P -q -f "$RODADA/nova.sql" >/dev/null; P -q -f "$RODADA/sab.sql" >/dev/null
-  bateria "$RODADA/sab.txt"; confere "$1" "$RODADA/sab.txt" "$4"
+  shift 3; bateria "$RODADA/sab.txt"; confere "$rotulo" "$RODADA/sab.txt" "$@"
 }
 LOCK="PERFORM pg_advisory_xact_lock_shared(hashtext('fin_fechamentos'), hashtext(v_target_company));"
-sabota "S1 sem a trava consultiva" "$RODADA/nova.sql" "s/$LOCK//" "$APROVANDO lancando_aprova aprovando_muda_empresa"
-sabota "S2 chave diferente da aprovacao" "$RODADA/nova.sql" "s/_shared(hashtext('fin_fechamentos')/_shared(hashtext('outra')/" "$APROVANDO lancando_aprova aprovando_muda_empresa"
-sabota "S3 trava exclusiva" "$RODADA/nova.sql" "s/pg_advisory_xact_lock_shared/pg_advisory_xact_lock/" "lancando_lancando"
-sabota "S4 uma trava para todas as empresas" "$RODADA/nova.sql" "s/hashtext(v_target_company))/0)/; s/^BEGIN\$/BEGIN PERFORM pg_advisory_xact_lock_shared(hashtext('fin_fechamentos'), hashtext('N'));/" "aprovando_outra_empresa aprovando_servidor"
-sabota "S5 aprovacao sem a trava exclusiva" "$RODADA/prod.sql" "/FUNCTION public.fin_period_lock_trigger/,/^END/d; s/PERFORM pg_advisory_xact_lock(hashtext.*//" "$APROVANDO lancando_aprova aprovando_muda_empresa"
+sabota "S1 sem a trava consultiva" "$RODADA/nova.sql" "s/$LOCK//" "gravou:1 esperou:false" "${ABERTA[@]}"
+sabota "S2 chave diferente da aprovacao" "$RODADA/nova.sql" "s/_shared(hashtext('fin_fechamentos')/_shared(hashtext('outra')/" "gravou:1 esperou:false" "${ABERTA[@]}"
+sabota "S3 trava exclusiva" "$RODADA/nova.sql" "s/pg_advisory_xact_lock_shared/pg_advisory_xact_lock/" "gravou:1 esperou:true" lancando_lancando
+sabota "S4 espera antes de isentar o servidor, para qualquer empresa" "$RODADA/nova.sql" \
+  "s/^BEGIN\$/BEGIN PERFORM pg_advisory_xact_lock_shared(hashtext('fin_fechamentos'), hashtext('N'));/" "gravou:1 esperou:true" aprovando_outra_empresa aprovando_servidor
+sabota "S5 liberacao vencida na espera ainda vale" "$RODADA/nova.sql" "s/expires_at > clock_timestamp()/expires_at > now()/" "gravou:1 esperou:true" aprovando_liberacao_vence
+sabota "S6 UPDATE confere so a versao nova" "$RODADA/nova.sql" "s/ARRAY\[to_jsonb(OLD), to_jsonb(NEW)\]/ARRAY[to_jsonb(NEW)]/" "gravou:1 esperou:false" aprovando_sai_empresa aprovando_perde_data
 
 echo "── restaura e reconfere ──"
 P -q -f "$RODADA/prod.sql" >/dev/null; P -q --single-transaction -f "$MIG" >/dev/null
-bateria "$RODADA/final.txt"; confere "restaurada" "$RODADA/final.txt" ""
+bateria "$RODADA/final.txt"; confere "restaurada" "$RODADA/final.txt"
 echo "──────────────────────────────"
 echo "RESULTADO: $PASS ok / $FAIL fail"
 [ "$FAIL" = 0 ] || { echo "HARNESS VERMELHO"; exit 1; }
