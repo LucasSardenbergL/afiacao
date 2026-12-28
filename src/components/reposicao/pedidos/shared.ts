@@ -56,6 +56,9 @@ export interface RespostaDisparo {
   portal_recusa_definitiva?: number | null;
   // Edge v1.18+: desfechos que antes só iam para o log. Bundle velho não manda → undefined.
   nao_disparados?: number | null;
+  // Edge v1.27+: por que não saíram. Bundle velho não manda → texto genérico.
+  motivos_nao_disparados?: string[] | null;
+  portal_requer_conciliacao?: number | null;
   disparados_sem_registro?: number | null;
   // Edge v1.19+: PO lançado à mão no Omie com o contrato do portal — o disparo NÃO criou outro.
   po_manual_no_omie?: number | null;
@@ -118,6 +121,22 @@ export function interpretarRespostaDisparo(
         : `Pedido #${pedidoId}: ${novo}. Nada foi enviado. A consulta ao Omie não confirmou o pedido de compra de um disparo anterior: procure AFI-${pedidoId} no Omie`,
     };
   }
+  // Uma parte do pedido (ou ele inteiro) NÃO saiu nesta tentativa. Vem antes dos sucessos: num pedido dividido, a parte que
+  // saiu escondia a que ficou. Recompra e PO manual têm mensagem própria abaixo, com o que fazer.
+  const naoSairam = data?.nao_disparados ?? 0;
+  const sairam = ok + aguardandoPortal;
+  if (naoSairam > 0 && !data?.recomprado_em_outro_pedido && !data?.po_manual_no_omie) {
+    const partes = [
+      ...(sairam > 0 ? [`${sairam} parte(s) enviada(s) ou em envio`] : []),
+      sairam > 0 ? `${naoSairam} não disparada(s) nesta tentativa` : 'não foi disparado nesta tentativa',
+      ...(fail > 0 ? [`${fail} com falha`] : []),
+    ];
+    const motivos = data?.motivos_nao_disparados?.length ? data.motivos_nao_disparados : ['Confira a linha do pedido antes de tentar de novo'];
+    return { tone: fail > 0 ? 'error' : 'warning', message: `Pedido #${pedidoId}: ${partes.join(', ')}. ${sairam > 0 ? 'Sobre a que ficou: ' : ''}${motivos.join(' ')}` };
+  }
+  if ((data?.portal_requer_conciliacao ?? 0) > 0) {
+    return { tone: 'warning', message: `Pedido #${pedidoId}: o portal pode ter recebido este pedido, então nada foi reenviado. Abra o pedido, confira no portal e concilie` };
+  }
   if (ok > 0) {
     return { tone: 'success', message: `Pedido #${pedidoId} disparado e registrado no Omie` };
   }
@@ -154,14 +173,6 @@ export function interpretarRespostaDisparo(
     return {
       tone: 'warning',
       message: `Pedido #${pedidoId}: recusa definitiva do portal Sayerlack. Nada foi enviado — cancele o pedido (o ciclo regrava) ou corrija o cadastro e use "Forçar reenvio" no portal`,
-    };
-  }
-  // O claim não saiu (cancelamento venceu a corrida, RPC indisponível ou resposta inesperada):
-  // o pedido estava no lote e NÃO saiu nesta tentativa. A causa não é afirmada.
-  if ((data?.nao_disparados ?? 0) > 0) {
-    return {
-      tone: 'warning',
-      message: `Pedido #${pedidoId}: não foi disparado nesta tentativa. Confira a linha do pedido antes de tentar de novo`,
     };
   }
   return { tone: 'info', message: `Pedido #${pedidoId}: nada a disparar` };
@@ -246,6 +257,7 @@ export function resumoSyncRecalc(
   estoqueOk: boolean,
   statusOk: boolean,
   recalc: { ok: boolean; pedidos: number; erro?: string } | null,
+  fimDeSemana = false,
 ): { tone: 'success' | 'warning' | 'error'; message: string } {
   if (!estoqueOk && !statusOk) {
     return { tone: 'error', message: 'Falha ao sincronizar estoque e status do Omie. Não recalculei — tente novamente.' };
@@ -262,6 +274,9 @@ export function resumoSyncRecalc(
     return { tone: 'warning', message: `Omie sincronizado, mas o recálculo das sugestões falhou${detalhe}. Use "Recalcular sugestões".` };
   }
   const n = recalc.pedidos;
+  if (fimDeSemana && n === 0) {
+    return { tone: 'success', message: 'Omie sincronizado. Compras pausadas no fim de semana: as sugestões voltam ao cálculo na segunda, 06:15.' };
+  }
   return {
     tone: 'success',
     message: `Omie sincronizado e sugestões recalculadas (${n} ${n === 1 ? 'pedido' : 'pedidos'}). Confira os itens antes de aprovar.`,

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  fontesDaLinha, aliasesDaLinha, drillLinha, codigosDaLinha,
+  fontesDaLinha, aliasesDaLinha, drillLinha, jurosSeparadosNoDRE, codigosDaLinha,
   type DimRowRaw,
 } from '../orcamento-drill-helpers';
 
@@ -220,5 +220,32 @@ describe('codigosDaLinha', () => {
     expect(codigosDaLinha(m,'deducoes','presumido').sort()).toEqual(['a','b']);
     expect(codigosDaLinha(m,'impostos','simples')).toEqual([]);
     expect(codigosDaLinha(m,'impostos','presumido')).toEqual(['c']);
+  });
+});
+
+describe('juros separados das parcelas de empréstimo', () => {
+  const det = (juros: number) => ({ parcelas_divida: { juros } });
+  it('soma só meses fechados e ignora snapshot antigo', () => {
+    const rows = [
+      { mes: 1, detalhamento: det(200) },
+      { mes: 2, detalhamento: {} },
+      { mes: 3 },
+      { mes: 4, detalhamento: det(50.5) },
+      { mes: 5, detalhamento: det(999) },
+    ];
+    expect(jurosSeparadosNoDRE(rows, [1, 2, 3, 4])).toBe(250.5);
+  });
+  const base = {
+    regime: 'presumido' as const, rowsAno: [], rowsAnoAnterior: [], mesesFechados: [1],
+    mapping: [{ omie_codigo: '2.05.03', dre_linha: 'fora_dre', company: 'oben' }],
+    forecastRestante: 0, varianciaAnual: 0, jurosSeparados: { ano: 20000, anoAnterior: 0 },
+  };
+  it('entram no drill das despesas financeiras e fecham com o snapshot', () => {
+    const r = drillLinha({ ...base, dreLinha: 'despesas_financeiras', realizadoSnapshot: 20000 });
+    expect([r.total_decomposto, r.residuo, r.qualidade]).toEqual([20000, 0, 'ok']);
+    expect(r.componentes[0].categoria_descricao).toBe('Juros de parcelas de empréstimo (Endividamento)');
+  });
+  it('não entram em outra linha', () => {
+    expect(drillLinha({ ...base, dreLinha: 'cmv', realizadoSnapshot: 0 }).componentes).toEqual([]);
   });
 });

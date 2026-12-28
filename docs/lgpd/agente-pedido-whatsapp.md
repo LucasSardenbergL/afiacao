@@ -47,7 +47,7 @@ marcadas para antes dela seguem abertas.**
 | Entrada | Meta e 360dialog entregam o webhook; o payload inteiro é gravado (`supabase/functions/whatsapp-inbound/index.ts:342`) | [código] |
 | Registro | Telefone, nome, texto e id da mídia vão para a conversa e a mensagem (`supabase/functions/whatsapp-inbound/index.ts:282-286`) | [código] |
 | Mídia | Baixar áudio e imagem da 360dialog, só em memória; o binário não é gravado | [desenho] F1.5 |
-| Áudio | O arquivo vai à ElevenLabs e volta como texto, gravado em `whatsapp_messages.transcript` | [desenho] para o WhatsApp. A chamada já existe para outros áudios do app (`supabase/functions/elevenlabs-transcribe/index.ts:149-160`) [código] |
+| Áudio | O arquivo vai à ElevenLabs e volta como texto, gravado em `whatsapp_messages.transcript` | [desenho] para o WhatsApp. A chamada já existe para outros áudios do app (`supabase/functions/_shared/transcricao-audio.ts`) [código] |
 | Leitura | Texto e imagem vão à Anthropic; voltam itens, quantidades e o trecho de origem | [desenho] F1.3 a F1.6. O núcleo já existe na tela de venda (`supabase/functions/analyze-unified-order/index.ts:962-996`) [código] |
 | Fila | A equipe vê a mensagem e o rascunho | [desenho] F1.8 |
 
@@ -60,8 +60,9 @@ marcadas para antes dela seguem abertas.**
 | **Anthropic** | Texto da mensagem; transcrição do áudio; até 5 imagens, **com tudo o que estiver nelas** (documento, endereço, assinatura, dado de terceiro); catálogo e serviços; histórico de compras do cliente (produto, código, quantidade) | Telefone, nome do cadastro e documento do cadastro, como campo. Se estiverem escritos na mensagem ou na foto, vão junto |
 | **ElevenLabs** | O arquivo de áudio inteiro (a voz de quem fala e o que é dito); idioma e modelo | Telefone, nome e id do cliente, como campo |
 
-Hoje a edge repassa também o nome original do arquivo de áudio (`supabase/functions/elevenlabs-transcribe/index.ts:150`)
-[código]. O plano da F1.5 manda só bytes e tipo.
+O ditado do app repassa também o nome original do arquivo de áudio (`supabase/functions/elevenlabs-transcribe/index.ts`)
+[código]. O módulo da F1.5 só manda nome se quem chama informar; sem isso vai o nome fixo `audio`, e é assim que o agente
+deve chamar.
 
 ### 3.2 Correção à spec: nomes de perfis e documento
 
@@ -174,7 +175,7 @@ Cenário: híbrido, base em produção com funcionalidade nova. Prioridade suger
 | # | Lacuna | Norma | O que fecha | Quando |
 |---|---|---|---|---|
 | **L1** | Treino da ElevenLabs com a voz do cliente. Estava **ligado**; desligado em 2026-12-27. O que foi enviado antes pode ter sido usado | arts. 6º, I e III, e 39 | **Fechada em 2026-12-27**: desligado, e provado que é a conta do app (§8). Reabre se a chave do app trocar de conta | Fechada |
-| **L2** | Transcrição sem prazo de saída na ElevenLabs: o nosso "90 dias" não alcança a cópia deles | arts. 15 e 16 | Apagar pela API logo após a leitura, na F1.5, ou contratar o Enterprise. Falta conferir se apagar a transcrição apaga também o áudio | Decidir antes da F1.10 |
+| **L2** | Transcrição sem prazo de saída na ElevenLabs: o nosso "90 dias" não alcança a cópia deles | arts. 15 e 16 | Apagar pela API logo após a leitura, ou contratar o Enterprise. Conferido em 2026-12-27: a exclusão existe e pede o `transcription_id`, que a leitura devolve (pode vir nulo) [E4][E5]. **A documentação não diz se o áudio sai junto**: perguntar ao suporte. O módulo da F1.5 já devolve o id; ninguém apaga ainda | Decidir antes da F1.10 |
 | **L3** | Telefone e nome da conversa sem prazo. Depois do expurgo, a entrada do agente ainda chega ao nome por ela | arts. 6º, III, 15 e 16 | O founder define o prazo; uma fatia própria aplica nas conversas e na entrada | Não impede a Sombra |
 | **L4** | Pedido de parada sem prazo nem justificativa escrita | arts. 15, 16 e 18, § 2º | Proposta: guardar enquanto o canal existir, como prova da oposição, e escrever isso | Não impede a Sombra |
 | **L5** | Retenção legal não alcança o bruto | art. 7º, VI | Aceitar por escrito, ou copiar o conteúdo antes do expurgo quando houver retenção | Não impede; 0 casos |
@@ -189,9 +190,10 @@ Cenário: híbrido, base em produção com funcionalidade nova. Prioridade suger
 pedidos por dia útil e nenhuma decisão sobre a pessoa é automática. Pesa a favor de fazê-lo o uso de IA com voz e
 imagem. Pergunta para o jurídico; reavaliar na F2, quando o agente deixar de só ler.
 
-**Achados no código, sem alteração nesta tarefa.** A edge de transcrição escreve no log o nome do arquivo de áudio
-(`supabase/functions/elevenlabs-transcribe/index.ts:147`) e o corpo do erro devolvido pela ElevenLabs
-(`supabase/functions/elevenlabs-transcribe/index.ts:164`). O módulo da F1.5 não deve herdar nenhum dos dois.
+**Achados no código, mantidos na F1.5.** A edge do ditado escreve no log o nome do arquivo de áudio e o corpo do erro
+devolvido pela ElevenLabs (`supabase/functions/elevenlabs-transcribe/index.ts`). O módulo da F1.5 não escreve log
+nenhum, mas devolve esse corpo em `detalhe`, sem a chave, porque a edge ainda o registra. A F1.6 não deve registrar nem
+gravar `detalhe`.
 
 ## 8. Confirmação do founder
 

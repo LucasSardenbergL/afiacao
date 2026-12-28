@@ -346,3 +346,47 @@ linhas pendentes o casamento não é o máximo possível; o erro só rebaixa o a
 **Prova:** `db/test-agente-pedido-sombra.sh`, 37 casos sob três fusos, 33 sabotagens (3 no SQL do relatório), `C` e
 `pt_BR.UTF-8`. Ela pegou dois erros meus: `LEAST` ignora nulo (sem sincronização o relatório media assim mesmo) e
 `ORDER BY 2 COLLATE "C"` não é posição, é a constante 2.
+
+## F1.5, METADE — a transcrição vira módulo compartilhado (2026-12-27)
+
+**A F1.5 não está pronta.** Saiu só a transcrição. Falta `_shared/d360-midia.ts` (baixar a mídia da 360dialog), que
+depende de um `media_id` real da F0.2 e o plano proíbe escrever de memória.
+
+`_shared/transcricao-audio.ts` passa a ser a única chamada de transcrição à ElevenLabs, com `transcreverAudio(audio,
+deps)`. A `elevenlabs-transcribe` (ditado por voz do app) chama o módulo e responde como antes.
+
+**O que a F1.6 precisa saber**
+
+- O módulo nunca lança: `vazio`, `recusado` (4xx) ou `transporte` (5xx, rede, prazo, resposta ilegível). O 429 é
+  `recusado`, como o plano manda; quem quiser tentar de novo olha `status`.
+- Não consome cota nem confere credencial. Isso é da edge, antes.
+- Não informar `nome`: o arquivo vai como `audio`. Não registrar nem gravar `detalhe`.
+- `transcricaoId` vem também em `vazio`, porque áudio sem fala também fica guardado lá.
+
+**Como se provou que o ditado não mudou.** 40 casos fotografados contra a edge antiga e commitados antes da mudança,
+sem edição depois: status, corpo, cabeçalhos, log, o que vai à ElevenLabs campo a campo, tetos e ordem das recusas.
+A fotografia ensinou que áudio sem tipo já era recusado: o `FormData` o transforma em `application/octet-stream`.
+
+**Diferenças conhecidas.** Campo `audio` mandado como texto, e não como arquivo, ia até a ElevenLabs e voltava com o erro
+dela; agora para em 500 antes da chamada paga. Nenhuma tela faz isso. E `text` que não seja texto, contra o contrato da
+ElevenLabs, era repassado; agora é resposta ilegível, 500.
+
+**O que o Codex pegou:** a limpeza da chave comparava com o valor configurado, mas o cabeçalho sai aparado. Chave colada
+com quebra de linha no fim escaparia no eco do erro. Corrigido com teste.
+
+**Gate de IA paga.** Ele acha a edge pelo texto do `index.ts`; com a URL no módulo, a edge âncora sumiria da lista. O
+detector ganhou `transcreverAudio(`.
+
+**Apagar na ElevenLabs: decisão do founder, nada implementado.** Lido em 2026-12-27 na documentação oficial:
+
+- existe `DELETE /v1/speech-to-text/transcripts/{transcription_id}`
+  (<https://elevenlabs.io/docs/api-reference/speech-to-text/delete>);
+- o `transcription_id` vem na resposta da própria transcrição, mas é opcional e pode vir nulo
+  (<https://elevenlabs.io/docs/api-reference/speech-to-text/convert>);
+- **não está escrito se o áudio sai junto.** A página de retenção zero fala em remover "audio and text", mas de gerações em
+  geral, e avisa que registros de depuração e moderação podem ficar
+  (<https://elevenlabs.io/docs/resources/zero-retention-mode>);
+- não guardar nada (`enable_logging=false`) é só do plano Enterprise.
+
+Recomendação: o agente apaga cada transcrição logo depois de gravar o texto, na F1.6. Transcrição sem id não dá para
+apagar por aqui: contar, não calar.

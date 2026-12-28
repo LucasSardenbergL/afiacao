@@ -47,4 +47,17 @@ describe("paridade do motor (fixture db/ ↔ última migration que recria a fun�
     const mig = sqlDaFuncao(readFileSync(join(MIG_DIR, migName), "utf8"), migName);
     expect(mig, `db/embalagem-motor-rpc.sql diverge da migration ${migName} (corpo da função money-path)`).toBe(fix);
   });
+
+  // A cauda da fixture ainda traz a janela só da Sayerlack (20261227200000). Quem a copiar para a próxima migration do motor
+  // recriaria a regra velha por cima da 20261227230000 e os outros fornecedores voltariam a ter sugestão no fim de semana.
+  it("a última migration que recria a janela de compras vale para todo fornecedor", () => {
+    const abre = "CREATE OR REPLACE FUNCTION public.reposicao_portal_fechado_para";
+    const nome = readdirSync(MIG_DIR).filter((f) => f.endsWith(".sql")).sort()
+      .filter((f) => readFileSync(join(MIG_DIR, f), "utf8").includes(abre)).pop();
+    expect(nome).toBeDefined();
+    const sql = readFileSync(join(MIG_DIR, nome as string), "utf8");
+    const corpo = sql.slice(sql.lastIndexOf(abre)).split("$function$")[1];
+    expect(corpo, `${nome} sem corpo legível`).toContain("p_fornecedor_nome IS NOT NULL");
+    expect(corpo, `${nome} voltou a olhar só a Sayerlack`).not.toMatch(/SAYERLACK/i);
+  });
 });

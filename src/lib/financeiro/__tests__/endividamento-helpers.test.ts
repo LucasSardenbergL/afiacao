@@ -6,6 +6,7 @@ import {
   pctCurtoPrazo,
   dscrEbitda,
   dividaLiquidaEbitda,
+  parcelasIncompletas,
 } from '../endividamento-helpers';
 import type { Divida, Parcela } from '../endividamento-types';
 
@@ -177,5 +178,27 @@ describe('indicadores EBITDA (degradam sem D&A)', () => {
   });
   it('dividaLiquidaEbitda: (bruta − caixa)/ebitda', () => {
     expect(dividaLiquidaEbitda(500000, 100000, 200000).valor).toBeCloseTo(2, 9);
+  });
+});
+
+describe('parcelasIncompletas — juros em branco não viram zero', () => {
+  const linha = {
+    numero_parcela: '3',
+    data_vencimento: '2026-03-28',
+    valor_amortizacao: '800,00',
+    valor_juros: '200',
+    valor_total: '1000',
+  };
+  it('completa passa; juros 0 explícito passa', () => {
+    expect(parcelasIncompletas([linha, { ...linha, valor_juros: '0' }])).toEqual([]);
+  });
+  it.each(['data_vencimento', 'valor_amortizacao', 'valor_juros', 'valor_total'] as const)(
+    '%s em branco é acusado pelo número',
+    (campo) => {
+      expect(parcelasIncompletas([linha, { ...linha, numero_parcela: '4', [campo]: ' ' }])).toEqual(['4']);
+    },
+  );
+  it('valor ilegível e número em branco: usa a posição', () => {
+    expect(parcelasIncompletas([{ ...linha, numero_parcela: '', valor_juros: '1.234,56' }])).toEqual(['1']);
   });
 });
