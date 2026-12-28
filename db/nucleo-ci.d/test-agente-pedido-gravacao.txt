@@ -1,4 +1,4 @@
 # Agente de pedido, fatia F1.6 (parte SQL): reivindicar, ler, transcrever e gravar a leitura, sobre as reais da F1.1 e da
-# F1.2. 33 casos (A1 a A19 do plano, mais lease vencido, gêmeo inativo e cliente relido) e A1 com duas sessões.
-# 7 controles + 24 sabotagens inline.
-db/test-agente-pedido-gravacao.sh 31
+# F1.2. 38 casos (A1 a A19 do plano, mais lease vencido, gêmeo inativo, cliente relido e mensagem ainda sem destino) e A1 com duas sessões.
+# 7 controles + 31 sabotagens inline.
+db/test-agente-pedido-gravacao.sh 38

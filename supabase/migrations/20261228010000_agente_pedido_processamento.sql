@@ -17,11 +17,22 @@
 DO $pre$
 BEGIN
   IF to_regclass('public.agente_pedido_linha') IS NULL OR to_regprocedure('private.agente_pedido_triar()') IS NULL
+     OR to_regclass('private.agente_pedido_mensagem_pendente') IS NULL
      OR to_regprocedure('private.whatsapp_cliente_do_telefone_com_origem(text)') IS NULL THEN
     RAISE EXCEPTION 'PRE_AGENTE_PROCESSAMENTO_FALHOU: falta a F1.1 ou a F1.2';
   END IF;
 END
 $pre$;
+
+-- ── 0) Chegou mensagem desta linha que a triagem ainda não destinou? mensagens_seq só conta a já triada ──
+CREATE OR REPLACE FUNCTION private.agente_pedido_tem_pendente(p_telefone_chave text)
+RETURNS boolean
+LANGUAGE sql STABLE SET search_path = ''
+AS $fn$
+  SELECT EXISTS (SELECT 1 FROM private.agente_pedido_mensagem_pendente p
+                  WHERE p_telefone_chave = (SELECT min(k) FROM unnest(private.whatsapp_linha_provada(p.phone_key)) AS k))
+$fn$;
+REVOKE ALL ON FUNCTION private.agente_pedido_tem_pendente(text) FROM PUBLIC, anon, authenticated, service_role;
 
 -- ── 1) Reivindicar ───────────────────────────────────────────────────────────────────────────
 CREATE OR REPLACE FUNCTION public.agente_pedido_reivindicar(p_run_id uuid)
@@ -43,6 +54,7 @@ BEGIN
   SELECT e.id, e.mensagens_seq INTO v_id, v_seq
     FROM public.agente_pedido_entrada e
    WHERE e.estado = 'coletando' AND e.ultima_mensagem_em <= v_agora - make_interval(secs => v_silencio)
+     AND NOT private.agente_pedido_tem_pendente(e.telefone_chave)  -- a triagem destina no próximo minuto
    ORDER BY e.rodada_desde NULLS LAST, e.id
    LIMIT 1 FOR UPDATE SKIP LOCKED;
   IF NOT FOUND THEN RETURN; END IF;
@@ -79,16 +91,16 @@ CREATE OR REPLACE FUNCTION public.agente_pedido_gravar_transcricao(p_message_id 
 RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $fn$
+DECLARE v_ent public.agente_pedido_entrada%ROWTYPE;
 BEGIN
   IF NULLIF(btrim(p_texto), '') IS NULL THEN
     RAISE EXCEPTION 'agente_pedido_gravar_transcricao: texto vazio' USING ERRCODE = '22023';
   END IF;
   -- trava a entrada: a triagem não devolve o lease no meio
-  PERFORM 1 FROM public.agente_pedido_mensagem_destino d
-            JOIN public.agente_pedido_entrada e ON e.id = d.entrada_id
-           WHERE d.message_id = p_message_id AND e.estado = 'processando' AND e.run_id = p_run_id AND e.lease_ate > clock_timestamp()
-             FOR UPDATE OF e;
-  IF NOT FOUND THEN
+  SELECT e.* INTO v_ent FROM public.agente_pedido_mensagem_destino d JOIN public.agente_pedido_entrada e ON e.id = d.entrada_id
+   WHERE d.message_id = p_message_id FOR UPDATE OF e;
+  -- o relógio só depois da trava; nulo não passa
+  IF (v_ent.estado = 'processando' AND v_ent.run_id = p_run_id AND v_ent.lease_ate > clock_timestamp()) IS NOT TRUE THEN
     RAISE EXCEPTION 'agente_pedido_gravar_transcricao: a mensagem nao e deste run' USING ERRCODE = '42501';
   END IF;
   UPDATE public.whatsapp_messages SET transcript = p_texto WHERE id = p_message_id AND type = 'audio';
@@ -131,17 +143,21 @@ BEGIN
   IF (p_classe IS NULL) <> (p_motivo IS NOT NULL) THEN
     RAISE EXCEPTION 'agente_pedido_gravar_resultado: motivo existe se, e so se, a leitura falhou' USING ERRCODE = '23514';
   END IF;
+  IF p_motivo = 'midia_parcial' THEN  -- é de leitura concluída: a fila não mostraria que esta falhou
+    RAISE EXCEPTION 'agente_pedido_gravar_resultado: midia_parcial nao e motivo de falha' USING ERRCODE = '23514';
+  END IF;
   IF jsonb_typeof(v_linhas) <> 'array' THEN
     RAISE EXCEPTION 'agente_pedido_gravar_resultado: p_linhas nao e array' USING ERRCODE = '22023';
   END IF;
 
   SELECT * INTO v_ent FROM public.agente_pedido_entrada e WHERE e.id = p_entrada_id FOR UPDATE;
   v_agora := clock_timestamp();  -- depois da trava
-  IF NOT FOUND OR v_ent.estado <> 'processando' OR v_ent.run_id IS DISTINCT FROM p_run_id OR v_ent.lease_ate <= v_agora THEN
+  IF NOT FOUND OR v_ent.estado <> 'processando' OR v_ent.run_id IS DISTINCT FROM p_run_id OR (v_ent.lease_ate > v_agora) IS NOT TRUE THEN
     RETURN 'perdeu_o_lease';
   END IF;
-  IF v_ent.mensagens_seq IS DISTINCT FROM p_mensagens_seq THEN
-    UPDATE public.agente_pedido_entrada SET estado = 'coletando', run_id = NULL, lease_ate = NULL WHERE id = p_entrada_id;
+  IF v_ent.mensagens_seq IS DISTINCT FROM p_mensagens_seq OR private.agente_pedido_tem_pendente(v_ent.telefone_chave) THEN
+    -- tentativas a zero: mensagem nova zera, e a triagem deixa -1 quando ela chega no meio da leitura
+    UPDATE public.agente_pedido_entrada SET estado = 'coletando', tentativas = 0, run_id = NULL, lease_ate = NULL WHERE id = p_entrada_id;
     INSERT INTO public.agente_pedido_evento (entrada_id, tipo, de, para, ator)
     VALUES (p_entrada_id, 'resultado_descartado', 'processando', 'coletando', 'agente');
     RETURN 'reprocessar';
@@ -261,8 +277,10 @@ $acl$;
 DO $pos$
 DECLARE n integer; v_livre integer;
 BEGIN
-  SELECT count(*) FILTER (WHERE p.prosecdef AND p.proconfig = ARRAY['search_path=""'] AND has_function_privilege('service_role', p.oid, 'EXECUTE')
-                            AND NOT has_function_privilege('anon', p.oid, 'EXECUTE') AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE'))
+  -- a lista INTEIRA de quem executa: papel concedido por default (os sandbox_exec do Lovable já apareceram assim) derruba aqui
+  SELECT count(*) FILTER (WHERE p.prosecdef AND p.proconfig = ARRAY['search_path=""']
+                            AND (SELECT array_agg(a.grantee ORDER BY a.grantee) FROM aclexplode(p.proacl) a)
+                              = (SELECT array_agg(o.r ORDER BY o.r) FROM unnest(ARRAY[p.proowner, 'service_role'::regrole::oid]) o(r)))
     INTO n FROM pg_catalog.pg_proc p
    WHERE p.pronamespace = 'public'::regnamespace
      AND p.proname IN ('agente_pedido_reivindicar', 'agente_pedido_mensagens', 'agente_pedido_gravar_transcricao', 'agente_pedido_gravar_resultado');

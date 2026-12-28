@@ -117,12 +117,14 @@ CREATE FUNCTION t.eq(p_caso text, p_veio text, p_esperado text) RETURNS void LAN
   INSERT INTO t.res (caso, passou, veio, esperado) VALUES (p_caso, p_veio IS NOT DISTINCT FROM p_esperado, p_veio, p_esperado) $$;
 CREATE FUNCTION t.u(p_tipo text, p_n int) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$ SELECT (p_tipo || lpad(p_n::text, 7, '0') || '-0000-0000-0000-000000000000')::uuid $$;
 CREATE FUNCTION t.n(p uuid) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT ltrim(substr(p::text, 2, 7), '0') $$;
+-- sentinela: qualquer DML em sales_orders derruba o caso
+CREATE FUNCTION t.barra() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'escreveu em sales_orders' USING ERRCODE = 'P0099'; END $$;
+CREATE TRIGGER barra BEFORE INSERT OR UPDATE OR DELETE ON public.sales_orders FOR EACH STATEMENT EXECUTE FUNCTION t.barra();
 CREATE FUNCTION t.zera() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
   TRUNCATE public.agente_pedido_config, public.agente_pedido_config_historico, public.agente_pedido_evento, public.agente_pedido_linha, public.agente_pedido_rascunho,
     public.agente_pedido_mensagem_destino, public.agente_pedido_entrada, public.whatsapp_messages, public.whatsapp_conversations, public.omie_products, public.omie_servicos,
-    public.profiles, public.sales_orders CASCADE;
+    public.profiles CASCADE;
   INSERT INTO public.agente_pedido_config (ativo, telefone_da_conta) VALUES (true, '3732221035');
-  INSERT INTO public.sales_orders VALUES (t.u('f', 1));
   -- 3 e 4: o mesmo código ativo nas duas contas. 8 e 9: o gêmeo da colacor está inativo
   INSERT INTO public.omie_products (id, account, codigo, ativo) VALUES (t.u('b', 1), 'oben', 'P1', true), (t.u('b', 2), 'colacor', 'P2', true), (t.u('b', 3), 'oben', 'DUP', true),
     (t.u('b', 4), 'colacor', 'DUP', true), (t.u('b', 5), 'oben', 'P5', false), (t.u('b', 6), 'oben', 'P6', true), (t.u('b', 8), 'oben', 'PX', true), (t.u('b', 9), 'colacor', 'PX', false);
@@ -132,7 +134,7 @@ END $$;
 CREATE FUNCTION t.ent(p_n int, p_ha interval, p_run int DEFAULT 0, p_versao int DEFAULT 0, p_lease interval DEFAULT '3 minutes') RETURNS void LANGUAGE sql AS $$
   INSERT INTO public.whatsapp_conversations (id, phone_key) VALUES (t.u('c', p_n), '3798888' || lpad(p_n::text, 4, '0'));
   INSERT INTO public.agente_pedido_entrada (id, telefone_chave, conversation_id, estado, versao, resultado, mensagens_seq, run_id, lease_ate, primeira_mensagem_em, ultima_mensagem_em, rodada_desde)
-  VALUES (t.u('e', p_n), '3798888' || lpad(p_n::text, 4, '0'), t.u('c', p_n), CASE WHEN p_run > 0 THEN 'processando' ELSE 'coletando' END, p_versao,
+  VALUES (t.u('e', p_n), (SELECT min(k) FROM unnest(private.whatsapp_linha_provada('3798888' || lpad(p_n::text, 4, '0'))) k), t.u('c', p_n), CASE WHEN p_run > 0 THEN 'processando' ELSE 'coletando' END, p_versao,
           CASE WHEN p_versao > 0 THEN 'pedido' END, 1, CASE WHEN p_run > 0 THEN t.u('7', p_run) END, CASE WHEN p_run > 0 THEN clock_timestamp() + p_lease END,
           now() - p_ha, now() - p_ha, now() - p_ha) $$;
 CREATE FUNCTION t.msg(p_n int, p_ent int, p_ha interval, p_tipo text DEFAULT 'text') RETURNS void LANGUAGE sql AS $$
@@ -172,11 +174,26 @@ CREATE FUNCTION t.c_a02() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
   PERFORM t.ent(1, '10 minutes', 1); PERFORM t.ent(2, '10 minutes', 1, 0, '-1 second');
   PERFORM t.eq('A2', concat_ws(' ', t.grava(1, 'pedido', t.arr(t.prod(1)), p_run => 2), t.foto(1), t.linhas(1), t.rasc(1)), 'perdeu_o_lease processando|-|-|v0|presa - -');
   PERFORM t.eq('A2b', concat_ws(' ', t.grava(2, 'pedido', t.arr(t.prod(1))), t.foto(2), t.linhas(2)), 'perdeu_o_lease processando|-|-|v0|presa -');
+  UPDATE public.agente_pedido_entrada SET lease_ate = NULL WHERE id = t.u('e', 1);
+  PERFORM t.eq('A2c', t.grava(1, 'pedido', t.arr(t.prod(1))), 'perdeu_o_lease');
 END $$;
-CREATE FUNCTION t.c_a03() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
+CREATE FUNCTION t.c_a03() RETURNS void LANGUAGE plpgsql AS $$ DECLARE v text; BEGIN
   PERFORM t.ent(1, '10 minutes', 1, 1); UPDATE public.agente_pedido_entrada SET mensagens_seq = 2;
   PERFORM t.eq('A3', concat_ws(' ', t.grava(1, 'pedido', t.arr(t.prod(1))), t.foto(1), t.linhas(1), t.evs(1)),
     'reprocessar coletando|pedido|-|v1|livre - resultado_descartado(processando>coletando)');
+  -- a mensagem chegou e a triagem ainda não passou: a sequência não mudou, e a leitura já é velha
+  PERFORM t.ent(2, '10 minutes', 1); PERFORM t.ent(3, '10 minutes', 1);
+  INSERT INTO public.whatsapp_messages (id, conversation_id, direction, type, body, created_at, wa_timestamp)
+  VALUES (t.u('a', 2), t.u('c', 2), 'in', 'text', 'nova', clock_timestamp(), clock_timestamp());
+  PERFORM t.eq('A3b', concat_ws(' ', t.grava(2, 'nao_pedido', '[]'), t.foto(2), t.grava(3, 'nao_pedido', '[]')), 'reprocessar coletando|-|-|v0|livre gravado');
+  UPDATE public.agente_pedido_entrada SET estado = 'fechada', resultado = 'pedido', versao = 1 WHERE id = t.u('e', 1);
+  PERFORM t.eq('A3c', t.pega(4), '-');  -- não se lê de novo a conversa sem a mensagem nova
+  -- a triagem REAL destina no meio de uma leitura e deixa tentativas -1
+  UPDATE public.agente_pedido_entrada SET estado = 'processando', run_id = t.u('7', 1), lease_ate = now() + interval '3 minutes' WHERE id = t.u('e', 2);
+  PERFORM private.agente_pedido_triar();
+  v := (SELECT concat_ws(' ', mensagens_seq, tentativas) FROM public.agente_pedido_entrada WHERE id = t.u('e', 2)); v := v || ' ' || t.grava(2, 'nao_pedido', '[]');
+  PERFORM t.eq('A3d', v || ' ' ||
+    (SELECT concat_ws(' ', estado, tentativas) FROM public.agente_pedido_entrada WHERE id = t.u('e', 2)), '2 -1 reprocessar coletando 0');
 END $$;
 CREATE FUNCTION t.c_a04() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
   FOR i IN 1..5 LOOP PERFORM t.ent(i, '10 minutes', 1); END LOOP;
@@ -221,9 +238,9 @@ CREATE FUNCTION t.c_a09() RETURNS void LANGUAGE plpgsql AS $$ DECLARE s jsonb :=
     'rascunho_retirado(pendente>retirado) rascunho_retirado(pendente>retirado) leitura_gravada(processando>processada) rascunho_atualizado(retirado>pendente) rascunho_retirado(pendente>retirado) leitura_gravada(processando>processada)');
 END $$;
 CREATE FUNCTION t.c_a11() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
-  FOR i IN 1..7 LOOP PERFORM t.ent(i, '10 minutes', 1); END LOOP;
+  FOR i IN 1..8 LOOP PERFORM t.ent(i, '10 minutes', 1); END LOOP;
   PERFORM t.grava(1, 'pedido', '[]'); PERFORM t.grava(2, 'inventada', t.arr(t.prod(1))); PERFORM t.grava(3, 'nao_pedido', t.arr(t.prod(1))); PERFORM t.grava(4, 'nao_pedido', NULL);
-  PERFORM t.grava(5, 'incerto', t.arr(t.prod(1)));
+  PERFORM t.grava(5, 'incerto', t.arr(t.prod(1))); PERFORM t.eq('A11b', t.grava(8, 'inventada', '[]') || ' ' || t.foto(8), 'gravado processada|incerto|-|v1|livre');
   PERFORM t.eq('A11', concat_ws(' ', t.foto(1), t.foto(2), t.foto(3), t.foto(4), t.foto(5), t.rasc(5)), 'processada|incerto|-|v1|livre processada|incerto|-|v1|livre processada|incerto|-|v1|livre ' ||
     'processada|nao_pedido|-|v1|livre processada|incerto|-|v1|livre oben=pendente1');
   PERFORM t.grava(6, 'pedido', t.arr(t.prod(1)), p_parcial => true); PERFORM t.grava(7, 'nao_pedido', '[]', p_parcial => true);
@@ -231,7 +248,7 @@ CREATE FUNCTION t.c_a11() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
 END $$;
 CREATE FUNCTION t.c_a12() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
   PERFORM t.ent(1, '10 minutes', 1); PERFORM t.ent(2, '10 minutes', 1);
-  PERFORM t.eq('A12', t.grava(1, NULL, '[]', 'inventado') || ' ' || t.grava(1, 'pedido', t.arr(t.prod(1)), 'cota_negada'), '23514 23514');
+  PERFORM t.eq('A12', t.grava(1, NULL, '[]', 'inventado') || ' ' || t.grava(1, 'pedido', t.arr(t.prod(1)), 'cota_negada') || ' ' || t.grava(1, NULL, '[]', 'midia_parcial'), '23514 23514 23514');
   PERFORM t.eq('A18', t.grava(1, NULL, '[]') || ' ' || t.foto(1), '23514 processando|-|-|v0|presa');
   PERFORM t.eq('A18b', concat_ws(' ', t.grava(2, NULL, t.arr(t.prod(1)), 'cota_negada'), t.foto(2), t.linhas(2), t.evs(2)), 'gravado processada|nao_lida|cota_negada|v0|livre - nao_lida(processando>processada)');
 END $$;
@@ -265,7 +282,8 @@ CREATE FUNCTION t.c_a19() RETURNS void LANGUAGE plpgsql AS $$ DECLARE a text; BE
   UPDATE public.agente_pedido_entrada SET estado = 'processando', run_id = t.u('7', 1), lease_ate = now() + interval '3 minutes';
   DELETE FROM public.profiles; PERFORM t.grava(1, 'pedido', t.arr(t.prod(1)));
   PERFORM t.eq('A20b', t.foto(1) || (SELECT cliente_user_id IS NULL AND cliente_origem IS NULL FROM public.agente_pedido_entrada), 'processada|pedido|-|v2|livretrue');
-  PERFORM t.eq('A16', (SELECT count(*) FROM public.sales_orders)::text, '1');
+  a := 'aceitou'; BEGIN INSERT INTO public.sales_orders VALUES (t.u('f', 1)); EXCEPTION WHEN SQLSTATE 'P0099' THEN a := 'barrou'; END;
+  PERFORM t.eq('A16', a, 'barrou');  -- a sentinela morde; se uma RPC escrevesse lá, o caso dela cairia
 END $$;
 SET client_min_messages = warning;
 DO $$ DECLARE f text; BEGIN
@@ -277,7 +295,7 @@ DO $$ DECLARE f text; BEGIN
 END $$;
 SELECT CASE WHEN passou THEN 'PASS ' || caso ELSE 'FAIL ' || caso || ' - esperado [' || COALESCE(esperado, 'NULL') || '], veio [' || COALESCE(veio, 'NULL') || ']' END FROM t.res ORDER BY n;
 SQL
-ESPERADOS=33
+ESPERADOS=38
 casos() { sql "$1" -f "$DIR/casos.sql" 2>&1 || echo "FAIL casos_nao_terminaram"; }
 clona real casos; sql casos -f "$DIR/apoio.sql" >/dev/null
 casos casos > "$DIR/c.log"; N="$(grep -c '^PASS ' "$DIR/c.log" || true)"
@@ -340,8 +358,14 @@ sabota "a falha substitui as linhas" "  IF p_classe IS NULL THEN
     -- já lida" "A19"
 sabota "a falha apaga o resultado bom" "resultado = CASE WHEN v_ent.versao >= 1 THEN v_ent.resultado ELSE 'nao_lida' END" "resultado = 'nao_lida'" "A19"
 sabota "sem conferir o run_id" "OR v_ent.run_id IS DISTINCT FROM p_run_id " "" "A2"
-sabota "lease vencido ainda grava" " OR v_ent.lease_ate <= v_agora THEN" " THEN" "A2b"
-sabota "ignora a mensagem nova" "IF v_ent.mensagens_seq IS DISTINCT FROM p_mensagens_seq THEN" "IF false THEN" "A3"
+sabota "lease vencido ainda grava" " OR (v_ent.lease_ate > v_agora) IS NOT TRUE THEN" " THEN" "A2b A2c"
+sabota "lease nulo passa" "(v_ent.lease_ate > v_agora) IS NOT TRUE THEN" "v_ent.lease_ate <= v_agora THEN" "A2c"
+sabota "ignora a mensagem nova" "IF v_ent.mensagens_seq IS DISTINCT FROM p_mensagens_seq OR" "IF" "A3 A3d"
+sabota "ignora a mensagem ainda sem destino" " OR private.agente_pedido_tem_pendente(v_ent.telefone_chave) THEN" " THEN" "A3b"
+sabota "reivindica com mensagem por destinar" "AND NOT private.agente_pedido_tem_pendente(e.telefone_chave)" "" "A3c"
+sabota "tentativas ficam em -1" "estado = 'coletando', tentativas = 0, run_id" "estado = 'coletando', run_id" "A3d"
+sabota "midia_parcial vale como falha" "IF p_motivo = 'midia_parcial' THEN" "IF false THEN" "A12 A18"
+sabota "classe fora da lista passa" "WHEN p_classe NOT IN ('pedido', 'incerto', 'nao_pedido') THEN 'incerto'" "" "A11b"
 sabota "quantidade nula vira 1" "p_entrada_id, v_rasc, v_versao, r.ordem, v_tipo, NULLIF(btrim(r.linha->>'trecho'), ''), v_produto, v_servico,
             v_qtd," "p_entrada_id, v_rasc, v_versao, r.ordem, v_tipo, NULLIF(btrim(r.linha->>'trecho'), ''), v_produto, v_servico,
             COALESCE(v_qtd, 1)," "A5 A7 A7b"
@@ -352,12 +376,14 @@ sabota "linhas antigas ficam" "  DELETE FROM public.agente_pedido_linha l WHERE 
 sabota "rascunho sem linha segue pendente" "AND d.versao < v_versao AND d.estado = 'pendente' RETURNING" "AND false RETURNING" "A10 A10b A10e"
 sabota "desligado ainda le" "WHERE c.id AND c.ativo;" "WHERE c.id;" "A15"
 sabota "sem esperar o silencio" "AND e.ultima_mensagem_em <= v_agora - make_interval(secs => v_silencio)" "" "A1o"
-sabota "transcreve mensagem de outro run" "WHERE d.message_id = p_message_id AND e.estado = 'processando' AND e.run_id = p_run_id" "WHERE d.message_id = p_message_id AND e.estado = 'processando'" "A14"
+sabota "transcreve mensagem de outro run" "v_ent.estado = 'processando' AND v_ent.run_id = p_run_id AND" "v_ent.estado = 'processando' AND" "A14"
 sabota "le entrada de outro run" "e.estado = 'processando' AND e.run_id = p_run_id AND e.lease_ate > clock_timestamp()) THEN" "e.estado = 'processando' AND e.lease_ate > clock_timestamp()) THEN" "A14c"
-SN=$((SN+1)); troca "LIMIT 1 FOR UPDATE SKIP LOCKED" "LIMIT 1 FOR UPDATE" "$DIR/s$SN.sql"; clona base "s$SN"; aplicar "s$SN" "$DIR/s$SN.sql" >/dev/null
-C="$(corrida "s$SN")"; if [ "$C" != "$VERDE_A1" ]; then ok "S$SN sem SKIP LOCKED o A1 fica vermelho ($C)"; else nok "S$SN A1 seguiu verde"; fi
+SN=$((SN+1)); troca "LIMIT 1 FOR UPDATE SKIP LOCKED" "LIMIT 1 FOR UPDATE" "$DIR/s$SN.sql"; clona base "s$SN"; A=falhou; case "$(aplicar "s$SN" "$DIR/s$SN.sql")" in *POS_AGENTE_PROCESSAMENTO_OK*) A=aplicou;; esac
+eq "S$SN sem SKIP LOCKED a segunda espera a primeira" "$A $(corrida "s$SN")" "aplicou A=1/1 B=2/1"
 SN=$((SN+1)); troca "EXECUTE format('REVOKE ALL ON FUNCTION public.%s FROM PUBLIC, anon, authenticated, service_role', f);" "" "$DIR/s$SN.sql"; clona base "s$SN"
 case "$(aplicar "s$SN" "$DIR/s$SN.sql")" in *POS_AGENTE_PROCESSAMENTO_FALHOU*) ok "S$SN a POS derruba a funcao aberta ao app";; *) nok "S$SN a POS deixou passar";; esac
+SN=$((SN+1)); clona base "s$SN"; sql "s$SN" -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO claude_ro" >/dev/null
+case "$(aplicar "s$SN" "$MIG")" in *POS_AGENTE_PROCESSAMENTO_FALHOU*) ok "S$SN papel a mais no default: a POS derruba";; *) nok "S$SN a POS deixou passar";; esac
 
 echo "RESULTADO PASS=$PASS FAIL=$FAIL (controles $CONTROLE, sabotagens $SN)"
 [ "$FAIL" = 0 ] && [ "$PASS" = $((CONTROLE + SN)) ]

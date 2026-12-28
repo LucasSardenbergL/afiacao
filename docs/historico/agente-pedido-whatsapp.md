@@ -390,3 +390,30 @@ detector ganhou `transcreverAudio(`.
 
 Recomendação: o agente apaga cada transcrição logo depois de gravar o texto, na F1.6. Transcrição sem id não dá para
 apagar por aqui: contar, não calar.
+
+## F1.6, METADE — reivindicar e gravar a leitura, em SQL (2026-12-27)
+
+Migration `20261228010000_agente_pedido_processamento.sql`: as quatro RPCs que a edge vai chamar, só para `service_role`.
+A edge e o cron ficam para depois da F0.2 (formato real da mídia): agendar antes chamaria uma URL que não existe.
+
+**Quem decide a empresa é o banco.** O payload traz candidatos; `empresa` e `preco` são ignorados. Um candidato só da Oben
+cujo código também está ativo na Colacor vira pendência `empresa` com os dois: em 2026-12-27 eram 420 códigos assim, e
+aceitar o único candidato escolheria a empresa por omissão. Gêmeo inativo não conta.
+
+**Decisões que o plano não fechava.** Serviço inexistente ou inativo é `sem_candidato`. `nao_pedido` com linha é `incerto`.
+Motivo junto com classe é erro de quem chama (23514), e `midia_parcial` não vale como motivo de falha: a fila esconderia que
+a releitura falhou.
+
+**O que o Codex pegou:** mensagem que chegou e a triagem ainda não destinou não muda `mensagens_seq`, e a leitura velha era
+gravada. A view `agente_pedido_mensagem_pendente` já avisava que a F1.6 tinha de consultá-la. Agora gravar devolve
+`reprocessar`, e reivindicar não pega a entrada até a triagem passar. Também: `tentativas` ficava em -1 no descarte, lease
+nulo passava, e a transcrição olhava o relógio antes da trava. Não procedeu em produção o `EXECUTE` automático dos
+`sandbox_exec` (nenhuma função do agente o tem); mesmo assim a pós-condição agora exige a lista exata de quem executa.
+
+**Ficou de fora, para antes da F1.10:**
+
+- a Sombra (F1.9) tira da conta a entrada `nao_pedido` cuja releitura falhou depois (motivo preenchido). Pode esconder um
+  pedido; a correção é contar como não lida quando `motivo` não é nulo;
+- apagar a linha de configuração (só pelo SQL Editor) congela a triagem, lease vencido inclusive. Para desligar, `ativo = false`.
+
+**Prova.** `db/test-agente-pedido-gravacao.sh`: 38 casos, duas sessões concorrentes e 31 sabotagens, em C e pt_BR.
