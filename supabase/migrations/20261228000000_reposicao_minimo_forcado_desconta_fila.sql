@@ -23,7 +23,7 @@ DO $pre$
 DECLARE
   v_md5 text := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)'));
 BEGIN
-  IF v_md5 IS NULL OR v_md5 NOT IN ('de2e4a5b1ed38c421b3de0b7bcfbb7e9', 'fbaa5fe819398ce4ac10ccf3998efac4') THEN
+  IF v_md5 IS NULL OR v_md5 NOT IN ('de2e4a5b1ed38c421b3de0b7bcfbb7e9', 'e5a69d08edc903c02c86bd10b5b8e03e') THEN
     RAISE EXCEPTION 'PRE FALHOU: motor vivo (md5 %) não é o predecessor revisado nem este — reconcilie antes de aplicar', v_md5;
   END IF;
 END
@@ -145,7 +145,7 @@ BEGIN
     SELECT pcs2.empresa, pci.sku_codigo_omie::text AS sku_codigo_omie, SUM(pci.qtde_final) AS qtde,
            -- [MÍNIMO × FILA] a parte do a caminho que ainda não virou pedido no Omie: comprada, mas não despachada.
            SUM(pci.qtde_final) FILTER (WHERE pcs2.status IN ('aprovado_aguardando_disparo','falha_envio')
-                                         AND NULLIF(btrim(pcs2.omie_pedido_compra_numero), '') IS NULL) AS na_fila
+                                         AND pcs2.omie_pedido_compra_numero IS NULL) AS na_fila
     FROM pedido_compra_item pci
     JOIN pedido_compra_sugerido pcs2 ON pcs2.id = pci.pedido_id
     -- [RELÓGIO ÚNICO] o retrato que o motor lê (1 linha por SKU: pkey empresa+sku — o LEFT JOIN não duplica item).
@@ -350,11 +350,15 @@ BEGIN
   ),
   -- [MÍNIMO × FILA] o que está na fila pelo código SUBSTITUÍDO atende a demanda do novo. Só a fila: o que já foi ao Omie pelo
   -- antigo não entra (sem retrato dele, contaria o já recebido). 1:1 e só entre códigos sem grupo de embalagem, como o
-  -- residual_antigo. Cadeia não existe: trg_sku_substituicao_consolidacao_guard a recusa.
+  -- residual_antigo. Cadeia não existe: trg_sku_substituicao_consolidacao_guard a recusa. Só a parte LIVRE: o vendido em
+  -- aberto do antigo acima do físico dele já tem dono (físico desconhecido = 0: abate menos, a conta de antes).
   fila_antigo AS (
-    SELECT btrim(sf.sku_codigo_novo) AS sku, SUM(etf.na_fila) AS qtde
+    SELECT btrim(sf.sku_codigo_novo) AS sku, SUM(GREATEST(0, etf.na_fila - GREATEST(0, COALESCE(cpf.qtde, 0) - COALESCE(invf.saldo, 0)))) AS qtde
     FROM sku_substituicao sf
     JOIN em_transito etf ON etf.sku_codigo_omie = btrim(sf.sku_codigo_antigo) AND etf.na_fila > 0
+    LEFT JOIN comprometido cpf ON cpf.sku = btrim(sf.sku_codigo_antigo)
+    LEFT JOIN inv_saldo invf ON invf.sku = btrim(sf.sku_codigo_antigo)
+                            AND invf.synced_at >= v_retrato_ref - INTERVAL '24 hours' AND invf.synced_at <= v_retrato_teto
     WHERE sf.empresa = p_empresa AND sf.status = 'aplicada' AND sf.acao_parametros = 'consolidar_demanda'
       AND btrim(sf.sku_codigo_novo) <> btrim(sf.sku_codigo_antigo)
       AND NOT EXISTS (SELECT 1 FROM equiv eqf WHERE eqf.sku = btrim(sf.sku_codigo_antigo))
@@ -914,7 +918,7 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc p
      WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')
-       AND md5(p.prosrc) = 'fbaa5fe819398ce4ac10ccf3998efac4'
+       AND md5(p.prosrc) = 'e5a69d08edc903c02c86bd10b5b8e03e'
        AND p.provolatile = 'v' AND NOT p.prosecdef
        AND p.proconfig @> ARRAY['search_path=public, pg_temp', 'statement_timeout=120s']
        AND has_function_privilege('authenticated', p.oid, 'EXECUTE') AND has_function_privilege('service_role', p.oid, 'EXECUTE')
