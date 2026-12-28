@@ -53,6 +53,8 @@ export interface RespostaDisparo {
   falhas?: number | null;
   aguardando_portal_sayerlack?: number | null;
   portal_fechado?: number | null;
+  // Edge v1.28+: fora a Sayerlack, fornecedor não atende de sábado 0h a segunda 6h.
+  fim_de_semana?: number | null;
   portal_recusa_definitiva?: number | null;
   // Edge v1.18+: desfechos que antes só iam para o log. Bundle velho não manda → undefined.
   nao_disparados?: number | null;
@@ -119,6 +121,13 @@ export function interpretarRespostaDisparo(
       message: ok > 0
         ? `Pedido #${pedidoId}: o pedido de compra já existia no Omie e foi registrado agora. Mas os itens também estão no pedido ${listaNovos}: cancele ou ajuste um dos dois, senão a compra sai em dobro`
         : `Pedido #${pedidoId}: ${novo}. Nada foi enviado. A consulta ao Omie não confirmou o pedido de compra de um disparo anterior: procure AFI-${pedidoId} no Omie`,
+    };
+  }
+  // Antes do "não saiu" genérico: a edge soma este caso em nao_disparados.
+  if ((data?.fim_de_semana ?? 0) > 0) {
+    return {
+      tone: 'warning',
+      message: `Pedido #${pedidoId}: o fornecedor não atende no fim de semana. Nada foi enviado e o pedido ficou como estava — dispare de novo a partir de segunda 06:00`,
     };
   }
   // Uma parte do pedido (ou ele inteiro) NÃO saiu nesta tentativa. Vem antes dos sucessos: num pedido dividido, a parte que

@@ -9,7 +9,7 @@ import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { chamarOmie } from "../_shared/omie-cliente.ts";
 import { hojeSP } from "../_shared/hoje-sp.ts";
 import { colunasRecebimentoCalendario, previsaoComCalendario } from "./previsao.ts";
-import { abririaEnvioNovoAoPortal, ehRecusaDefinitivaPortal, MENSAGEM_PORTAL_FECHADO, mensagemRecusaDefinitiva, portalSayerlackFechado } from "./janela-portal.ts";
+import { abririaEnvioNovoAoPortal, ehRecusaDefinitivaPortal, MENSAGEM_FIM_DE_SEMANA, MENSAGEM_PORTAL_FECHADO, mensagemRecusaDefinitiva, outrosFornecedoresFechados, portalSayerlackFechado } from "./janela-portal.ts";
 import { classificarConsultaPo } from "./consulta-po.ts";
 import { lerRecompra, listarPedidos, mensagemRecomprado, type VereditoRecompra } from "./falha-recomprada.ts";
 import { montarProdutosIncluir } from "./produto-po.ts";
@@ -2353,6 +2353,28 @@ Deno.serve(async (req: Request) => {
       aprovados = seguem;
     }
 
+    // Os outros fornecedores não atendem no fim de semana: nada de PO nem mensagem até segunda. Sem write, como acima; não há
+    // reenvio automático deles, então quem dispara de novo é o founder. Vale em qualquer modo: o dry_run também cria PO real.
+    if (outrosFornecedoresFechados(new Date())) {
+      const seguem: PedidoRow[] = [];
+      for (const p of aprovados) {
+        if ((p.empresa ?? "").toUpperCase() !== "OBEN" || isSayerlackOben(p)) {
+          seguem.push(p);
+          continue;
+        }
+        console.warn(`[disparar-pedidos] Pedido ${p.id}: fim de semana, fornecedor não atende — não enviado`);
+        barradosJanela.push({
+          pedido_id: p.id,
+          fornecedor: p.fornecedor_nome,
+          status_final: "fim_de_semana",
+          valor: p.valor_total,
+          canal: p.canal_pedido ?? "—",
+          aviso: MENSAGEM_FIM_DE_SEMANA,
+        });
+      }
+      aprovados = seguem;
+    }
+
     // PR5: divide pedidos Sayerlack/OBEN com >4 itens em filhos menores que
     // caibam na janela de 60s do Browserless. Cada filho vira um pedido
     // independente no banco e segue o caminho normal (portal → Omie).
@@ -2526,6 +2548,7 @@ Deno.serve(async (req: Request) => {
     const falhas = resultados.filter((r) => r.status_final === "falha_envio").length;
     const aguardandoPortal = resultados.filter((r) => r.status_final === "aguardando_portal_sayerlack").length;
     const portalFechado = resultados.filter((r) => r.status_final === "portal_fechado").length;
+    const fimDeSemana = resultados.filter((r) => r.status_final === "fim_de_semana").length;
     const portalRecusaDefinitiva = resultados.filter((r) => r.status_final === "portal_recusa_definitiva").length;
     const poManualNoOmie = resultados.filter((r) => r.status_final === "po_manual_no_omie").length;
     const recomprados = resultados.filter((r) => r.status_final === "recomprado_em_outro_pedido");
@@ -2581,12 +2604,14 @@ Deno.serve(async (req: Request) => {
         disparados: disparadosOk,
         aguardando_portal_sayerlack: aguardandoPortal,
         portal_fechado: portalFechado,
+        fim_de_semana: fimDeSemana, // v1.28
         portal_recusa_definitiva: portalRecusaDefinitiva,
         falhas,
         // v1.18: os dois desfechos que o log já separava agora saem também na RESPOSTA. Sem eles,
         // `disparado_sem_registro` (PO real no Omie sem registro local) chegava ao caller como
         // disparados=0/falhas=0 → "nada a disparar", e o lote contava como disparado.
-        nao_disparados: naoDisparados,
+        // v1.28: soma os segurados no fim de semana — a tela que não conhece `fim_de_semana` ainda avisa que não saiu.
+        nao_disparados: naoDisparados + fimDeSemana,
         // v1.27: por que não saíram, sem repetir (as partes de um pedido dividido costumam ter o mesmo motivo).
         motivos_nao_disparados: [...new Set(resultados.filter((r) => r.status_final === "nao_disparado").map((r) => r.aviso ?? r.erro).filter((m) => !!m))],
         // v1.27: o portal pode ter recebido; sem isto a tela dizia "nada a disparar".
