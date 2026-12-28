@@ -126,6 +126,11 @@ export const AUTHZ_FUNCOES_FECHADAS: Record<string, FuncaoFechada> = {
     permitido: PORTA_GATE,
     motivo: 'aprova pedido de compra e sela os itens; gate private.cap_compras_ler nos dois overloads',
   },
+  'public.aprovar_pedido_conferido': {
+    fechadaPor: '20261227234500_reposicao_retry_minimo_e_trava_promocao.sql',
+    permitido: PORTA_GATE,
+    motivo: 'confere os itens vistos na tela e aprova o pedido de compra; gate private.cap_compras_ler',
+  },
   // 2026-09-06 — as 2 primitivas do SELO DE APROVAÇÃO do pedido Sayerlack (M1, #2187).
   // `authenticated` alcança DE PROPÓSITO: quem aprova é o comprador logado, e o gate no corpo é
   // `private.cap_compras_ler`. O que esta Parte E protege aqui é o `anon` — a migration nasce
@@ -832,6 +837,11 @@ export const AUTHZ_FUNCOES_FECHADAS: Record<string, FuncaoFechada> = {
     fechadaPor: '20260908220625_desconto_backfill_aplicar.sql',
     permitido: PORTA_FECHADA,
     motivo: 'escreve order_items.desconto_valor a partir do plano já conciliado; SECDEF, chamada só pela edge omie-desconto-backfill sob authorizeCronOrStaff',
+  },
+  'public.reposicao_aposentar_preco_portal': {
+    fechadaPor: '20261227233000_preco_portal_situacao_e_condicao.sql',
+    permitido: PORTA_FECHADA,
+    motivo: 'tira de pedido pendente o preço lido em condição que mudou; SECDEF, só o gatilho da leitura e aprovar_pedido_conferido',
   },
   'public.reposicao_aplicar_preco_portal': {
     fechadaPor: '20261226233000_preco_portal_item_sem_preco.sql',

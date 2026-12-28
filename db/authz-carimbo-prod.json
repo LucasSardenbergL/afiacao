@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-27T22:36:24.391Z",
-  "sourceHead": "a72807098814e60698d476c2de71f0d4ff74f0f4",
+  "medidoEm": "2026-12-28T00:42:27.326Z",
+  "sourceHead": "af718f671e4aacbe869f4166429e27c251d2a12d",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -11,12 +11,25 @@
   "audits": {
     "funcoes": {
       "script": "authz:funcoes:prod",
-      "exit": 0,
-      "resumo": "✅ o EXECUTE de prod bate com o contrato nas 131 função(ões) da allowlist. ⚠️ 2 delas têm o fecho FORA do repo (fechadaPor=null) e portanto NÃO são vigiadas pelo CI: public.consolidar_demanda_sku, public.aplicar_sql.",
-      "denominador": "🔎 authz:funcoes:prod — 133 definição(ões) lida(s) para 131 chave(s) da allowlist.",
-      "contratoFingerprint": "6e352fd12d40cf992c95c76d9f5e10a8c227134a425266348ab6ca820529d0a8",
+      "exit": 1,
+      "resumo": "authz:funcoes:prod — 2 divergência(s) de EXECUTE. Ver scripts/authz-funcoes-fechadas.ts.",
+      "denominador": "🔎 authz:funcoes:prod — 133 definição(ões) lida(s) para 133 chave(s) da allowlist.",
+      "contratoFingerprint": "549f35f8af192b6e3919930c23e5d3dc0f3d6cffc6c776be7182efea0a233922",
       "auditorFingerprint": "8971003ee5ae2343ff6129fe9569b7afb3b5cfd5bab5abed86c6e27520c8358f",
-      "achados": []
+      "achados": [
+        {
+          "id": "972952a3961ba017",
+          "linha": "❌ public.aprovar_pedido_conferido — [FUNCAO_AUSENTE_EM_PROD] public.aprovar_pedido_conferido está na allowlist e NÃO existe no banco — foi removida, renomeada, ou a allowlist ficou obsoleta.",
+          "primeiraVez": "2026-12-28",
+          "ultimaVez": "2026-12-28"
+        },
+        {
+          "id": "86e0d7b2cc08d7ac",
+          "linha": "❌ public.reposicao_aposentar_preco_portal — [FUNCAO_AUSENTE_EM_PROD] public.reposicao_aposentar_preco_portal está na allowlist e NÃO existe no banco — foi removida, renomeada, ou a allowlist ficou obsoleta.",
+          "primeiraVez": "2026-12-28",
+          "ultimaVez": "2026-12-28"
+        }
+      ]
     },
     "grants": {
       "script": "authz:grants:prod",
@@ -29,12 +42,19 @@
     },
     "audit": {
       "script": "authz:audit:prod",
-      "exit": 0,
-      "resumo": "✅ gate do manifest vale no corpo VIVO das 43 funções, e as 0 reescritas baselinadas batem no md5 de prod.",
-      "denominador": "🔎 authz:audit:prod — 44 definição(ões) lida(s) para 43 chave(s) do manifest.",
-      "contratoFingerprint": "b4a98226dfb4ee043a6ed03c89eb261dc3e764049b6788f58ebc9f331243d76f",
+      "exit": 1,
+      "resumo": "authz:audit:prod — 1 divergência(s).",
+      "denominador": "🔎 authz:audit:prod — 44 definição(ões) lida(s) para 44 chave(s) do manifest.",
+      "contratoFingerprint": "9d90ae6132f87e65dbed840f8b573a824bbb7bc6aaa54677163d6fd2ce5dc6e1",
       "auditorFingerprint": "8243bb07ec22b02ca36694989777a7859c086994435fe38f9e48b649907e8909",
-      "achados": []
+      "achados": [
+        {
+          "id": "a74d529b8ebdc295",
+          "linha": "❌ AUSENTE_EM_PROD: public.aprovar_pedido_conferido está no AUTHZ_MANIFEST e não existe no banco.",
+          "primeiraVez": "2026-12-28",
+          "ultimaVez": "2026-12-28"
+        }
+      ]
     },
     "claudeRo": {
       "script": "authz:claude-ro:prod",
@@ -57,34 +77,16 @@
     "corpo": {
       "script": "deriva:corpo:prod",
       "exit": 1,
-      "resumo": "deriva-corpo — 4 divergência(s) em prod (4 SEM_PAR) — ver as linhas ❌",
-      "denominador": "🔎 deriva-corpo — 831 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@f0da4c53e (fetch ok) · prod 2026-12-27 22:37:28.019287Z",
+      "resumo": "deriva-corpo — 1 divergência(s) em prod (1 SEM_PAR) — ver as linhas ❌",
+      "denominador": "🔎 deriva-corpo — 836 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@f9ff34fd5 (fetch ok) · prod 2026-12-28 00:43:06.097664Z",
       "contratoFingerprint": "bcc45f8609da8d2e88d5c0e5afdce2c848a8d43e016a54d6e71ed657c6508ff5",
       "auditorFingerprint": "97a4c7b0b831b8171f3e55868b5368c48fd3fdb5174a054402537b73b977ea50",
       "achados": [
         {
-          "id": "2021f7353ac34cf8",
-          "linha": "❌ [SEM_PAR] gerar_pedidos_sugeridos_ciclo(text,date): corpo que nenhuma das 43 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261226040000_reposicao_bloqueio_item_em_envio.sql (xmin 20794493)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
-        },
-        {
-          "id": "4a96e0585d34f4c5",
-          "linha": "❌ [SEM_PAR] sayerlack_retry_orfaos(): corpo que nenhuma das 2 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261224235500_reposicao_falha_recomprada_saidas.sql (xmin 20794493)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
-        },
-        {
-          "id": "ffcf3066a21353af",
-          "linha": "❌ [SEM_PAR] gerar_pedidos_oportunidade_ciclo(text,date,text[]): corpo que nenhuma das 11 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261226040000_reposicao_bloqueio_item_em_envio.sql (xmin 20794493)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
-        },
-        {
-          "id": "558ba492f6e6a95e",
-          "linha": "❌ [SEM_PAR] reposicao_sem_preco_portal_skus(boolean,bigint[]): corpo que nenhuma das 1 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261226233000_preco_portal_item_sem_preco.sql (xmin 20796007)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
+          "id": "f1a37d662a96cf78",
+          "linha": "❌ [SEM_PAR] reposicao_portal_nao_recebeu(bigint,text,text): corpo que nenhuma das 1 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261227150000_reposicao_portal_nao_recebeu.sql (xmin 20811785)",
+          "primeiraVez": "2026-12-28",
+          "ultimaVez": "2026-12-28"
         }
       ]
     }

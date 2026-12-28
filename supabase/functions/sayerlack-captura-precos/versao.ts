@@ -51,8 +51,11 @@ export const respostaSonda = criarRespostaSonda("sayerlack-captura-precos");
  * registra a condição de pagamento da tela; modo desconhecido é recusado em vez de virar captura completa.
  *
  * `v2.1-portal-fechado`: de sábado 12h a segunda 6h (SP) o portal está desligado e nada é tentado (`portal_fechado`).
+ *
+ * `v2.2-linha-propria`: só apaga linha que é desta leitura; declara a `situacao` da rodada (queda, recusa ou incerta);
+ * recusa rodada com duas condições de pagamento e retira de pedido pendente o preço de condição antiga.
  */
-export const VERSAO = "v2.1-portal-fechado";
+export const VERSAO = "v2.2-linha-propria";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

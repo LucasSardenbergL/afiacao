@@ -322,6 +322,34 @@ export function podePersistirRun(
   return { pode: true, motivo: null };
 }
 
+// O que a rodada deixou para trás no portal. O banco decide por isto, nunca pelo texto do erro:
+//   queda_limpa — caiu antes de abrir linha, ou com a grade comprovadamente vazia: o item não lido volta em 90 min;
+//   recusa      — senha, cliente, rascunho de alguém ou limpeza sem prova: o automático inteiro para por 20 h;
+//   incerta     — o transporte caiu e o navegador remoto pode seguir aberto: o portal fica reservado até o teto dele;
+//   null        — rodada sem nada a declarar.
+export type SituacaoRodada = 'queda_limpa' | 'recusa' | 'incerta' | null;
+
+const QUEDAS = ['EXCEPTION', 'NAVIGATION_FAILED', 'BUDGET_EXHAUSTED'];
+
+export function situacaoDaRodada(r: {
+  transporteFalhou: boolean;
+  httpStatus: number;
+  success: boolean | null; // null = resposta sem corpo legível
+  erroTipo: string | null;
+  mexeuNoRascunho: boolean | null;
+  linhasFinais: number | null;
+  temNaoLidos: boolean;
+  persistenciaRecusada: boolean;
+}): SituacaoRodada {
+  if (r.transporteFalhou) return 'incerta';
+  // 429/503 = o navegador nem abriu. Qualquer outra resposta ilegível não diz onde parou.
+  if (r.success === null) return r.httpStatus === 429 || r.httpStatus === 503 ? 'queda_limpa' : 'incerta';
+  const limpo = r.mexeuNoRascunho === false || r.linhasFinais === 0;
+  if (!limpo || r.persistenciaRecusada) return 'recusa';
+  if (r.success) return r.temNaoLidos ? 'queda_limpa' : null;
+  return QUEDAS.includes(r.erroTipo ?? '') ? 'queda_limpa' : 'recusa';
+}
+
 // Modo spike captura 1 grupo, determinístico: o grupo do menor sku_portal
 // (WP01.3900* hoje — a referência conferível do spike-A).
 export function escolherGrupoSpike(pares: { grupo_id: string; sku_portal: string }[]): string | null {

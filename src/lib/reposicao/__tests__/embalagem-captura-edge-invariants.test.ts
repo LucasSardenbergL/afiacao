@@ -53,8 +53,10 @@ describe('edge sayerlack-captura-precos: condição de pagamento e item de pedid
   it('nenhum modo cria a rodada por fora da reserva', () => {
     expect(codigo).not.toMatch(/from\("sku_preco_captura_run"\)\s*\.insert/);
   });
-  it('a busca de item avulso nunca limpa o rascunho do portal', () => {
-    expect(codigo).toMatch(/const todosSkusPortal = modo === "sem_preco"\s*\? \[\]/);
+  it('nenhum modo limpa linha que já estava no rascunho do portal', () => {
+    expect(codigo).not.toContain('todosSkusPortal');
+    // só os três cancelamentos do próprio item: select2 indisponível, não encontrado e depois da leitura
+    expect(codigo.match(/await exigirCancelamento\(/g)).toHaveLength(3);
   });
   it('modo desconhecido é recusado, nunca vira captura completa', () => {
     expect(codigo).toMatch(/body\.modo !== "sem_preco"\) \{\s*return jsonResponse\(400/);
@@ -69,14 +71,19 @@ describe('edge sayerlack-captura-precos: condição de pagamento e item de pedid
 describe('edge sayerlack-captura-precos: a queda do portal que o banco reconhece', () => {
   const codigo = readFileSync(EDGE, 'utf8');
   const migration = readFileSync(
-    resolve(process.cwd(), 'supabase/migrations/20261227220000_preco_portal_espera_falha_do_portal.sql'), 'utf8');
+    resolve(process.cwd(), 'supabase/migrations/20261227233000_preco_portal_situacao_e_condicao.sql'), 'utf8');
   it.each(['sem retorno do browser', 'não processado'])('motivo do item "%s"', (texto) => {
     expect(codigo).toMatch(new RegExp(`detalhe: [^\\n]*["\`]${texto}`));
     expect(migration).toContain(`LIKE '${texto}%'`);
   });
-  it('motivo da rodada: começa pelo tipo do erro', () => {
-    expect(migration).toContain("'^(EXCEPTION|NAVIGATION_FAILED|BUDGET_EXHAUSTED|browserless)'");
-    for (const tipo of ["'EXCEPTION'", "'NAVIGATION_FAILED'", "'BUDGET_EXHAUSTED'", '`browserless ']) expect(codigo).toContain(tipo);
-    expect(codigo).toContain('`${envelope.erroTipo ?? "ERRO"}: ${envelope.erro ?? "sem detalhe"}`');
+  it('duas condições na mesma rodada: a leitura descartada não fica como boa', () => {
+    expect(codigo).toMatch(/const condicaoMudou = [\s\S]{0,60}new Set\(\(envelope\.itens \?\? \[\]\)/);
+    expect(codigo).toMatch(/if \(condicaoMudou\) \{[\s\S]{0,500}resultado: "falha", preco: null, detalhe: "não processado/);
+    expect(codigo).toContain('?? (condicaoMudou ? "queda_limpa" : null)');
+  });
+  it('a rodada fecha com a situação, e o banco só solta a espera na queda limpa', () => {
+    expect(codigo).toContain('situacao: situacaoDaRodada({');
+    expect(migration).toContain("c.situacao = 'queda_limpa'");
+    for (const s of ['queda_limpa', 'recusa', 'incerta']) expect(migration).toContain(`'${s}'`);
   });
 });

@@ -301,6 +301,13 @@ export const AUTHZ_MANIFEST: Record<string, AuthzEntry> = {
     requiredGate: { anyOf: [{ call: 'cap_compras_ler' }] },
     motivo: 'aprova pedido de compra e sela os itens (money-path); DEFINER desde a M1 do selo, gate private.cap_compras_ler',
   },
+  // 2026-12-27 — a aprovação que a tela chama. DEFINER porque aposenta o preço de condição vencida antes de comparar
+  // (`reposicao_aposentar_preco_portal`, fechada para `authenticated`); o gate vem antes de qualquer leitura.
+  'public.aprovar_pedido_conferido': {
+    sensitive: true,
+    requiredGate: { anyOf: [{ call: 'cap_compras_ler' }] },
+    motivo: 'confere os itens vistos na tela e aprova o pedido de compra (money-path); gate private.cap_compras_ler',
+  },
   // 2026-09-06 — as duas primitivas do SELO DE APROVAÇÃO do pedido Sayerlack
   // (migration 20260906170000, spec docs/superpowers/specs/2026-09-05-selo-aprovacao-…).
   // SECDEF por DESENHO, não por conveniência: como INVOKER, um aprovador sem SELECT em
@@ -770,6 +777,9 @@ export const ACKNOWLEDGED_SENSITIVE = new Set<string>([
   // e o cron (owner) chamam. Sem GRANT a anon/authenticated: a postcondição da migration aborta se houver, e
   // db/test-preco-portal-item-sem-preco.sh prova a recusa 42501. Fecho: 20261226233000_preco_portal_item_sem_preco.sql.
   'public.reposicao_aplicar_preco_portal',
+  // Tira de pedido pendente o preço lido em condição que mudou. Só o gatilho da leitura e `aprovar_pedido_conferido` a chamam:
+  // `REVOKE ALL ... FROM PUBLIC, anon, authenticated` na 20261227233000, com sabotagem `acl_aposenta` na prova.
+  'public.reposicao_aposentar_preco_portal',
   // Reserva do rascunho do portal: só a mesma edge, com o mesmo fecho.
   'public.reposicao_captura_portal_reservar',
 ]);
