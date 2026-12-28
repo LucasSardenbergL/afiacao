@@ -27,7 +27,7 @@ describe('StatusCiclo — aviso da pausa do fim de semana', () => {
     expect(portal('2026-12-27T10:00', '2026-12-27T09:15')).toBe(`Compras pausadas no fim de semana — novo cálculo ${tela('2026-12-28T06:15')}`);
   });
   it('sábado 12:30, cálculo das 11:15: as sugestões ainda estão na lista', () => {
-    expect(portal('2026-12-26T12:30', '2026-12-26T11:15')).toBe(`Portal Sayerlack fechado até ${tela('2026-12-28T06:00')} — as sugestões saem no próximo cálculo`);
+    expect(portal('2026-12-26T12:30', '2026-12-26T11:15')).toBe(`Portal Sayerlack fechado até ${tela('2026-12-28T06:00')} — sem sugestão nova`);
   });
   it('segunda 06:05, sem cálculo novo: aberto, mas as sugestões ainda não voltaram', () => {
     expect(portal('2026-12-28T06:05', '2026-12-27T17:15')).toBe('Compras voltam no próximo cálculo');

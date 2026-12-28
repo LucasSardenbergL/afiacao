@@ -53,7 +53,7 @@ export function StatusCiclo({ ultimoCalculo, agora }: { ultimoCalculo: Leitura<s
         {fechado
           ? pausadas
             ? `Compras pausadas no fim de semana — novo cálculo ${volta ? format(volta, "EEE HH:mm", { locale: ptBR }) : 'na segunda'}`
-            : `Portal Sayerlack fechado${reabre ? ` até ${format(reabre, "EEE HH:mm", { locale: ptBR })}` : ''} — as sugestões saem no próximo cálculo`
+            : `Portal Sayerlack fechado${reabre ? ` até ${format(reabre, "EEE HH:mm", { locale: ptBR })}` : ''} — sem sugestão nova`
           : pausadas ? 'Compras voltam no próximo cálculo'
           : 'Portal Sayerlack aberto'}
       </span>
