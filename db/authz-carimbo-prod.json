@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-27T22:36:24.391Z",
-  "sourceHead": "a72807098814e60698d476c2de71f0d4ff74f0f4",
+  "medidoEm": "2026-12-28T00:26:14.367Z",
+  "sourceHead": "ae622486d97896b9da0c19a549829e7f80b3b7c9",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -29,12 +29,19 @@
     },
     "audit": {
       "script": "authz:audit:prod",
-      "exit": 0,
-      "resumo": "✅ gate do manifest vale no corpo VIVO das 43 funções, e as 0 reescritas baselinadas batem no md5 de prod.",
-      "denominador": "🔎 authz:audit:prod — 44 definição(ões) lida(s) para 43 chave(s) do manifest.",
-      "contratoFingerprint": "b4a98226dfb4ee043a6ed03c89eb261dc3e764049b6788f58ebc9f331243d76f",
+      "exit": 1,
+      "resumo": "authz:audit:prod — 1 divergência(s).",
+      "denominador": "🔎 authz:audit:prod — 44 definição(ões) lida(s) para 44 chave(s) do manifest.",
+      "contratoFingerprint": "9d90ae6132f87e65dbed840f8b573a824bbb7bc6aaa54677163d6fd2ce5dc6e1",
       "auditorFingerprint": "8243bb07ec22b02ca36694989777a7859c086994435fe38f9e48b649907e8909",
-      "achados": []
+      "achados": [
+        {
+          "id": "a74d529b8ebdc295",
+          "linha": "❌ AUSENTE_EM_PROD: public.aprovar_pedido_conferido está no AUTHZ_MANIFEST e não existe no banco.",
+          "primeiraVez": "2026-12-28",
+          "ultimaVez": "2026-12-28"
+        }
+      ]
     },
     "claudeRo": {
       "script": "authz:claude-ro:prod",
@@ -56,37 +63,12 @@
     },
     "corpo": {
       "script": "deriva:corpo:prod",
-      "exit": 1,
-      "resumo": "deriva-corpo — 4 divergência(s) em prod (4 SEM_PAR) — ver as linhas ❌",
-      "denominador": "🔎 deriva-corpo — 831 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@f0da4c53e (fetch ok) · prod 2026-12-27 22:37:28.019287Z",
+      "exit": 0,
+      "resumo": "✅ deriva-corpo — 836 identidade(s) batem com o repo (764 em dia, 59 só cosméticas, 12 aceitas na baseline) e 41 aposentada(s) estão ausentes",
+      "denominador": "🔎 deriva-corpo — 836 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@74d20b0ae (fetch ok) · prod 2026-12-28 00:26:50.425293Z",
       "contratoFingerprint": "bcc45f8609da8d2e88d5c0e5afdce2c848a8d43e016a54d6e71ed657c6508ff5",
       "auditorFingerprint": "97a4c7b0b831b8171f3e55868b5368c48fd3fdb5174a054402537b73b977ea50",
-      "achados": [
-        {
-          "id": "2021f7353ac34cf8",
-          "linha": "❌ [SEM_PAR] gerar_pedidos_sugeridos_ciclo(text,date): corpo que nenhuma das 43 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261226040000_reposicao_bloqueio_item_em_envio.sql (xmin 20794493)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
-        },
-        {
-          "id": "4a96e0585d34f4c5",
-          "linha": "❌ [SEM_PAR] sayerlack_retry_orfaos(): corpo que nenhuma das 2 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261224235500_reposicao_falha_recomprada_saidas.sql (xmin 20794493)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
-        },
-        {
-          "id": "ffcf3066a21353af",
-          "linha": "❌ [SEM_PAR] gerar_pedidos_oportunidade_ciclo(text,date,text[]): corpo que nenhuma das 11 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261226040000_reposicao_bloqueio_item_em_envio.sql (xmin 20794493)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
-        },
-        {
-          "id": "558ba492f6e6a95e",
-          "linha": "❌ [SEM_PAR] reposicao_sem_preco_portal_skus(boolean,bigint[]): corpo que nenhuma das 1 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261226233000_preco_portal_item_sem_preco.sql (xmin 20796007)",
-          "primeiraVez": "2026-12-27",
-          "ultimaVez": "2026-12-27"
-        }
-      ]
+      "achados": []
     }
   }
 }
