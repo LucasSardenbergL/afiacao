@@ -414,6 +414,9 @@ nulo passava, e a transcrição olhava o relógio antes da trava. Não procedeu 
 
 - a Sombra (F1.9) tira da conta a entrada `nao_pedido` cuja releitura falhou depois (motivo preenchido). Pode esconder um
   pedido; a correção é contar como não lida quando `motivo` não é nulo;
+- aceito, sem correção: histórico atrasado que chega no meio de uma leitura também a descarta, embora a triagem o mande para
+  outra entrada. Custa uma releitura; no último minuto do prazo de 2 horas, a entrada fecha como não lida, visível na fila.
+  Evitar exigiria copiar aqui a regra de mensagem antiga da triagem;
 - apagar a linha de configuração (só pelo SQL Editor) congela a triagem, lease vencido inclusive. Para desligar, `ativo = false`.
 
 **Prova.** `db/test-agente-pedido-gravacao.sh`: 38 casos, duas sessões concorrentes e 31 sabotagens, em C e pt_BR.
