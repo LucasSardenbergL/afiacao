@@ -17,6 +17,7 @@ import { Link } from 'react-router-dom';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { provisorioConsolidado } from '@/lib/financeiro/dre-helpers';
 import { eliminacaoPendente, eliminacaoSemCobranca, empresasSemSnapshot, exibicaoConsolidado, paraLinhasConsolidado, type LinhaConsolidado } from '@/lib/financeiro/consolidado-intercompany';
+import { anosDoSeletor } from '@/lib/financeiro/anos-seletor';
 
 const fmt = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
@@ -170,7 +171,7 @@ const FinanceiroIntercompany = () => {
           <Select value={String(ano)} onValueChange={v => setAno(Number(v))}>
             <SelectTrigger className="w-[100px]"><SelectValue /></SelectTrigger>
             <SelectContent>
-              {[2025, 2026].map(y => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}
+              {anosDoSeletor(2025).map(y => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}
             </SelectContent>
           </Select>
         </div>

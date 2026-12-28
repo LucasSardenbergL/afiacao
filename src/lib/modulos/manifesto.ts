@@ -227,6 +227,7 @@ export const MODULOS: ModuloApp[] = [
       "src/pages/__tests__/FinanceiroIc.leitura-falhou.test.tsx",
       "src/pages/__tests__/FinanceiroIntercompanyFila.sem-cobranca.test.tsx",
       "src/pages/__tests__/FinanceiroSync.erro-honesto.test.tsx",
+      "src/pages/__tests__/Financeiro.seletor-de-ano.test.tsx",
       "src/hooks/__tests__/useFinanceiro.erros-carga.test.tsx",
       "src/hooks/__tests__/useFinanceiro.mes-fechado.test.tsx",
       "src/hooks/__tests__/useFinanceiro.dre-consolidado-paralelo.test.tsx",

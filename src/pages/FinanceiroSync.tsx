@@ -11,6 +11,7 @@ import {
   ArrowDownCircle, ArrowUpCircle, Layers, BarChart3, Wallet,
   CheckCircle2, XCircle, Clock
 } from 'lucide-react';
+import { anosDoSeletor } from '@/lib/financeiro/anos-seletor';
 
 interface SyncResult {
   entity: string;
@@ -232,7 +233,7 @@ const FinanceiroSync = () => {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {[2024, 2025, 2026].map(y => (
+                {anosDoSeletor(2024).map(y => (
                   <SelectItem key={y} value={String(y)}>{y}</SelectItem>
                 ))}
               </SelectContent>
