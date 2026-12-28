@@ -83,6 +83,7 @@ export const lerDetalhamentoDre: Leitor<DetalhamentoDre> = (v, onde) => {
     despesas: campo(o, 'despesas', registro(numero), onde),
   };
   opcional(d, o, 'categorias_nao_mapeadas', lista(texto), onde);
+  opcional(d, o, 'parcelas_divida', (p, em) => ({ juros: campo(objeto(p, em), 'juros', numero, em) }), onde);
   opcional(d, o, 'impostos', lerImpostos, onde);
   opcional(d, o, 'regime_tributario', uniao(['simples', 'presumido']), onde);
   opcional(d, o, 'caixa_estimado', booleano, onde);

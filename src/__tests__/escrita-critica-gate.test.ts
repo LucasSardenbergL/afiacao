@@ -122,7 +122,7 @@ const E1_DIVIDA: ReadonlyMap<string, number> = new Map([
   // sítio único `alertarFornecedor()`. Era o alerta de "senha do portal expirou" — uma
   // escrita cega no caminho que EXISTE para avisar o founder de que o pedido parou;
   // falhando calada, o silêncio do banco somava ao silêncio que o PR conserta.
-  ['supabase/functions/enviar-pedido-portal-sayerlack/index.ts', 7], // #PR captura de custo: 2 escritas passaram a capturar error (9→7)
+  ['supabase/functions/enviar-pedido-portal-sayerlack/index.ts', 5], // #PR captura de custo (9→7); #4904: conferência da reserva e watchdog capturam error (7→5)
   ['supabase/functions/extrair-sinais-ligacao/index.ts', 1],
   ['supabase/functions/gerar-pedidos-diario/index.ts', 2],
   ['supabase/functions/gmail-webhook-receiver/index.ts', 5],

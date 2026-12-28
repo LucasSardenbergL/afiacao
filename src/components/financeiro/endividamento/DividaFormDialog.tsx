@@ -6,6 +6,7 @@ import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { Loader2, Plus, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
 import {
   Dialog,
   DialogContent,
@@ -30,6 +31,7 @@ import {
 import { COMPANIES } from '@/contexts/CompanyContext';
 import type { TablesInsert } from '@/integrations/supabase/types';
 import { useUpsertDivida, useReplaceParcelas } from '@/hooks/useEndividamento';
+import { parcelasIncompletas } from '@/lib/financeiro/endividamento-helpers';
 import type {
   Divida,
   Parcela,
@@ -197,6 +199,13 @@ export function DividaFormDialog({
   const salvando = upsert.isPending || replaceParcelas.isPending;
 
   const onSubmit = async (v: DividaFormValues) => {
+    const incompletas = parcelasIncompletas(linhas);
+    if (incompletas.length > 0) {
+      toast.error(
+        `Preencha vencimento, amortização, juros e total da(s) parcela(s) ${incompletas.join(', ')}. Se não houver juros, escreva 0.`,
+      );
+      return;
+    }
     // id estável: reusa o da dívida em edição, senão gera (necessário p/ associar as parcelas).
     const id = divida?.id ?? crypto.randomUUID();
     const company = v.company;
@@ -460,6 +469,11 @@ function ParcelasEditor({
           Adicionar
         </Button>
       </div>
+      <p className="text-xs text-muted-foreground">
+        O DRE usa os juros daqui quando o total é igual ao do Omie e o vencimento fica a até 7 dias. O
+        total tem de ser amortização + juros. Parcela estimada ou com juros zero não entra. Depois de salvar,
+        recalcule o DRE dos meses.
+      </p>
 
       {linhas.length === 0 ? (
         <p className="text-xs text-muted-foreground">

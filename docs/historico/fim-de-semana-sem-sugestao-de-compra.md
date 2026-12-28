@@ -12,7 +12,7 @@ pelo botão). Em 60 dias, 42 sugestões de outros fornecedores nasceram nela.
 - Pendente de sábado sai na rodada das 13:15; aprovado fica; segunda 06:15 recalcula com a necessidade cheia.
 - A tela diz que as compras estão pausadas e quando há novo cálculo.
 
-**Correção no mesmo dia** (`20261228000000`, edge `disparar-pedidos-aprovados` v1.27): "nenhum fornecedor fora a Sayerlack vai
+**Correção no mesmo dia** (`20261228000000`, edge `disparar-pedidos-aprovados` v1.28): "nenhum fornecedor fora a Sayerlack vai
 colocar pedido para mim no sábado ou domingo".
 - Para os outros a pausa começa sábado 00:00. A Sayerlack segue até 12:00. Todos voltam segunda 06:15.
 - O disparo dos outros também é segurado (sábado 0h a segunda 6h), sem gravar nada: o pedido fica como estava e o Lucas dispara na segunda.

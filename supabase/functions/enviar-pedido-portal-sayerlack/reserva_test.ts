@@ -63,3 +63,78 @@ teste("individual reservado → accepted true com o id", async () => {
   const s = await chamar({ pedido_id: 700, async_mode: true }, { envio_portal_claim_ids: () => json([{ id: 700 }]) });
   igual([s.status, s.corpo.accepted, s.corpo.pedido_ids], [202, true, [700]], "reservado");
 });
+
+/** Run até a porta do portal. `linhas` é o que o banco devolve quando o robô confere a reserva pela última vez. */
+async function ateOPortal(conferencia: () => Response) {
+  h.limpar();
+  let browserless = 0;
+  const patches: Array<{ filtro: string; corpo: Record<string, unknown> }> = [];
+  h.responderForaDoGate(async (r) => {
+    const u = new URL(r.url);
+    if (u.hostname.includes("browserless")) {
+      browserless++;
+      return new Response("sem token", { status: 401 });
+    }
+    const rota = u.pathname.replace("/rest/v1/", "");
+    if (rota === "rpc/sayerlack_senha_portal_credencial") return json([{ senha: "s", origem: "vault", bloqueio: null }]);
+    if (rota === "rpc/envio_portal_claim_ids") return json([{ id: 700 }]);
+    if (rota === "pedido_compra_item") return json([{ id: 1, sku_codigo_omie: "7614", sku_descricao: "VERNIZ", qtde_final: 2, fator_embalagem_portal: null }]);
+    if (rota === "sku_fornecedor_externo") return json([{ sku_omie: "7614", sku_portal: "X.1", unidade_portal: "UN", fator_conversao: 1, ativo: true }]);
+    if (rota === "pedido_compra_sugerido" && r.method === "PATCH") {
+      const corpo = await r.json();
+      patches.push({ filtro: decodeURIComponent(u.search), corpo });
+      return corpo.status_envio_portal === "enviando_portal" ? conferencia() : json([{ id: 700 }]);
+    }
+    if (rota === "pedido_compra_sugerido") return json((r.headers.get("accept") ?? "").includes("vnd.pgrst.object") ? LINHA : [LINHA]);
+    return json([]);
+  });
+  const r = await h.handler()(new Request(`${ENV_TESTE.SUPABASE_URL}/functions/v1/enviar-pedido-portal-sayerlack`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-cron-secret": ENV_TESTE.CRON_SECRET },
+    body: JSON.stringify({ pedido_id: 700, async_mode: false }),
+  }));
+  const corpo = await r.json();
+  return { browserless, patches, corpo };
+}
+
+teste("CONTROLE: pedido ainda reservado → chama o portal", async () => {
+  const s = await ateOPortal(() => json([{ id: 700 }]));
+  igual(s.browserless, 1, "chamou o Browserless");
+  const f = s.patches[0].filtro;
+  igual(typeof s.patches[0].corpo.atualizado_em, "string", "o watchdog conta do envio");
+  igual([f.includes("id=eq.700"), f.includes("status_envio_portal=eq.enviando_portal"), f.includes("status=in.(aprovado_aguardando_disparo,disparado,falha_envio)")], [true, true, true], `a conferência é condicional: ${f}`);
+});
+
+teste("pedido cancelado ou dado como incerto depois da reserva → não chama o portal nem grava", async () => {
+  const s = await ateOPortal(() => json([]));
+  igual([s.browserless, s.patches.length, s.corpo.detalhes?.[0]?.status_final], [0, 1, "reserva_perdida"], "nada enviado, só a conferência");
+});
+
+teste("conferência com erro do banco → não chama o portal e volta à fila", async () => {
+  const s = await ateOPortal(() => json({ message: "boom", code: "57014" }, 500));
+  const u = s.patches.at(-1)!;
+  igual([s.browserless, u.corpo.status_envio_portal, u.filtro.includes("status_envio_portal=eq.enviando_portal")], [0, "erro_retentavel", true], "nada enviado, e só volta à fila se ainda é deste run");
+});
+
+teste("watchdog não marca o pedido que renovou o carimbo depois da leitura", async () => {
+  for (const [marcados, esperado] of [[[], 0], [[{ id: 700 }], 1]] as const) {
+    h.limpar();
+    let filtro = "", tentativas = 0;
+    h.responderForaDoGate((r) => {
+      const u = new URL(r.url);
+      const rota = u.pathname.replace("/rest/v1/", "");
+      if (rota === "pedidos_portal_tentativas") tentativas++;
+      if (rota === "pedido_compra_sugerido" && r.method === "PATCH") {
+        filtro = decodeURIComponent(u.search);
+        return json(marcados);
+      }
+      return json(rota === "pedido_compra_sugerido" ? [{ id: 700 }] : []);
+    });
+    const r = await h.handler()(new Request(`${ENV_TESTE.SUPABASE_URL}/functions/v1/enviar-pedido-portal-sayerlack`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-cron-secret": ENV_TESTE.CRON_SECRET },
+      body: JSON.stringify({ watchdog: true }),
+    }));
+    igual([(await r.json()).conciliacao, tentativas > 0, filtro.includes("atualizado_em=lt.")], [esperado, esperado === 1, true], `marcados=${marcados.length}`);
+  }
+});
