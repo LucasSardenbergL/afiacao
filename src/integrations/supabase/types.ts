@@ -879,6 +879,13 @@ export type Database = {
             foreignKeyName: "atp_decisoes_sales_order_id_fkey"
             columns: ["sales_order_id"]
             isOneToOne: false
+            referencedRelation: "agente_pedido_sombra_pedido"
+            referencedColumns: ["pedido_id"]
+          },
+          {
+            foreignKeyName: "atp_decisoes_sales_order_id_fkey"
+            columns: ["sales_order_id"]
+            isOneToOne: false
             referencedRelation: "sales_orders"
             referencedColumns: ["id"]
           },
@@ -5475,6 +5482,13 @@ export type Database = {
             foreignKeyName: "estoque_reservas_sales_order_id_fkey"
             columns: ["sales_order_id"]
             isOneToOne: false
+            referencedRelation: "agente_pedido_sombra_pedido"
+            referencedColumns: ["pedido_id"]
+          },
+          {
+            foreignKeyName: "estoque_reservas_sales_order_id_fkey"
+            columns: ["sales_order_id"]
+            isOneToOne: false
             referencedRelation: "sales_orders"
             referencedColumns: ["id"]
           },
@@ -5932,6 +5946,13 @@ export type Database = {
           whatsapp_replied?: boolean | null
         }
         Relationships: [
+          {
+            foreignKeyName: "farmer_calls_linked_sales_order_id_fkey"
+            columns: ["linked_sales_order_id"]
+            isOneToOne: false
+            referencedRelation: "agente_pedido_sombra_pedido"
+            referencedColumns: ["pedido_id"]
+          },
           {
             foreignKeyName: "farmer_calls_linked_sales_order_id_fkey"
             columns: ["linked_sales_order_id"]
@@ -13789,6 +13810,13 @@ export type Database = {
             foreignKeyName: "order_items_sales_order_id_fkey"
             columns: ["sales_order_id"]
             isOneToOne: false
+            referencedRelation: "agente_pedido_sombra_pedido"
+            referencedColumns: ["pedido_id"]
+          },
+          {
+            foreignKeyName: "order_items_sales_order_id_fkey"
+            columns: ["sales_order_id"]
+            isOneToOne: false
             referencedRelation: "sales_orders"
             referencedColumns: ["id"]
           },
@@ -15632,6 +15660,13 @@ export type Database = {
             foreignKeyName: "pedido_total_liquido_excecao_sales_order_id_fkey"
             columns: ["sales_order_id"]
             isOneToOne: true
+            referencedRelation: "agente_pedido_sombra_pedido"
+            referencedColumns: ["pedido_id"]
+          },
+          {
+            foreignKeyName: "pedido_total_liquido_excecao_sales_order_id_fkey"
+            columns: ["sales_order_id"]
+            isOneToOne: true
             referencedRelation: "sales_orders"
             referencedColumns: ["id"]
           },
@@ -16740,6 +16775,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "omie_products"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "production_orders_sales_order_id_fkey"
+            columns: ["sales_order_id"]
+            isOneToOne: false
+            referencedRelation: "agente_pedido_sombra_pedido"
+            referencedColumns: ["pedido_id"]
           },
           {
             foreignKeyName: "production_orders_sales_order_id_fkey"
@@ -19333,6 +19375,13 @@ export type Database = {
             foreignKeyName: "recommendation_log_sales_order_id_fkey"
             columns: ["sales_order_id"]
             isOneToOne: false
+            referencedRelation: "agente_pedido_sombra_pedido"
+            referencedColumns: ["pedido_id"]
+          },
+          {
+            foreignKeyName: "recommendation_log_sales_order_id_fkey"
+            columns: ["sales_order_id"]
+            isOneToOne: false
             referencedRelation: "sales_orders"
             referencedColumns: ["id"]
           },
@@ -20715,6 +20764,13 @@ export type Database = {
             foreignKeyName: "reposicao_ruptura_pedido_itens_sales_order_id_fkey"
             columns: ["sales_order_id"]
             isOneToOne: false
+            referencedRelation: "agente_pedido_sombra_pedido"
+            referencedColumns: ["pedido_id"]
+          },
+          {
+            foreignKeyName: "reposicao_ruptura_pedido_itens_sales_order_id_fkey"
+            columns: ["sales_order_id"]
+            isOneToOne: false
             referencedRelation: "sales_orders"
             referencedColumns: ["id"]
           },
@@ -21333,6 +21389,13 @@ export type Database = {
             foreignKeyName: "sales_orders_gemeo_importado_id_fkey"
             columns: ["gemeo_importado_id"]
             isOneToOne: false
+            referencedRelation: "agente_pedido_sombra_pedido"
+            referencedColumns: ["pedido_id"]
+          },
+          {
+            foreignKeyName: "sales_orders_gemeo_importado_id_fkey"
+            columns: ["gemeo_importado_id"]
+            isOneToOne: false
             referencedRelation: "sales_orders"
             referencedColumns: ["id"]
           },
@@ -21397,6 +21460,13 @@ export type Database = {
             foreignKeyName: "sales_orders_exclusao_marca_sales_order_id_fkey"
             columns: ["sales_order_id"]
             isOneToOne: true
+            referencedRelation: "agente_pedido_sombra_pedido"
+            referencedColumns: ["pedido_id"]
+          },
+          {
+            foreignKeyName: "sales_orders_exclusao_marca_sales_order_id_fkey"
+            columns: ["sales_order_id"]
+            isOneToOne: true
             referencedRelation: "sales_orders"
             referencedColumns: ["id"]
           },
@@ -21449,6 +21519,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "omie_products"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "sales_price_history_sales_order_id_fkey"
+            columns: ["sales_order_id"]
+            isOneToOne: false
+            referencedRelation: "agente_pedido_sombra_pedido"
+            referencedColumns: ["pedido_id"]
           },
           {
             foreignKeyName: "sales_price_history_sales_order_id_fkey"
@@ -22731,6 +22808,7 @@ export type Database = {
           iniciado_em: string
           linhas_finais_portal: number | null
           modo: string
+          situacao: string | null
           status: string
           terminado_em: string | null
           total_alvo: number | null
@@ -22749,6 +22827,7 @@ export type Database = {
           iniciado_em?: string
           linhas_finais_portal?: number | null
           modo: string
+          situacao?: string | null
           status?: string
           terminado_em?: string | null
           total_alvo?: number | null
@@ -22766,6 +22845,7 @@ export type Database = {
           iniciado_em?: string
           linhas_finais_portal?: number | null
           modo?: string
+          situacao?: string | null
           status?: string
           terminado_em?: string | null
           total_alvo?: number | null
@@ -27053,6 +27133,13 @@ export type Database = {
             foreignKeyName: "venda_excecao_credito_sales_order_id_fkey"
             columns: ["sales_order_id"]
             isOneToOne: false
+            referencedRelation: "agente_pedido_sombra_pedido"
+            referencedColumns: ["pedido_id"]
+          },
+          {
+            foreignKeyName: "venda_excecao_credito_sales_order_id_fkey"
+            columns: ["sales_order_id"]
+            isOneToOne: false
             referencedRelation: "sales_orders"
             referencedColumns: ["id"]
           },
@@ -28772,6 +28859,17 @@ export type Database = {
       }
     }
     Views: {
+      agente_pedido_sombra_pedido: {
+        Row: {
+          account: string | null
+          cliente_canonico: string | null
+          dia: string | null
+          pedido_id: string | null
+          tem_itens: boolean | null
+        }
+        ComputedFields: never
+        Relationships: []
+      }
       analytics_outbox_reconciliacao: {
         Row: {
           confianca: string | null
@@ -31714,6 +31812,51 @@ export type Database = {
         Returns: string
       }
       afiacao_os_sync_kick: { Args: Record<PropertyKey, never>; Returns: Json }
+      agente_pedido_fila: { Args: { p_dias?: number }; Returns: Json }
+      agente_pedido_fila_vista: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      agente_pedido_gravar_resultado: {
+        Args: {
+          p_classe: string
+          p_entrada_id: string
+          p_linhas: Json
+          p_mensagens_seq: number
+          p_midia_parcial: boolean
+          p_motivo: string
+          p_run_id: string
+        }
+        Returns: string
+      }
+      agente_pedido_gravar_transcricao: {
+        Args: { p_message_id: string; p_run_id: string; p_texto: string }
+        Returns: undefined
+      }
+      agente_pedido_mensagens: {
+        Args: { p_entrada_id: string; p_run_id: string }
+        Returns: Json
+      }
+      agente_pedido_reivindicar: {
+        Args: { p_run_id: string }
+        Returns: {
+          entrada_id: string
+          mensagens_seq: number
+        }[]
+      }
+      agente_pedido_sombra_linhas: {
+        Args: { p_ate: string; p_de: string }
+        Returns: {
+          cliente_canonico: string
+          entrada_id: string
+          linha_id: string
+          order_item_id: string
+          origem_da_linha: string
+          pendencia: string
+          situacao: string
+          veredito: string
+        }[]
+      }
       ajuste_lote_email_autorizar: {
         Args: { p_n_ajustes: number; p_pedido_id: number; p_protocolo: string }
         Returns: string
@@ -31856,11 +31999,7 @@ export type Database = {
         Returns: Json
       }
       aprovar_pedido_conferido: {
-        Args: {
-          p_itens_vistos: Json
-          p_pedido_id: number
-          p_usuario: string
-        }
+        Args: { p_itens_vistos: Json; p_pedido_id: number; p_usuario: string }
         Returns: Json
       }
       aprovar_pedido_sugerido:
@@ -35687,6 +35826,10 @@ export type Database = {
       reposicao_aplicar_preco_portal: {
         Args: { p_pedido_ids?: number[] }
         Returns: Json
+      }
+      reposicao_aposentar_preco_portal: {
+        Args: { p_pedido?: number }
+        Returns: number
       }
       reposicao_captura_portal_reservar: {
         Args: {
