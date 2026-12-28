@@ -121,4 +121,9 @@ lista de reservados vazia (já em voo, ou recomprado depois da última pergunta)
 a trava da recompra é refeita e o desfecho é `recomprado_em_outro_pedido` ou `nao_disparado`, sem gravar nada. O pré-claim perdido
 segue o mesmo caminho. Se outro disparo reservou primeiro, o envio está em curso: `aguardando_portal_sayerlack`, sem e-mail de problema
 e sem gravar (gravar renovava o relógio do watchdog). Funciona com a edge do portal nova ou anterior.
+
+`v1.27-disparo-nao-renova-o-relogio` (2026-12-27, revisão do #4870): "Disparar" num pedido com resultado incerto regravava
+`atualizado_em` e reiniciava os 15 min que "a fábrica não recebeu" espera. A linha segue registrando o motivo, sem o carimbo.
+A resposta ganhou `motivos_nao_disparados`, para a tela dizer por que não saiu, e
+`portal_requer_conciliacao`, que antes aparecia como "nada a disparar".
 ```

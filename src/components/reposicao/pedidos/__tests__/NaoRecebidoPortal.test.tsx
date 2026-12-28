@@ -7,8 +7,9 @@ import type { PedidoSugerido } from '../types';
 const auth = { isMaster: true, user: { id: 'u1' } };
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
 const rpc = vi.fn();
+const invoke = vi.fn();
 vi.mock('@/integrations/supabase/client', () => ({
-  supabase: { rpc: (...a: unknown[]) => rpc(...a), from: vi.fn(), functions: { invoke: vi.fn() }, storage: { from: vi.fn() } },
+  supabase: { rpc: (...a: unknown[]) => rpc(...a), from: vi.fn(), functions: { invoke: (...a: unknown[]) => invoke(...a) }, storage: { from: vi.fn() } },
 }));
 vi.mock('@/lib/analytics', () => ({ track: vi.fn() }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }));
@@ -39,6 +40,7 @@ function preencher(texto: string) {
 beforeEach(() => {
   auth.isMaster = true;
   rpc.mockReset();
+  invoke.mockReset();
   fechou.mockReset();
   Object.values(toast).forEach((f) => f.mockReset());
 });
@@ -46,7 +48,7 @@ beforeEach(() => {
 describe('A fábrica não recebeu', () => {
   it.each([
     ['indeterminado_requer_conciliacao', true],
-    ['aceito_portal_sem_protocolo', true],
+    ['aceito_portal_sem_protocolo', false],
     ['enviando_portal', false],
     ['sucesso_portal', false],
     ['erro_retentavel', false],
@@ -89,5 +91,24 @@ describe('A fábrica não recebeu', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining(motivo)));
     expect(toast.success).not.toHaveBeenCalled();
     expect(fechou).not.toHaveBeenCalled();
+  });
+});
+
+describe('Conciliar manualmente: recusa da edge', () => {
+  it.each([
+    ['409 com motivo', new Response(JSON.stringify({ error: 'Pedido 9 mudou de estado' }), { status: 409 }), 'Pedido 9 mudou de estado', true],
+    ['sem corpo legível', undefined, 'sem resposta do servidor', false],
+  ])('%s: mostra em português, relê a lista e só fecha se o pedido mudou', async (_n, context, texto, fecha) => {
+    const relida = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
+    invoke.mockResolvedValue({ data: null, error: Object.assign(new Error('Edge Function returned a non-2xx status code'), { context }) });
+    abrir('aceito_portal_sem_protocolo');
+    fireEvent.click(screen.getByRole('button', { name: /Conciliar manualmente/ }));
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: /^(Confirmar|Conciliar)/ }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining(texto)));
+    expect(toast.error).not.toHaveBeenCalledWith(expect.stringContaining('non-2xx'));
+    expect(relida).toHaveBeenCalled();
+    expect(fechou.mock.calls.length > 0).toBe(fecha);
+    relida.mockRestore();
   });
 });
