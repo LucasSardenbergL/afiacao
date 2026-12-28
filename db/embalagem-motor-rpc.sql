@@ -3,7 +3,8 @@
 --
 -- O guard src/lib/reposicao/__tests__/embalagem-motor-paridade.test.ts exige que este arquivo, do CREATE OR
 -- REPLACE até o FIM, seja IGUAL ao trecho da ÚLTIMA migration que recria a função (a que vence em prod).
--- Desde 2026-12-27 essa migration é a 20261227200000_reposicao_sayerlack_portal_fechado.sql (Sayerlack sem sugestão com o portal
+-- Desde 2026-12-27 essa migration é a 20261228000000_reposicao_minimo_forcado_desconta_fila.sql (o mínimo forçado desconta a fila);
+-- antes, a 20261227200000_reposicao_sayerlack_portal_fechado.sql (Sayerlack sem sugestão com o portal
 -- fechado); antes, a 20261226040000 (nada novo do item em envio no portal); antes, a 20261226010000_reposicao_motor_nota_recebida_nao_conta.sql (horizonte de 30 dias e
 -- chave já recebida fora da nota a caminho); antes, a 20261226000000 (pedido em falha que
 -- está em envio no portal conta como a caminho); antes, a 20261225220000 (nota emitida e não
@@ -137,7 +138,10 @@ BEGIN
     AND COALESCE(tipo_ciclo, 'normal') = 'normal';
 
   WITH em_transito AS (
-    SELECT pcs2.empresa, pci.sku_codigo_omie::text AS sku_codigo_omie, SUM(pci.qtde_final) AS qtde
+    SELECT pcs2.empresa, pci.sku_codigo_omie::text AS sku_codigo_omie, SUM(pci.qtde_final) AS qtde,
+           -- [MÍNIMO × FILA] a parte do a caminho que ainda não virou pedido no Omie: comprada, mas não despachada.
+           SUM(pci.qtde_final) FILTER (WHERE pcs2.status IN ('aprovado_aguardando_disparo','falha_envio')
+                                         AND pcs2.omie_pedido_compra_numero IS NULL) AS na_fila
     FROM pedido_compra_item pci
     JOIN pedido_compra_sugerido pcs2 ON pcs2.id = pci.pedido_id
     -- [RELÓGIO ÚNICO] o retrato que o motor lê (1 linha por SKU: pkey empresa+sku — o LEFT JOIN não duplica item).
@@ -340,6 +344,22 @@ BEGIN
                      AND vh.sku_codigo_omie = CASE WHEN ss.antigo ~ '^[0-9]{1,18}$' THEN ss.antigo::bigint END)
     GROUP BY ss.novo
   ),
+  -- [MÍNIMO × FILA] o que está na fila pelo código SUBSTITUÍDO atende a demanda do novo. Só a fila: o que já foi ao Omie pelo
+  -- antigo não entra (sem retrato dele, contaria o já recebido). 1:1 e só entre códigos sem grupo de embalagem, como o
+  -- residual_antigo. Cadeia não existe: trg_sku_substituicao_consolidacao_guard a recusa. Só a parte LIVRE: o vendido em
+  -- aberto do antigo acima do físico dele já tem dono (físico desconhecido = 0: abate menos, a conta de antes).
+  fila_antigo AS (
+    SELECT btrim(sf.sku_codigo_novo) AS sku, SUM(GREATEST(0, etf.na_fila - GREATEST(0, COALESCE(cpf.qtde, 0) - COALESCE(invf.saldo, 0)))) AS qtde
+    FROM sku_substituicao sf
+    JOIN em_transito etf ON etf.sku_codigo_omie = btrim(sf.sku_codigo_antigo) AND etf.na_fila > 0
+    LEFT JOIN comprometido cpf ON cpf.sku = btrim(sf.sku_codigo_antigo)
+    LEFT JOIN inv_saldo invf ON invf.sku = btrim(sf.sku_codigo_antigo)
+                            AND invf.synced_at >= v_retrato_ref - INTERVAL '24 hours' AND invf.synced_at <= v_retrato_teto
+    WHERE sf.empresa = p_empresa AND sf.status = 'aplicada' AND sf.acao_parametros = 'consolidar_demanda'
+      AND btrim(sf.sku_codigo_novo) <> btrim(sf.sku_codigo_antigo)
+      AND NOT EXISTS (SELECT 1 FROM equiv eqf WHERE eqf.sku = btrim(sf.sku_codigo_antigo))
+    GROUP BY 1
+  ),
   -- [NOTA A CAMINHO] mercadoria já FATURADA pelo fornecedor e ainda não recebida, comprada SEM pedido no Omie. O pendente
   -- do Omie e o em_transito só enxergam pedido: a nota sem PC valia 0 até a entrada = COMPRA DUPLA (medido em prod
   -- 2026-12-25: havia nota viva sem PC e o motor sugeria comprar o mesmo item de novo).
@@ -409,6 +429,7 @@ BEGIN
            SUM(COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) * e.conv)           AS acaminho_grupo,
            SUM(GREATEST(COALESCE(inv.saldo, 0), COALESCE(sea.estoque_fisico, 0))
                + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) * e.conv)         AS estoque_grupo,
+           SUM(COALESCE(et.na_fila, 0) * e.conv)                                                    AS fila_grupo,   -- [MÍNIMO × FILA]
            -- [GATE estoque-não-confirmado] grupo NÃO-CONFIRMADO se QUALQUER membro ATIVO tem seed (cold_start_seed)
            -- sem inventory_position — pode ter saldo real que mudaria a decisão. NÃO conta "sem linha de sea" (galão
            -- legitimamente vive sem sea próprio; o estoque vem de outro membro — só a LINHA isolada gateia sea ausente).
@@ -486,6 +507,10 @@ BEGIN
            COALESCE(wpx.fisico + wpx.acaminho, ge.estoque_grupo,
                     COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) + COALESCE(na.qtde, 0)
                     - COALESCE(cp.qtde, 0) + COALESCE(ra.qtde, 0)) AS estoque_efetivo,   -- [CÓDIGO ANTIGO] ra só sem grupo
+           -- [MÍNIMO × FILA] na fila pelo item ou por qualquer embalagem do grupo (já está no estoque_efetivo), e pelo código
+           -- que ele substituiu (não está).
+           COALESCE(ge.fila_grupo, et.na_fila, 0) AS fila_propria,
+           COALESCE(fa.qtde, 0) AS fila_codigo_antigo,
            ra.qtde AS estoque_codigo_antigo,   -- rastro: NULL = nada do código antigo entrou na conta
            -- rastro: NULL = desconto não se aplica (SKU de grupo ou desligado); 0 = aplicado, nada em aberto.
            CASE WHEN ea.grupo_id IS NULL AND v_comp_ativo THEN COALESCE(cp.qtde, 0) END AS estoque_comprometido,
@@ -547,6 +572,7 @@ BEGIN
     LEFT JOIN comprometido cp ON cp.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL   -- [COMPROMETIDO] só sem grupo
     LEFT JOIN nota_a_caminho na ON na.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL AND na.qtde > 0   -- [NOTA A CAMINHO]
     LEFT JOIN residual_antigo ra ON ra.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL AND ra.qtde > 0   -- [CÓDIGO ANTIGO]
+    LEFT JOIN fila_antigo fa ON fa.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL   -- [MÍNIMO × FILA]
     -- [POLÍTICA WP] a decisão só vale com o grupo de equivalência (sem ele ligariam o teto de SKU isolado e a conversão
     -- relativa). wpx = o físico e o a caminho que o motor usa nesta linha.
     LEFT JOIN decisao_wp dw ON dw.ancora_sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NOT NULL
@@ -621,20 +647,18 @@ BEGIN
            -- [TETO cobertura] só o ramo ELSE recebe o cap (trocou ⇒ tem grupo ⇒ cap NULL; min_forcado ⇒ cap NULL).
            -- LEAST na necessidade-âncora ANTES do ceil; cap 0 zera a linha (sai do pedido via skus_inseriveis + log).
            CASE
-             WHEN trocou THEN ceil(GREATEST(b.estoque_maximo - b.estoque_efetivo,
-                                            COALESCE(b.minimo_forcado_manual, 0)) / b.conv_troca)
+             WHEN trocou THEN ceil(GREATEST(b.falta_com_minimo, b.minimo_restante) / b.conv_troca)
              WHEN b.minimo_forcado_manual IS NOT NULL AND b.minimo_forcado_manual > 0
-                  THEN ceil(GREATEST(b.estoque_maximo - b.estoque_efetivo, b.minimo_forcado_manual) / COALESCE(b.conv_ancora, 1))
+                  THEN ceil(GREATEST(b.falta_com_minimo, b.minimo_restante) / COALESCE(b.conv_ancora, 1))
              ELSE ceil(LEAST(b.estoque_maximo - b.estoque_efetivo,
                              COALESCE(b.cap_teto_ancora, b.estoque_maximo - b.estoque_efetivo)) / COALESCE(b.conv_ancora, 1))
            END AS qtde_final,
            -- [TETO cobertura] o que a linha compraria SEM o cap (mesma unidade de qtde_final — embalagens no galão):
            -- rastro p/ item/log; capada ⇔ qtde_final < qtde_sem_teto (comparação nos consumidores).
            CASE
-             WHEN trocou THEN ceil(GREATEST(b.estoque_maximo - b.estoque_efetivo,
-                                            COALESCE(b.minimo_forcado_manual, 0)) / b.conv_troca)
+             WHEN trocou THEN ceil(GREATEST(b.falta_com_minimo, b.minimo_restante) / b.conv_troca)
              WHEN b.minimo_forcado_manual IS NOT NULL AND b.minimo_forcado_manual > 0
-                  THEN ceil(GREATEST(b.estoque_maximo - b.estoque_efetivo, b.minimo_forcado_manual) / COALESCE(b.conv_ancora, 1))
+                  THEN ceil(GREATEST(b.falta_com_minimo, b.minimo_restante) / COALESCE(b.conv_ancora, 1))
              ELSE ceil((b.estoque_maximo - b.estoque_efetivo) / COALESCE(b.conv_ancora, 1))
            END AS qtde_sem_teto,
            b.cap_teto_ancora, b.teto_dias_linha, b.demanda_diaria_linha, b.classe_abc_efetiva,
@@ -703,8 +727,16 @@ BEGIN
         SELECT sb.*,
                (sb.politica_wp_id IS NOT NULL AND sb.wp_qt_preco IS NOT NULL AND sb.wp_gl_preco IS NOT NULL
                 AND sb.conv_ancora IS NOT NULL AND sb.wp_gl_conv IS NOT NULL) AS wp_cmp,
-               GREATEST(sb.estoque_maximo - sb.estoque_efetivo, COALESCE(sb.minimo_forcado_manual, 0)) AS wp_q
+               GREATEST(mf.falta_com_minimo, mf.minimo_restante) AS wp_q,
+               mf.falta_com_minimo, mf.minimo_restante
         FROM sku_base sb
+        -- [MÍNIMO × FILA] regra do Lucas (2026-12-27): comprar só o que falta. O que está na fila abate do mínimo; senão cada
+        -- rodada comprava o mínimo inteiro de novo. O que já foi despachado não abate: é outra compra. A fila do código antigo
+        -- abate também da falta. Só a linha COM mínimo lê falta_com_minimo: sem ele a conta é a de antes.
+        CROSS JOIN LATERAL (
+          SELECT sb.estoque_maximo - sb.estoque_efetivo - sb.fila_codigo_antigo AS falta_com_minimo,
+                 GREATEST(0, COALESCE(sb.minimo_forcado_manual, 0) - sb.fila_propria - sb.fila_codigo_antigo) AS minimo_restante
+        ) mf
       ) b0
     ) b
     CROSS JOIN LATERAL (SELECT b.ancora_sku = ANY (v_em_envio)
@@ -1321,3 +1353,17 @@ BEGIN
   RAISE NOTICE 'PORTAL-FECHADO-MOTOR-OK';
 END
 $pos_pf$;
+
+-- PÓS do mínimo × fila, autocontida: a fila do item, do grupo e do código antigo chega ao mínimo, no CÓDIGO.
+DO $pos_mf$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF position('GREATEST(0, COALESCE(sb.minimo_forcado_manual, 0) - sb.fila_propria - sb.fila_codigo_antigo) AS minimo_restante' IN v_cod) = 0
+     OR position('COALESCE(ge.fila_grupo, et.na_fila, 0) AS fila_propria' IN v_cod) = 0
+     OR position('LEFT JOIN fila_antigo fa' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-MF1 FALHOU: o motor não desconta a fila do mínimo forçado';
+  END IF;
+END
+$pos_mf$;

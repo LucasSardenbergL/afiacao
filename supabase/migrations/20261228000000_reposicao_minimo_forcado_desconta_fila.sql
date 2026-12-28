@@ -6,7 +6,8 @@
 -- 2026-12-27: "comprar só o que falta"). Vale para o item, para as embalagens do grupo e para o código que ele substituiu.
 -- O que já foi ao Omie não abate do mínimo; pedido em envio ou incerto continua segurando o item inteiro.
 --
--- Só o motor muda. Corpo = o vivo em prod (md5 de2e4a5b1ed38c421b3de0b7bcfbb7e9) + os trechos [MÍNIMO × FILA].
+-- Só o motor muda; o que vem depois dele é a cauda de apoio que toda versão do motor carrega, idêntica à que está em prod.
+-- Corpo = o vivo em prod (md5 de2e4a5b1ed38c421b3de0b7bcfbb7e9) + os trechos [MÍNIMO × FILA].
 -- Prova: db/test-minimo-forcado-fila.sh
 -- ============================================================================================================
 
@@ -913,17 +914,461 @@ BEGIN
 END;
 $function$;
 
+-- ── [COMPRA SUSPENSA] o que o motor acima LÊ e ESCREVE — na cauda (depois do CREATE) porque a fonte viva
+-- db/embalagem-motor-rpc.sql copia esta migration do CREATE do motor até o FIM (guard embalagem-motor-paridade) e
+-- as provas irmãs a carregam como fixture: a cauda tem de ser autocontida (IF NOT EXISTS, idempotente).
+-- Spec: docs/superpowers/specs/2026-10-31-reposicao-compra-suspensa-design.md (§3). 1 writer: as RPCs
+-- reposicao_compra_suspender/_reativar (SECURITY DEFINER, gate cap_compras_escrever) — a tabela NÃO tem policy de escrita.
+CREATE TABLE IF NOT EXISTS public.reposicao_compra_suspensa (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  empresa text NOT NULL,
+  sku_codigo_omie bigint NOT NULL,
+  motivo text NOT NULL,
+  origem text NOT NULL CHECK (origem IN ('ciclo_ui', 'lote_cobertura', 'envelope')),
+  lote_id uuid,
+  suspenso_por uuid,
+  suspenso_por_texto text,
+  suspenso_em timestamptz NOT NULL DEFAULT now(),
+  revisar_em date NOT NULL,
+  reativado_em timestamptz,
+  reativado_por uuid,
+  motivo_reativacao text,
+  foto_saldo numeric,
+  foto_cmc numeric,
+  foto_valor numeric,
+  foto_cobertura_dias numeric,
+  foto_cobertura_90d_dias numeric,
+  foto_no_motor boolean,
+  foto_valor_vendido_90d numeric,
+  criado_em timestamptz NOT NULL DEFAULT now()
+);
+COMMENT ON TABLE public.reposicao_compra_suspensa IS
+  'Decisão humana "segurar compra" por SKU. ATIVA = reativado_em IS NULL (não vence sozinha; revisar_em é data de revisão). O motor (gerar_pedidos_sugeridos_ciclo) segura a linha e loga a compra evitada. Escrita só pelas RPCs reposicao_compra_suspender/_reativar.';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_reposicao_compra_suspensa_ativa
+  ON public.reposicao_compra_suspensa (empresa, sku_codigo_omie) WHERE reativado_em IS NULL;
+CREATE INDEX IF NOT EXISTS idx_reposicao_compra_suspensa_emp_lote ON public.reposicao_compra_suspensa (empresa, lote_id);
+ALTER TABLE public.reposicao_compra_suspensa ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.reposicao_compra_suspensa FROM PUBLIC;
+REVOKE ALL ON public.reposicao_compra_suspensa FROM anon;
+REVOKE ALL ON public.reposicao_compra_suspensa FROM authenticated;
+-- SELECT explícito: policy sem GRANT deixaria o motor INVOKER (botão "Recalcular" como staff) abortar em 42501 (Codex P1-8).
+GRANT SELECT ON public.reposicao_compra_suspensa TO authenticated;
+GRANT ALL ON public.reposicao_compra_suspensa TO service_role;
+DROP POLICY IF EXISTS reposicao_compra_suspensa_sel ON public.reposicao_compra_suspensa;
+CREATE POLICY reposicao_compra_suspensa_sel ON public.reposicao_compra_suspensa
+  FOR SELECT TO authenticated
+  USING ((SELECT private.cap_compras_ler((SELECT auth.uid()))));
+
+-- Log da compra EVITADA por run (R$ de sugestão suprimida; NÃO é caixa economizado — a mesma necessidade reaparece a
+-- cada run enquanto suspensa). Mesmo padrão de ACL do reposicao_teto_cobertura_log: SELECT e INSERT via cap_compras_ler
+-- (quem completa a RPC já o tem; WITH CHECK true permitiria falsificar o audit).
+CREATE TABLE IF NOT EXISTS public.reposicao_compra_suspensa_log (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  run_id uuid NOT NULL,
+  criado_em timestamptz NOT NULL DEFAULT now(),
+  empresa text NOT NULL,
+  suspensa_id uuid NOT NULL,
+  sku_codigo_omie text NOT NULL,
+  ancora_sku text,
+  grupo_id uuid,
+  sku_descricao text,
+  fornecedor_nome text,
+  qtde_final numeric NOT NULL,
+  preco_unitario numeric,
+  valor_evitado numeric
+);
+COMMENT ON TABLE public.reposicao_compra_suspensa_log IS
+  'Linha do ciclo normal que SERIA comprada (passou gate e teto) e foi segurada por reposicao_compra_suspensa. valor_evitado NULL = preço ausente. Soma entre runs mede R$·run de sugestão suprimida, não caixa.';
+CREATE INDEX IF NOT EXISTS idx_compra_suspensa_log_run ON public.reposicao_compra_suspensa_log (run_id);
+CREATE INDEX IF NOT EXISTS idx_compra_suspensa_log_emp_data ON public.reposicao_compra_suspensa_log (empresa, criado_em DESC);
+ALTER TABLE public.reposicao_compra_suspensa_log ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.reposicao_compra_suspensa_log FROM PUBLIC;
+REVOKE ALL ON public.reposicao_compra_suspensa_log FROM anon;
+REVOKE ALL ON public.reposicao_compra_suspensa_log FROM authenticated;
+GRANT SELECT, INSERT ON public.reposicao_compra_suspensa_log TO authenticated;
+GRANT ALL ON public.reposicao_compra_suspensa_log TO service_role;
+DROP POLICY IF EXISTS compra_suspensa_log_sel ON public.reposicao_compra_suspensa_log;
+CREATE POLICY compra_suspensa_log_sel ON public.reposicao_compra_suspensa_log
+  FOR SELECT TO authenticated
+  USING ((SELECT private.cap_compras_ler((SELECT auth.uid()))));
+DROP POLICY IF EXISTS compra_suspensa_log_ins ON public.reposicao_compra_suspensa_log;
+CREATE POLICY compra_suspensa_log_ins ON public.reposicao_compra_suspensa_log
+  FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.cap_compras_ler((SELECT auth.uid()))));
+
+-- O que o motor já exigia nas caudas anteriores e continua exigindo (20261010210000: rastro do desconto do vendido em
+-- pedido aberto e a coluna de sales_orders que o INVOKER lê como staff). Idempotente; fica aqui porque a cauda é a
+-- ÚNICA fonte das provas irmãs (sem isto, test-embalagem/gate/teto/em-transito quebram no INSERT do item).
+ALTER TABLE public.pedido_compra_item ADD COLUMN IF NOT EXISTS estoque_comprometido numeric;
+GRANT SELECT (omie_reconciliado_em) ON public.sales_orders TO authenticated;
+ALTER TABLE public.reposicao_motor_run ADD COLUMN IF NOT EXISTS suspensas_compra_n integer NOT NULL DEFAULT 0;
+COMMENT ON COLUMN public.reposicao_motor_run.suspensas_compra_n IS
+  'Linhas do run seguradas por reposicao_compra_suspensa (= count em reposicao_compra_suspensa_log do run).';
+
+-- PÓS, autocontida (vale na migration inteira e na fixture carregada pelas provas): o motor instalado é ESTE
+-- (lê a suspensão e escreve o log), os atributos não mudaram, e o que ele lê/escreve existe com RLS.
 DO $pos$
+DECLARE
+  v_oid oid := to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)');
+  v_src text;
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_proc p
-     WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')
-       AND md5(p.prosrc) = 'e5a69d08edc903c02c86bd10b5b8e03e'
-       AND p.provolatile = 'v' AND NOT p.prosecdef
-       AND p.proconfig @> ARRAY['search_path=public, pg_temp', 'statement_timeout=120s']
-       AND has_function_privilege('authenticated', p.oid, 'EXECUTE') AND has_function_privilege('service_role', p.oid, 'EXECUTE')
-  ) THEN
-    RAISE EXCEPTION 'POS FALHOU: o motor não ficou com o corpo, os atributos e o acesso esperados';
+  IF v_oid IS NULL THEN
+    RAISE EXCEPTION 'POS-M1 FALHOU: gerar_pedidos_sugeridos_ciclo não existe — o motor e o Cockpit quebrariam';
   END IF;
+  SELECT p.prosrc INTO v_src FROM pg_catalog.pg_proc p WHERE p.oid = v_oid;
+  -- (o marker suspensas_compra_n NÃO entra aqui: a prova irmã do gate sabota o INSERT do marker e recarrega a fixture)
+  IF position('compra_suspensa_id IS NULL' IN v_src) = 0
+     OR position('reposicao_compra_suspensa_log' IN v_src) = 0 THEN
+    RAISE EXCEPTION 'POS-CS1 FALHOU: o motor instalado não lê a suspensão de compra (corpo sem compra_suspensa_id / log)';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
+                  WHERE p.oid = v_oid AND p.provolatile = 'v' AND NOT p.prosecdef
+                    AND array_to_string(p.proconfig, ';') = 'search_path=public, pg_temp;statement_timeout=120s'
+                    AND pg_catalog.pg_get_userbyid(p.proowner) = 'postgres') THEN
+    RAISE EXCEPTION 'POS-M4 FALHOU: o motor mudou de atributo — esperado VOLATILE, INVOKER, config [search_path=public, pg_temp;statement_timeout=120s], dono postgres';
+  END IF;
+  IF NOT (SELECT c.relrowsecurity FROM pg_catalog.pg_class c WHERE c.oid = 'public.reposicao_compra_suspensa'::regclass)
+     OR NOT (SELECT c.relrowsecurity FROM pg_catalog.pg_class c WHERE c.oid = 'public.reposicao_compra_suspensa_log'::regclass) THEN
+    RAISE EXCEPTION 'POS-CS2 FALHOU: tabela da suspensão sem RLS';
+  END IF;
+  IF (SELECT count(*) FROM pg_catalog.pg_policy WHERE polrelid = 'public.reposicao_compra_suspensa'::regclass) IS DISTINCT FROM 1
+     OR (SELECT count(*) FROM pg_catalog.pg_policy WHERE polrelid = 'public.reposicao_compra_suspensa_log'::regclass) IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION 'POS-CS3 FALHOU: policies da suspensão divergem (esperado 1 SELECT na decisão; SELECT+INSERT no log)';
+  END IF;
+  IF has_table_privilege('authenticated', 'public.reposicao_compra_suspensa', 'INSERT')
+     OR has_table_privilege('authenticated', 'public.reposicao_compra_suspensa', 'UPDATE')
+     OR has_table_privilege('anon', 'public.reposicao_compra_suspensa', 'SELECT')
+     OR NOT has_table_privilege('authenticated', 'public.reposicao_compra_suspensa', 'SELECT') THEN
+    RAISE EXCEPTION 'POS-CS4 FALHOU: ACL da decisão (authenticated só SELECT; anon nada)';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+                  WHERE a.attrelid = 'public.reposicao_motor_run'::regclass AND a.attname = 'suspensas_compra_n' AND NOT a.attisdropped) THEN
+    RAISE EXCEPTION 'POS-CS5 FALHOU: reposicao_motor_run.suspensas_compra_n ausente';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+                  WHERE c.relname = 'uq_reposicao_compra_suspensa_ativa' AND i.indisunique AND i.indpred IS NOT NULL) THEN
+    RAISE EXCEPTION 'POS-CS6 FALHOU: índice único parcial da suspensão ativa ausente';
+  END IF;
+  -- [RELÓGIO ÚNICO] o corte do em_transito é o do retrato, no CÓDIGO (comentário limpo antes: o predicado certo só
+  -- num comentário com o velho no código não passa — falsificado em db/test-acaminho-relogio-unico.sh).
+  IF position($c$pcs2.data_ciclo >= (LEAST(p_data_ciclo, ((sea_c.ultima_sincronizacao - INTERVAL '1 hour') AT TIME ZONE 'America/Sao_Paulo')::date) - 7)$c$
+              IN regexp_replace(v_src, '--[^\n]*', '', 'g')) = 0
+     OR position($c$pcs2.data_ciclo >= (p_data_ciclo - INTERVAL '7 days')$c$ IN regexp_replace(v_src, '--[^\n]*', '', 'g')) > 0 THEN
+    RAISE EXCEPTION 'POS-RU1 FALHOU: o em_transito do motor não corta pelo relógio do retrato (sea_c.ultima_sincronizacao) — dois relógios = compra dupla quando o sync falha';
+  END IF;
+  RAISE NOTICE 'COMPRA-SUSPENSA-MOTOR-OK';
 END
 $pos$;
+
+-- ── [POLÍTICA WP] (giro de corante, Fase 2, §8.6) rastro da decisão no item — repetido aqui porque a cauda é a ÚNICA
+-- fonte das provas irmãs (fixture db/embalagem-motor-rpc.sql): sem isto o INSERT do item quebra nelas. Anuláveis.
+ALTER TABLE public.pedido_compra_item ADD COLUMN IF NOT EXISTS politica_wp_id bigint;
+ALTER TABLE public.pedido_compra_item ADD COLUMN IF NOT EXISTS estoque_fonte text;
+ALTER TABLE public.pedido_compra_item ADD COLUMN IF NOT EXISTS estimativa_estado text;
+ALTER TABLE public.pedido_compra_item ADD COLUMN IF NOT EXISTS estoque_wp_total_l numeric;
+-- ACL do motor re-emitido nomeando as roles que o chamam (a edge diária como service_role; o botão como authenticated).
+GRANT EXECUTE ON FUNCTION public.gerar_pedidos_sugeridos_ciclo(text, date) TO authenticated, service_role;
+COMMENT ON COLUMN public.pedido_compra_item.politica_wp_id IS
+  'Versão de tint_politica_wp que decidiu a linha (giro de corante Fase 2). NULL = linha sem decisão WP. O tick de auto-aprovação recusa o pedido inteiro com qualquer item não nulo aqui.';
+
+-- PÓS da política WP no motor, autocontida (vale na migration e na fixture): a decisão é lida num passo separado, sob
+-- o desligador, e o rastro chega ao INSERT do item.
+DO $pos_wp$
+DECLARE
+  v_src text := (SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)'));
+  v_cod text;
+BEGIN
+  v_cod := regexp_replace(COALESCE(v_src, ''), '--[^\n]*', '', 'g');
+  IF position('IF v_wp_ativo THEN' IN v_cod) = 0
+     OR position('tint_politica_wp_decisao_em(p_empresa, now())' IN v_cod) < position('IF v_wp_ativo THEN' IN v_cod)
+     OR position($c$'reposicao_politica_wp_' || lower(p_empresa) || '_ativo'$c$ IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-WP1 FALHOU: o motor não lê a decisão WP sob o desligador global (passo separado)';
+  END IF;
+  IF position('jsonb_to_recordset(v_wp)' IN v_cod) = 0
+     OR position('COALESCE(dw.pp_ef, sp.ponto_pedido)' IN v_cod) = 0
+     OR position('sn.politica_wp_id, sn.estoque_fonte, sn.estimativa_estado, sn.estoque_wp_total_l' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-WP2 FALHOU: decisao_wp não atravessa o motor até o INSERT do item';
+  END IF;
+  IF (SELECT count(*) FROM pg_catalog.pg_attribute a
+       WHERE a.attrelid = 'public.pedido_compra_item'::regclass AND NOT a.attisdropped
+         AND a.attname IN ('politica_wp_id', 'estoque_fonte', 'estimativa_estado', 'estoque_wp_total_l')) IS DISTINCT FROM 4 THEN
+    RAISE EXCEPTION 'POS-WP3 FALHOU: colunas de rastro WP ausentes em pedido_compra_item';
+  END IF;
+  RAISE NOTICE 'POLITICA-WP-MOTOR-OK';
+END
+$pos_wp$;
+
+-- ── [RETRATO FORA DO SYNC] (2026-12-21) o log do gate aceita os 2 motivos novos. Idempotente (DROP IF EXISTS + ADD).
+ALTER TABLE public.reposicao_estoque_nao_confirmado_log
+  DROP CONSTRAINT IF EXISTS reposicao_estoque_nao_confirmado_log_motivo_check;
+ALTER TABLE public.reposicao_estoque_nao_confirmado_log
+  ADD CONSTRAINT reposicao_estoque_nao_confirmado_log_motivo_check
+  CHECK (motivo = ANY (ARRAY['linha_seed_only', 'grupo_membro_seed_only',
+                             'linha_retrato_fora_do_sync', 'grupo_membro_retrato_fora_do_sync',
+                             'pedido_em_envio_portal']));
+
+-- PÓS do retrato fora do sync, autocontida: a referência é lida do retrato e o gate chega ao suprimido, no CÓDIGO.
+DO $pos_rf$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF position($c$WHERE empresa = p_empresa AND fonte_sync LIKE 'ListarPosEstoque%'$c$ IN v_cod) = 0
+     OR position($c$COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false) AS linha_retrato_fora_do_sync$c$ IN v_cod) = 0
+     OR position('b.linha_nao_confirmada OR b.linha_retrato_fora_do_sync)) AS suprimido' IN v_cod) = 0
+     OR position('COALESCE(b.grupo_nao_confirmado OR b.grupo_retrato_fora_do_sync,' IN v_cod) = 0
+     OR position($c$bool_or(COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)$c$ IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-RF1 FALHOU: o motor não suprime a linha com retrato fora do sync (número de outra época vira estoque confirmado)';
+  END IF;
+  -- COALESCE: constraint AUSENTE dá NULL no LIKE e o IF não dispararia (revisão independente, P3).
+  IF NOT COALESCE((SELECT pg_catalog.pg_get_constraintdef(c.oid) LIKE '%''linha_retrato_fora_do_sync''%'
+                          AND pg_catalog.pg_get_constraintdef(c.oid) LIKE '%''grupo_membro_retrato_fora_do_sync''%'
+                     FROM pg_catalog.pg_constraint c
+                    WHERE c.conname = 'reposicao_estoque_nao_confirmado_log_motivo_check'
+                      AND c.conrelid = 'public.reposicao_estoque_nao_confirmado_log'::regclass), false) THEN
+    RAISE EXCEPTION 'POS-RF2 FALHOU: o log do gate recusaria o motivo novo (o INSERT do motor abortaria o recálculo)';
+  END IF;
+  RAISE NOTICE 'RETRATO-FORA-DO-SYNC-MOTOR-OK';
+END
+$pos_rf$;
+
+-- PÓS (2026-12-22), autocontida: retrato velho ALTO chega ao log, e membro inativo que soma número velho suprime o grupo.
+DO $pos_rva$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF position($c$OR COALESCE(CASE WHEN dw.estoque_fonte = 'estimado' THEN false ELSE ge.grupo_retrato_fora_do_sync END,$c$ IN v_cod) = 0
+     OR position('sn.suprimido AND (sn.qtde_sugerida > 0 OR sn.retrato_fora_do_sync)' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-RVA1 FALHOU: retrato velho acima do ponto de pedido some sem log (subcompra silenciosa)';
+  END IF;
+  IF position('OR bool_or(COALESCE(ssg.ativo_no_omie, true) = false' IN v_cod) = 0
+     OR position('AND sn.estoque_efetivo <= sn.ponto_pedido' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-RVA2 FALHOU: membro inativo com número velho soma calado no grupo, ou linha acima do ponto pode virar pedido';
+  END IF;
+  RAISE NOTICE 'RETRATO-VELHO-ALTO-MOTOR-OK';
+END
+$pos_rva$;
+
+-- PÓS (2026-12-23), autocontida: sem data = desconhecido, relógio adiantado não vira referência, seed alto chega ao log.
+DO $pos_mc$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF (length(v_cod) - length(replace(v_cod, $c$COALESCE(CASE WHEN ultima_sincronizacao <= v_retrato_teto THEN ultima_sincronizacao END, '-infinity'::timestamptz) AS ultima_sincronizacao$c$, '')))
+       / length($c$COALESCE(CASE WHEN ultima_sincronizacao <= v_retrato_teto THEN ultima_sincronizacao END, '-infinity'::timestamptz) AS ultima_sincronizacao$c$) IS DISTINCT FROM 2
+     OR position($c$COALESCE(CASE WHEN inv.synced_at <= v_retrato_teto THEN inv.synced_at END, '-infinity'::timestamptz) < v_retrato_ref$c$ IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-MC1 FALHOU: estoque ou posição sem data volta a passar por confirmado';
+  END IF;
+  IF position($c$AND 2 * count(*) FILTER (WHERE ultima_sincronizacao > now())$c$ IN v_cod) = 0
+     OR position($c$<= count(*) FILTER (WHERE ultima_sincronizacao > now() - INTERVAL '24 hours')$c$ IN v_cod) = 0
+     OR position($c$THEN now() ELSE max(ultima_sincronizacao) END$c$ IN v_cod) = 0
+     OR position($c$v_retrato_teto := GREATEST(v_retrato_ref, now()) + INTERVAL '1 hour'$c$ IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-MC2 FALHOU: relógio adiantado volta a suprimir todas as compras ou a comprar com retrato velho';
+  END IF;
+  IF position($c$sea.fonte_sync = 'cold_start_seed' AND isl.sku IS NULL, false))$c$ IN v_cod) = 0
+     OR position('COALESCE(b.grupo_retrato_fora_do_sync OR b.grupo_nao_confirmado,' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-MC3 FALHOU: seed acima do ponto de pedido some sem log';
+  END IF;
+  RAISE NOTICE 'MOTOR-CASOS-MENORES-OK';
+END
+$pos_mc$;
+
+-- ── [CÓDIGO ANTIGO] (2026-12-24) rastro no item: quanto do efetivo veio do código substituído. NULL = nada entrou.
+ALTER TABLE public.pedido_compra_item ADD COLUMN IF NOT EXISTS estoque_codigo_antigo numeric;
+COMMENT ON COLUMN public.pedido_compra_item.estoque_codigo_antigo IS
+  'Saldo do(s) código(s) substituído(s) (sku_substituicao aplicada, consolidar_demanda) que o motor somou ao estoque efetivo da linha, já sem o vendido em aberto deles. NULL = nada entrou na conta.';
+
+-- PÓS, autocontida: o saldo do antigo entra nos DOIS lugares (quantidade e gatilho), só da posição fresca, e o rastro existe.
+DO $pos_ca$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+  v_soma text := $c$- COALESCE(cp.qtde, 0) + COALESCE(ra.qtde, 0))$c$;
+BEGIN
+  IF (length(v_cod) - length(replace(v_cod, v_soma, ''))) / length(v_soma) IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION 'POS-CA1 FALHOU: o saldo do código antigo não entra na quantidade E no gatilho';
+  END IF;
+  IF position($c$AND inv.synced_at >= v_retrato_ref - INTERVAL '24 hours' AND inv.synced_at <= v_retrato_teto$c$ IN v_cod) = 0
+     OR position('HAVING count(DISTINCT btrim(sku_codigo_novo)) = 1' IN v_cod) = 0
+     OR position('WHERE eqa.sku = ss.antigo' IN v_cod) = 0
+     OR position('vh.data_emissao >= p_data_ciclo - 90' IN v_cod) = 0 OR position('ssa.ativo_no_omie = false' IN v_cod) = 0
+     OR position('opa.ativo = false' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-CA2 FALHOU: o saldo do código antigo entra sem as travas (posição velha, dois novos, grupo, inativo ou parado) = subcompra';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+                  WHERE a.attrelid = 'public.pedido_compra_item'::regclass AND a.attname = 'estoque_codigo_antigo' AND NOT a.attisdropped)
+     OR position('sn.estoque_comprometido, sn.estoque_codigo_antigo' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-CA3 FALHOU: o rastro do código antigo não chega ao item';
+  END IF;
+  RAISE NOTICE 'MOTOR-CODIGO-ANTIGO-OK';
+END
+$pos_ca$;
+
+-- PÓS (2026-12-25), autocontida: a nota sem PC entra na quantidade, no gatilho e no "a caminho" do item, com as travas.
+DO $pos_nc$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+  v_soma text := $c$COALESCE(et.qtde, 0) + COALESCE(na.qtde, 0)$c$;
+BEGIN
+  IF (length(v_cod) - length(replace(v_cod, v_soma, ''))) / length(v_soma) IS DISTINCT FROM 3 THEN
+    RAISE EXCEPTION 'POS-NC1 FALHOU: a nota a caminho não entra na quantidade, no gatilho E no a caminho do item = compra dupla';
+  END IF;
+  IF position('AND po.numero_pedido IS NULL' IN v_cod) = 0
+     OR position('AND (pc.numero_pedido IS NOT NULL OR pc.t4_data_recebimento <= sen.ultima_sincronizacao)' IN v_cod) = 0
+     OR position($c$SUM(n.q) - COALESCE(MAX(n.pendente), 0) - COALESCE(MAX(etn.qtde), 0)$c$ IN v_cod) = 0
+     OR position('po.t2_data_faturamento >= p_data_ciclo - 30' IN v_cod) = 0
+     OR position('(po.t4_data_recebimento IS NULL OR po.t4_data_recebimento > sen.ultima_sincronizacao)' IN v_cod) = 0
+     OR position($c$po.status::text IS DISTINCT FROM 'CANCELADO'$c$ IN v_cod) = 0
+     OR position('ea.grupo_id IS NULL AND na.qtde > 0' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-NC2 FALHOU: a nota a caminho entra sem as travas (com pedido, recebida, velha, cancelada ou grupo) = subcompra';
+  END IF;
+  RAISE NOTICE 'MOTOR-NOTA-A-CAMINHO-OK';
+END
+$pos_nc$;
+
+-- PÓS (2026-12-26), autocontida: o pedido em falha que está em envio no portal conta como a caminho.
+DO $pos_ev$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF position($c$OR (pcs2.status = 'falha_envio' AND pcs2.status_envio_portal = 'enviando_portal' AND pcs2.omie_pedido_compra_numero IS NULL)$c$ IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-EV1 FALHOU: o pedido em envio no portal não conta como a caminho = compra dupla';
+  END IF;
+  RAISE NOTICE 'MOTOR-EM-ENVIO-OK';
+END
+$pos_ev$;
+
+-- ── [EM ENVIO, BLOQUEIO] o que o motor e a oportunidade leem. Na cauda porque as provas irmãs carregam daqui para baixo.
+CREATE OR REPLACE FUNCTION public.reposicao_skus_em_envio(p_empresa text)
+ RETURNS TABLE(sku text)
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  -- UNION (não ALL): cada SKU entra uma vez, então cadeia e ciclo de substituição terminam.
+  WITH RECURSIVE alcance(sku) AS (
+    SELECT i.sku_codigo_omie::text
+      FROM public.pedido_compra_sugerido p
+      JOIN public.pedido_compra_item i ON i.pedido_id = p.id
+     WHERE p.empresa = p_empresa
+       -- os dois últimos: a fábrica pode ter recebido e ninguém confirmou (regra do Lucas, 2026-12-27). Segura até
+       -- conciliar (vira sucesso_portal com protocolo e conta como a caminho). cancelar_pedido_sugerido recusa este estado.
+       AND p.status_envio_portal IN ('enviando_portal', 'indeterminado_requer_conciliacao', 'aceito_portal_sem_protocolo')
+       AND p.status NOT IN ('cancelado', 'expirado_sem_aprovacao')
+       -- com nº no Omie o portal já respondeu e o pedido está no pendente do Omie
+       AND NULLIF(btrim(p.omie_pedido_compra_numero), '') IS NULL
+    UNION
+    SELECT v.para
+      FROM alcance a
+      JOIN (
+        -- o código antigo e o que o substituiu atendem a mesma demanda, nos dois sentidos
+        SELECT btrim(s.sku_codigo_antigo) AS de, btrim(s.sku_codigo_novo) AS para
+          FROM public.sku_substituicao s
+         WHERE s.empresa = p_empresa AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
+        UNION ALL
+        SELECT btrim(s.sku_codigo_novo), btrim(s.sku_codigo_antigo)
+          FROM public.sku_substituicao s
+         WHERE s.empresa = p_empresa AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
+        UNION ALL
+        -- embalagens do mesmo grupo (inclui a política WP)
+        SELECT meu.sku_codigo_omie::text, par.sku_codigo_omie::text
+          FROM public.sku_embalagem_equivalencia meu
+          JOIN public.sku_embalagem_equivalencia par ON par.empresa = meu.empresa AND par.grupo_id = meu.grupo_id AND par.ativo
+         WHERE meu.empresa = lower(p_empresa) AND meu.ativo
+      ) v ON v.de = a.sku
+  )
+  SELECT alcance.sku FROM alcance WHERE alcance.sku IS NOT NULL
+$function$;
+REVOKE ALL ON FUNCTION public.reposicao_skus_em_envio(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reposicao_skus_em_envio(text) TO authenticated, service_role;
+COMMENT ON FUNCTION public.reposicao_skus_em_envio(text) IS
+  'SKUs que não podem ser comprados agora: os do pedido que está sendo digitado no portal ou cujo resultado lá é incerto (até conciliar), os códigos que os substituem (ou substituíram) e as embalagens do mesmo grupo. Lida pelos dois geradores depois da trava.';
+
+-- PÓS do bloqueio no motor, autocontida: lê os SKUs em envio e o resultado chega ao suprimido, no CÓDIGO.
+DO $pos_bq$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF position('v_em_envio := ARRAY(SELECT e.sku FROM public.reposicao_skus_em_envio(p_empresa) e);' IN v_cod) = 0
+     OR position('(e.em_envio OR COALESCE(b.grupo_nao_confirmado' IN v_cod) = 0
+     OR to_regprocedure('public.reposicao_skus_em_envio(text)') IS NULL THEN
+    RAISE EXCEPTION 'POS-BQ1 FALHOU: o motor não bloqueia o item em envio no portal';
+  END IF;
+  IF has_function_privilege('anon', 'public.reposicao_skus_em_envio(text)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.reposicao_skus_em_envio(text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'POS-BQ2 FALHOU: acesso errado em reposicao_skus_em_envio';
+  END IF;
+  IF position($c$IN ('enviando_portal', 'indeterminado_requer_conciliacao', 'aceito_portal_sem_protocolo')$c$ IN
+              (SELECT p.prosrc FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.reposicao_skus_em_envio(text)'))) = 0 THEN
+    RAISE EXCEPTION 'POS-BQ3 FALHOU: pedido com resultado incerto no portal não segura compra nova';
+  END IF;
+  RAISE NOTICE 'BLOQUEIO-EM-ENVIO-OK';
+END
+$pos_bq$;
+
+-- ── [PORTAL FECHADO] a janela, lida pelos dois geradores. Na cauda porque as provas irmãs carregam daqui para baixo.
+-- Espelha portalSayerlackFechado (supabase/functions/disparar-pedidos-aprovados/janela-portal.ts); a prova compara hora a hora.
+CREATE OR REPLACE FUNCTION public.reposicao_portal_fechado_para(p_empresa text, p_fornecedor_nome text, p_momento timestamptz)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  -- dow: 0 domingo · 1 segunda · 6 sábado. NULL em qualquer entrada = não bloqueia, como na edge.
+  SELECT COALESCE(p_empresa = 'OBEN' AND p_fornecedor_nome ILIKE '%SAYERLACK%'
+                  AND CASE extract(dow FROM sp.t) WHEN 0 THEN true
+                                                  WHEN 6 THEN extract(hour FROM sp.t) >= 12
+                                                  WHEN 1 THEN extract(hour FROM sp.t) < 6
+                                                  ELSE false END, false)
+    FROM (SELECT p_momento AT TIME ZONE 'America/Sao_Paulo' AS t) sp
+$function$;
+REVOKE ALL ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) TO authenticated, service_role;
+COMMENT ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) IS
+  'true = o portal deste fornecedor está fora do ar no momento dado (Sayerlack: sábado 12:00 a segunda 06:00, SP), então os geradores não sugerem compra dele.';
+
+-- PÓS, autocontida: o motor consulta a janela no filtro único de cabeçalho e item, e a janela responde certo.
+DO $pos_pf$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+  v_filtro text := 'AND NOT public.reposicao_portal_fechado_para(sn.empresa, sn.fornecedor_nome, now())';
+BEGIN
+  IF (length(v_cod) - length(replace(v_cod, v_filtro, ''))) / length(v_filtro) IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION 'POS-PF1 FALHOU: o motor sugere Sayerlack com o portal fechado, ou a conta como evitada pela suspensão';
+  END IF;
+  IF has_function_privilege('anon', 'public.reposicao_portal_fechado_para(text, text, timestamptz)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.reposicao_portal_fechado_para(text, text, timestamptz)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.reposicao_portal_fechado_para(text, text, timestamptz)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'POS-PF2 FALHOU: acesso errado em reposicao_portal_fechado_para';
+  END IF;
+  IF (SELECT string_agg(public.reposicao_portal_fechado_para(e.emp, e.forn, e.t::timestamptz)::text, ' ' ORDER BY e.n)
+        FROM (VALUES (1, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-26 11:59:59-03'), (2, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-26 12:00:00-03'),
+                     (3, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-28 05:59:59-03'), (4, 'OBEN', 'RENNER SAYERLACK S/A', '2026-12-28 06:00:00-03'),
+                     (5, 'OBEN', 'MIRKA BRASIL LTDA', '2026-12-27 12:00:00-03')) AS e(n, emp, forn, t))
+     IS DISTINCT FROM 'false true true false false' THEN
+    RAISE EXCEPTION 'POS-PF3 FALHOU: a janela do portal responde errado (libera fechado ou trava aberto)';
+  END IF;
+  RAISE NOTICE 'PORTAL-FECHADO-MOTOR-OK';
+END
+$pos_pf$;
+
+-- PÓS do mínimo × fila, autocontida: a fila do item, do grupo e do código antigo chega ao mínimo, no CÓDIGO.
+DO $pos_mf$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF position('GREATEST(0, COALESCE(sb.minimo_forcado_manual, 0) - sb.fila_propria - sb.fila_codigo_antigo) AS minimo_restante' IN v_cod) = 0
+     OR position('COALESCE(ge.fila_grupo, et.na_fila, 0) AS fila_propria' IN v_cod) = 0
+     OR position('LEFT JOIN fila_antigo fa' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-MF1 FALHOU: o motor não desconta a fila do mínimo forçado';
+  END IF;
+END
+$pos_mf$;

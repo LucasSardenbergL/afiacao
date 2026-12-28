@@ -157,7 +157,7 @@ caso() {
     C6) subst $S1; compra 830006 6 10 830005 2 ;;
   esac
 }
-aplica() { if P -q --single-transaction -f "$1" >"$TMPD/ap.out" 2>&1; then echo APLICOU; else grep -oE '(PRE|POS) FALHOU' "$TMPD/ap.out" | head -1 || { echo "OUTRO $(head -c 300 "$TMPD/ap.out")"; }; fi; }
+aplica() { if P -q --single-transaction -f "$1" >"$TMPD/ap.out" 2>&1; then echo APLICOU; else grep -oE '(PRE|POS-[A-Z0-9]+) FALHOU' "$TMPD/ap.out" | head -1 || { echo "OUTRO $(head -c 300 "$TMPD/ap.out")"; }; fi; }
 P -q >/dev/null <<'SQL'
 DROP FUNCTION IF EXISTS public.tint_politica_wp_decisao_em(text,timestamptz);
 CREATE FUNCTION public.tint_politica_wp_decisao_em(p_empresa text, p_agora timestamptz)
@@ -228,8 +228,8 @@ sabota "GREATEST(0, COALESCE(cpf.qtde, 0) - COALESCE(invf.saldo, 0))" "0"; eq S1
 sabota "COALESCE(cpf.qtde, 0) - COALESCE(invf.saldo, 0)" "COALESCE(cpf.qtde, 0)"; eq S15 "sem olhar o físico do antigo" "$(caso C8) $(caso C7)" "6x5 6x6"
 so_funcao "$MIG" "$MOT" > "$TMPD/f.sql"; P -q -f "$TMPD/f.sql" >/dev/null
 eq S11 "controle: restaurado" "$(caso F1) $(caso G1) $(caso C1) $(caso C2) $(caso G3)" "1x4 3x4 nada 6x6 4x1"
-sed "s/p.provolatile = 'v'/p.provolatile = 's'/" "$MIG" > "$TMPD/mut.sql"
-eq S12 "atributo diferente do esperado: a PÓS aborta" "$(aplica "$TMPD/mut.sql")" "POS FALHOU"
+sed "s/COALESCE(ge.fila_grupo, et.na_fila, 0) AS fila_propria,/COALESCE(et.na_fila, 0) AS fila_propria,/" "$MIG" > "$TMPD/mut.sql"
+eq S12 "migration com o motor sem a fila do grupo: a PÓS aborta" "$(aplica "$TMPD/mut.sql")" "POS-MF1 FALHOU"
 P -q -c "CREATE OR REPLACE FUNCTION public.$MOT(p_empresa text DEFAULT 'OBEN'::text, p_data_ciclo date DEFAULT ((now() AT TIME ZONE 'America/Sao_Paulo'::text))::date) RETURNS TABLE(pedidos_gerados integer, skus_incluidos integer, valor_total_ciclo numeric, bloqueados integer) LANGUAGE sql AS 'SELECT 0,0,0::numeric,0'" >/dev/null
 eq S13 "motor de outra sessão: a PRE aborta" "$(aplica "$MIG")" "PRE FALHOU"
 
