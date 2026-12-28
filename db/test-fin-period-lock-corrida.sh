@@ -126,6 +126,7 @@ esac; }
 # Linhas gravadas em mês fechado e aprovado DEPOIS que as duas conexões commitaram: é o dano, medido no dado.
 dano() { P -qtA -c "SELECT count(*) FROM public.fin_contas_pagar p JOIN public.fin_fechamentos f ON f.company=p.company AND f.aprovado_em IS NOT NULL AND date_trunc('month', p.data_emissao) = make_date(f.ano,f.mes,1)"; }
 # bateria <arquivo>: uma linha "caso|obtido" por corrida.
+# shellcheck disable=SC2129  # uma corrida por linha, com o comentário dela
 bateria() {
   : > "$1"
   for t in $TABELAS; do echo "aprovando_$t|$(corrida service_role "$APROVA" authenticated "$(insere "$t" N)")" >> "$1"; done
@@ -188,6 +189,7 @@ recusa "PRE: corpo desconhecido" \
   "PRE: fin_period_lock_trigger viva nao e a revisada" "SELECT 1"
 
 echo "── SABOTAGENS (uma camada por vez) ──"
+# shellcheck disable=SC2016  # o $function$ é texto do SQL
 sed -n '/^CREATE OR REPLACE FUNCTION public.fin_period_lock_trigger/,/^END \$function\$;/p' "$MIG" > "$RODADA/nova.sql"
 [ -s "$RODADA/nova.sql" ] || vermelho "não recortei a função da migration"
 # sabota <rótulo> <arquivo de partida> <sed> <casos vermelhos>

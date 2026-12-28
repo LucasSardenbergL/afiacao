@@ -36,3 +36,9 @@ Vizinho da mesma classe, não corrigido: `remover_itens_pedido_sugerido` grava o
 Os itens 3 e 4 tocam a trava de mês fechado, que é assunto de outra sessão ("DRE: mês fechado só muda se reabrir").
 
 P3 do parecer: os md5 dos corpos conferem com a cadeia declarada; nenhuma mudança acidental de ACL, `SECURITY DEFINER` ou `search_path` nas seis migrations.
+
+## Os P2 3 e 4, conferidos em 28/12
+
+**P2-3 (fechamento concorrente): era brecha de produto, não só de prova.** A 20261226200000 pôs trava consultiva por empresa na aprovação, no DRE e nos eventos recorrentes, mas não na trava geral. Com duas conexões e commit de verdade, um lançamento gravado enquanto a aprovação ainda não tinha commitado entrava no mês já fechado, nas seis tabelas (contas a pagar e a receber, movimentações, orçamento, eventos eventuais, estoque). O DRE aprovado não mudava. A `20261228140000_fin_period_lock_espera_o_fechamento.sql` faz o lançamento esperar a aprovação, e a aprovação esperar o lançamento. O sync do Omie (`service_role`) continua isento e não espera. Prova: `db/test-fin-period-lock-corrida.sh`.
+
+**P2-4 (recorrente retroativo preso): já resolvido pela 20261226200000.** A trava do recorrente compara as ocorrências antes e depois, recusa só o que mudaria mês fechado, e a mensagem diz a saída: encerrar o atual no fim do último mês fechado e criar outro a partir do dia seguinte. Casos `rec_encerra_no_ultimo_fechado` e `rec_troca_em_duas_etapas` em `db/test-fin-mes-fechado-resultado.sh`.
