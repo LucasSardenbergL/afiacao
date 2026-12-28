@@ -154,7 +154,7 @@ export function interpretarRespostaDisparo(
   if ((data?.fim_de_semana ?? 0) > 0) {
     return {
       tone: 'warning',
-      message: `Pedido #${pedidoId}: o fornecedor não atende no fim de semana. Nada foi enviado e o pedido segue aprovado — dispare de novo a partir de segunda 06:00`,
+      message: `Pedido #${pedidoId}: o fornecedor não atende no fim de semana. Nada foi enviado e o pedido ficou como estava — dispare de novo a partir de segunda 06:00`,
     };
   }
   // Recusa definitiva do portal (edge v1.7, #3169): nada foi enviado nem reaberto.

@@ -32,7 +32,7 @@ export function outrosFornecedoresFechados(agora: Date): boolean {
 }
 
 export const MENSAGEM_FIM_DE_SEMANA =
-  "Fornecedor não atende no fim de semana (sábado 0h → segunda 6h). O pedido segue aprovado e nada foi enviado.";
+  "Fornecedor não atende no fim de semana (sábado 0h → segunda 6h). Nada foi enviado e o pedido ficou como estava.";
 
 export const MENSAGEM_PORTAL_FECHADO =
   "Portal Sayerlack fora do ar (sábado 12h → segunda 6h). O pedido segue aprovado e nada foi enviado.";

@@ -2354,8 +2354,8 @@ Deno.serve(async (req: Request) => {
     }
 
     // Os outros fornecedores não atendem no fim de semana: nada de PO nem mensagem até segunda. Sem write, como acima; não há
-    // reenvio automático deles, então quem dispara de novo é o founder.
-    if (modo === "producao" && outrosFornecedoresFechados(new Date())) {
+    // reenvio automático deles, então quem dispara de novo é o founder. Vale em qualquer modo: o dry_run também cria PO real.
+    if (outrosFornecedoresFechados(new Date())) {
       const seguem: PedidoRow[] = [];
       for (const p of aprovados) {
         if ((p.empresa ?? "").toUpperCase() !== "OBEN" || isSayerlackOben(p)) {

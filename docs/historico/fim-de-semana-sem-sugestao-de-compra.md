@@ -15,7 +15,7 @@ pelo botão). Em 60 dias, 42 sugestões de outros fornecedores nasceram nela.
 **Correção no mesmo dia** (`20261228000000`, edge `disparar-pedidos-aprovados` v1.27): "nenhum fornecedor fora a Sayerlack vai
 colocar pedido para mim no sábado ou domingo".
 - Para os outros a pausa começa sábado 00:00. A Sayerlack segue até 12:00. Todos voltam segunda 06:15.
-- O disparo dos outros também é segurado (sábado 0h a segunda 6h), sem gravar nada: o pedido segue aprovado e o Lucas dispara na segunda.
+- O disparo dos outros também é segurado (sábado 0h a segunda 6h), sem gravar nada: o pedido fica como estava e o Lucas dispara na segunda.
 
 **Como era antes da correção:** o botão de disparo dos outros fornecedores continua enviando na janela. O da Sayerlack segura e o
 `sayerlack_retry_orfaos` reenvia na segunda; os outros não têm reenvio, e segurar deixaria o pedido parado até alguém clicar.
