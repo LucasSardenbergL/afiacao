@@ -246,6 +246,7 @@ export function resumoSyncRecalc(
   estoqueOk: boolean,
   statusOk: boolean,
   recalc: { ok: boolean; pedidos: number; erro?: string } | null,
+  fimDeSemana = false,
 ): { tone: 'success' | 'warning' | 'error'; message: string } {
   if (!estoqueOk && !statusOk) {
     return { tone: 'error', message: 'Falha ao sincronizar estoque e status do Omie. Não recalculei — tente novamente.' };
@@ -262,6 +263,9 @@ export function resumoSyncRecalc(
     return { tone: 'warning', message: `Omie sincronizado, mas o recálculo das sugestões falhou${detalhe}. Use "Recalcular sugestões".` };
   }
   const n = recalc.pedidos;
+  if (fimDeSemana && n === 0) {
+    return { tone: 'success', message: 'Omie sincronizado. Compras pausadas no fim de semana: as sugestões voltam ao cálculo na segunda, 06:15.' };
+  }
   return {
     tone: 'success',
     message: `Omie sincronizado e sugestões recalculadas (${n} ${n === 1 ? 'pedido' : 'pedidos'}). Confira os itens antes de aprovar.`,

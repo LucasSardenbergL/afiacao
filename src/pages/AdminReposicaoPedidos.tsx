@@ -35,7 +35,7 @@ import { PedidoSugerido } from '@/components/reposicao/pedidos/types';
 import { RecebeEmCalendario } from '@/components/reposicao/pedidos/RecebeEmCalendario';
 import { EMPRESA, edgeSyncOk, formatBRL, frescorEstoque, interpretarRespostaDisparo, particionarCicloHoje, pedidosVisiveis, contarSuprimidosPorMotivo, resumoSyncRecalc, selecionarUltimoRunSuprimido, type RespostaDisparo } from '@/components/reposicao/pedidos/shared';
 import { StatusCiclo } from '@/components/reposicao/pedidos/StatusCiclo';
-import { sayerlackForaDaLista } from '@/components/reposicao/pedidos/ciclo-agenda';
+import { comprasPausadas, portalSayerlackFechado } from '@/components/reposicao/pedidos/ciclo-agenda';
 import { ContadoresPendencias } from '@/components/reposicao/pedidos/ContadoresPendencias';
 import { montarContadores, type ChaveContador, type Leitura } from '@/components/reposicao/pedidos/contadores';
 import { usePainelPortal } from '@/components/reposicao/pedidos/usePainelPortal';
@@ -726,7 +726,7 @@ export default function AdminReposicaoPedidos() {
       return { estoqueOk, statusOk, recalc };
     },
     onSuccess: ({ estoqueOk, statusOk, recalc }) => {
-      const { tone, message } = resumoSyncRecalc(estoqueOk, statusOk, recalc);
+      const { tone, message } = resumoSyncRecalc(estoqueOk, statusOk, recalc, portalSayerlackFechado(new Date()));
       if (tone === 'error') toast.error(message);
       else if (tone === 'warning') toast.warning(message);
       else toast.success(message);
@@ -1215,11 +1215,11 @@ export default function AdminReposicaoPedidos() {
                 <PageSkeleton variant="list" />
               ) : ativos.length === 0 ? (
                 <div className="text-center py-12 text-muted-foreground">
-                  {historico.length > 0
+                  {ultimoCalculo.estado === 'ok' && comprasPausadas(ultimoCalculo.valor)
+                    ? 'Compras pausadas no fim de semana (sábado 12h a segunda 6h): o último cálculo não sugeriu nada para nenhum fornecedor.'
+                    : historico.length > 0
                     ? 'Nenhum pedido ativo hoje — veja o Histórico de hoje abaixo.'
                     : 'Nenhum pedido gerado para o ciclo de hoje. Use "Sincronizar e recalcular" para criar.'}
-                  {ultimoCalculo.estado === 'ok' && sayerlackForaDaLista(ultimoCalculo.valor)
-                    && ' A Sayerlack ficou de fora: o portal dela estava fechado no último cálculo.'}
                 </div>
               ) : (
                 <Table>

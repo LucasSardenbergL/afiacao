@@ -1,7 +1,7 @@
 import { format, isSameDay } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { CalendarClock, Calculator, Store } from 'lucide-react';
-import { proximaRodadaMotor, rodadaNaoRegistrada, portalSayerlackFechado, reaberturaPortal, sayerlackForaDaLista } from './ciclo-agenda';
+import { proximaRodadaMotor, rodadaNaoRegistrada, portalSayerlackFechado, reaberturaPortal, comprasPausadas } from './ciclo-agenda';
 import type { Leitura } from './contadores';
 
 const hhmm = (d: Date) => format(d, 'HH:mm', { locale: ptBR });
@@ -18,8 +18,8 @@ const ITEM = 'inline-flex items-center gap-1 text-xs';
 
 /**
  * Estado do ciclo no cabeçalho (substitui o "Ciclo finalizado" de horário fixo): último cálculo das sugestões (dado:
- * `reposicao_motor_run`), próxima rodada automática (agenda do cron, conferida contra o dado) e o portal Sayerlack
- * (a janela que o disparo aplica). Puro de apresentação: recebe o "agora".
+ * `reposicao_motor_run`), próxima rodada automática (agenda do cron, conferida contra o dado) e a pausa
+ * de compras do fim de semana, que é a janela do portal Sayerlack. Puro de apresentação: recebe o "agora".
  */
 export function StatusCiclo({ ultimoCalculo, agora }: { ultimoCalculo: Leitura<string | null>; agora: Date }) {
   const proxima = proximaRodadaMotor(agora);
@@ -27,7 +27,7 @@ export function StatusCiclo({ ultimoCalculo, agora }: { ultimoCalculo: Leitura<s
   const fechado = portalSayerlackFechado(agora);
   const reabre = reaberturaPortal(agora);
   const iso = ultimoCalculo.estado === 'ok' ? ultimoCalculo.valor : null;
-  const foraDaLista = sayerlackForaDaLista(iso);
+  const pausadas = comprasPausadas(iso);
   const volta = reabre ? proximaRodadaMotor(reabre) : null;
 
   return (
@@ -48,12 +48,13 @@ export function StatusCiclo({ ultimoCalculo, agora }: { ultimoCalculo: Leitura<s
         Próxima rodada automática: {isSameDay(proxima, agora) ? hhmm(proxima) : `amanhã ${hhmm(proxima)}`}
         {naoRegistrada ? ` · a das ${hhmm(naoRegistrada)} não registrou` : ''}
       </span>
-      <span className={`${ITEM} ${fechado || foraDaLista ? 'text-status-warning' : 'text-muted-foreground'}`} data-testid="status-ciclo-portal">
+      <span className={`${ITEM} ${fechado || pausadas ? 'text-status-warning' : 'text-muted-foreground'}`} data-testid="status-ciclo-portal">
         <Store className="h-3.5 w-3.5" aria-hidden />
         {fechado
-          ? `Portal Sayerlack fechado${reabre ? ` até ${format(reabre, "EEE HH:mm", { locale: ptBR })}` : ''} — ${
-            foraDaLista ? `volta ao cálculo${volta ? ` ${format(volta, "EEE HH:mm", { locale: ptBR })}` : ' quando reabrir'}` : 'disparo novo espera'}`
-          : foraDaLista ? 'Portal Sayerlack aberto — a Sayerlack volta no próximo cálculo'
+          ? pausadas
+            ? `Compras pausadas no fim de semana — novo cálculo ${volta ? format(volta, "EEE HH:mm", { locale: ptBR }) : 'na segunda'}`
+            : `Portal Sayerlack fechado${reabre ? ` até ${format(reabre, "EEE HH:mm", { locale: ptBR })}` : ''} — as sugestões saem no próximo cálculo`
+          : pausadas ? 'Compras voltam no próximo cálculo'
           : 'Portal Sayerlack aberto'}
       </span>
     </div>
