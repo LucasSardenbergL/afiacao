@@ -442,6 +442,37 @@ dizia 90,9% onde o acerto era 83,3%.
 não via concessão a papel extra, e a sabotagem dela só exercitava a migration antiga; linha residual virava acerto; a trava
 tinha janela com a função ausente.
 
-**Ficou de fora, para antes da F1.10 (já existia):** o corte do período aceita qualquer `sync_pedidos` completo, também o
-histórico (`use_cursor`), que não traz os pedidos recentes, e o que pulou pedido com desconto ou quantidade ilegível sem
-somar em `totalFailed`. Os dois adiantam o corte e podem inflar o acerto. A última carga com cursor foi em 2026-07-21.
+**Ficou de fora, e foi corrigido na seção seguinte:** o corte do período aceitava qualquer `sync_pedidos` completo.
+
+## F1.9, correção do corte do período (29/12/2026)
+
+Só a consulta `db/consultas/agente-pedido-sombra.sql`, sem migration nem edge. O corte usava a data da última execução
+"completa" de cada conta. Isso adiantava o período, e pedido que não chegou deixava de contar como `faltou`, em quatro casos:
+
+1. Carga histórica com cursor (`use_cursor`), que não relê os pedidos recentes.
+2. Chamada de pessoa sem cursor e com datas livres: grava "completa" e o log não guarda as datas. Só `triggered_by` a separa.
+3. Pedido com desconto ou quantidade ilegível, que é pulado sem somar em `totalFailed`.
+4. O buraco que some. A sincronização relê 5 dias: o pedido pulado sai da janela e os contadores voltam a zero. Exigir zero
+   só na última execução adiaria o erro em 5 dias; o mesmo valia para `totalFailed` e para sincronização parada.
+
+**Regra nova:** cada dia precisa de prova, duas execuções completas do cron entre um e cinco dias depois dele, sem
+pular pedido, nas duas contas. O período para três dias antes do primeiro dia sem prova. Contador ausente não é zero.
+
+**Medido** (`psql-ro`): de 13/06, começo útil do log, a 28/12, todo dia teve ao menos duas execuções completas e sem falha
+nos cinco dias seguintes; de julho em diante, o pior teve 50. Os
+contadores de ilegível só existem desde 28/11, então a regra inteira foi conferida nos últimos 30 dias: período até três
+dias antes de hoje. `skippedNoClient` apareceu em toda
+execução de setembro e outubro: exigir zero congelaria o relatório, então ele só avisa. `pedidosIdentidadeAmbigua` não esconde
+pedido, que é gravado do mesmo jeito.
+
+**Custo aceito:** buraco que ninguém conserta em 5 dias segura o período ali para sempre; carga posterior não o fecha. O
+relatório mostra o primeiro dia sem prova por conta e quantas execuções pularam pedido. **Não detecta**, porque o log
+não guarda: chamada manual com o segredo do cron e datas antigas; pedido novo sem item válido, ou sem código de cliente ou de
+pedido, pulado sem contador; item acrescentado no Omie depois da importação e ainda não reconciliado. Fechar os três pede
+mudança na edge `omie-vendas-sync` ou na reconciliação.
+
+**Prova.** `db/test-agente-pedido-sombra.sh`: 45 controles e 51 sabotagens, em C e pt_BR.
+
+**Codex** (2 P1, 2 P2, 2 P3). Corrigidos: uma resposta vazia do Omie, sozinha, provava o dia (agora são duas execuções boas; valer
+a última da janela foi tentado e recusado, porque pedido já consertado seguraria o período para sempre); a prova não via buraco no começo da Sombra; a medição de 200 dias e os ids do log estavam descritos além do que são.
+Declarados acima, por não estarem no log: o pedido pulado sem contador e o item acrescentado depois.

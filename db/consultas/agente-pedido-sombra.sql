@@ -4,10 +4,19 @@
 --   ~/.config/afiacao/psql-ro -v ON_ERROR_STOP=1 -f db/consultas/agente-pedido-sombra.sql
 -- e conferir a última linha SOMBRA-FIM (marcador positivo: sem ela, a consulta não terminou).
 --
--- Período: do dia em que o agente foi ligado pela primeira vez até três dias antes da última sincronização COMPLETA de
--- pedidos das DUAS contas (fin_sync_log), e não de hoje: a janela do pedido vai até D+2, e pedido digitado que ainda não
--- chegou do Omie esconderia um faltou e inflaria o acerto. Sem essa prova, ou nunca ligado → acerto NULO, nunca 0% nem
--- 100%. A sincronização relê os últimos 5 dias: parada por mais que isso deixa buraco que este corte não vê.
+-- Período: do dia em que o agente foi ligado pela primeira vez até três dias antes do primeiro dia SEM PROVA de que os
+-- pedidos chegaram do Omie nas DUAS contas, e não de hoje: a janela do pedido vai até D+2, e pedido que ainda não chegou
+-- esconderia um faltou e inflaria o acerto. Sem essa prova, ou nunca ligado → acerto NULO, nunca 0% nem 100%.
+-- Um dia tem prova quando, entre um e cinco dias depois dele, houve ao menos DUAS sincronizações do cron (que relê os
+-- últimos 5 dias; são 12 por dia), completas e sem pular pedido por falha, desconto ou quantidade ilegível. Duas porque
+-- uma resposta vazia do Omie, sem código de erro, passa por completa: sozinha não prova. Não provam: carga com cursor e chamada de pessoa
+-- (datas livres, que o log não guarda) e contador ausente. Os dias são contínuos: o período para no primeiro buraco.
+-- CUSTO: buraco que ninguém conserta em 5 dias segura o período ali para sempre; carga posterior não o fecha. A linha
+-- "primeiro dia sem prova" mostra onde parou (o normal é hoje ou ontem). De ilegível, fin_sync_log.results guarda até 20 ids
+-- por execução; de falha na gravação, só a contagem.
+-- Não detecta: chamada manual com o segredo do cron e datas antigas, igual à do cron no log; pedido novo sem item
+-- válido, ou sem código de cliente ou de pedido, que a edge pula sem contar no log; item acrescentado no Omie depois da
+-- importação e ainda não reconciliado; e pedido cujo cliente não existe no app (skippedNoClient), que só avisa.
 -- Cada proporção sai com numerador e denominador. Quem decide passar à F2a é o founder, lendo os números.
 --
 -- Vieses declarados: só entra telefone com cliente resolvido; pedido digitado no mesmo dia ANTES da mensagem pareia; o
@@ -18,16 +27,25 @@ WITH ligado AS (
   SELECT (min(em) FILTER (WHERE ativo) AT TIME ZONE 'America/Sao_Paulo')::date AS desde,
          (now() AT TIME ZONE 'America/Sao_Paulo')::date AS hoje
     FROM public.agente_pedido_config_historico
-), cobertura AS (  -- o último dia INTEIRO já importado nas duas contas é a véspera da sincronização mais atrasada
-  SELECT CASE WHEN count(x.dia) = 2 THEN min(x.dia) END AS dia
-    FROM (SELECT c.conta, max((f.started_at AT TIME ZONE 'America/Sao_Paulo')::date) AS dia
-            FROM unnest(ARRAY['oben', 'colacor']) AS c(conta)
-            LEFT JOIN public.fin_sync_log f
-                   ON f.action = 'sync_pedidos' AND c.conta = ANY (f.companies) AND f.status = 'complete'
-                  AND f.results ->> 'complete' = 'true' AND f.results ->> 'totalFailed' = '0'
-           GROUP BY c.conta) x
+), conta AS (
+  SELECT unnest(ARRAY['oben', 'colacor']) AS conta
+), sincronizacao AS MATERIALIZED (  -- só a rolante do cron, terminada; contador ausente não é zero
+  SELECT c.conta, (f.started_at AT TIME ZONE 'America/Sao_Paulo')::date AS dia,
+         f.results ->> 'totalFailed' IS DISTINCT FROM '0' AS falhou,
+         (f.results ->> 'pedidosDescontoIlegivel' IS DISTINCT FROM '0' OR f.results ->> 'pedidosQuantidadeIlegivel' IS DISTINCT FROM '0') AS ilegivel,
+         f.results ->> 'skippedNoClient' IS DISTINCT FROM '0' AS sem_cliente
+    FROM ligado l CROSS JOIN conta c JOIN public.fin_sync_log f ON c.conta = ANY (f.companies)
+   WHERE f.action = 'sync_pedidos' AND f.status = 'complete' AND f.results ->> 'complete' = 'true'
+     AND f.triggered_by = 'cron' AND f.results ->> 'use_cursor' IS NULL
+     AND (f.started_at AT TIME ZONE 'America/Sao_Paulo')::date >= l.desde
+), sem_prova AS (  -- hoje nunca tem prova (o dia não acabou), então o mínimo existe sempre que o agente foi ligado
+  SELECT d.conta, min(d.dia) AS dia
+    FROM (SELECT c.conta, l.desde + g AS dia FROM ligado l CROSS JOIN conta c CROSS JOIN LATERAL generate_series(0, l.hoje - l.desde) g) d
+   WHERE (SELECT count(*) FROM sincronizacao s WHERE NOT s.falhou AND NOT s.ilegivel
+             AND s.conta = d.conta AND s.dia BETWEEN d.dia + 1 AND d.dia + 5) < 2
+   GROUP BY d.conta
 ), periodo AS (
-  SELECT l.desde, l.hoje, c.dia - 3 AS ate, c.dia AS sincronizado FROM ligado l CROSS JOIN cobertura c
+  SELECT l.desde, l.hoje, c.dia - 3 AS ate, c.dia AS sem_prova FROM ligado l CROSS JOIN (SELECT min(dia) AS dia FROM sem_prova) c
 ), pedido AS MATERIALIZED (
   SELECT v.* FROM periodo p JOIN public.agente_pedido_sombra_pedido v ON v.dia BETWEEN p.desde AND p.hoje
 ), entrada AS (  -- toda entrada fechada, com o dia e o cliente canônico; medida = dentro do período
@@ -73,9 +91,10 @@ WITH ligado AS (
   SELECT CASE WHEN desde IS NULL THEN 0 ELSE (hoje - desde) / 7 END AS n FROM periodo
 ), r (ordem, medida, numerador, denominador, valor) AS (
   SELECT 1, 'periodo', NULL::bigint, NULL::bigint, CASE WHEN desde IS NULL THEN 'agente nunca ligado'
-                   WHEN sincronizado IS NULL THEN 'sem sincronizacao completa de pedidos nas duas contas: nada a medir'
-                   WHEN desde > ate THEN 'cedo demais: ligado em ' || desde || ', pedidos completos so ate ' || sincronizado - 1
+                   WHEN sem_prova = desde THEN 'nenhum dia com prova dos pedidos nas duas contas: nada a medir'
+                   WHEN desde > ate THEN 'cedo demais: ligado em ' || desde || ', pedidos completos so ate ' || sem_prova - 1
                    ELSE desde || ' a ' || ate END FROM periodo
+  UNION ALL SELECT 1, 'periodo: primeiro dia sem prova dos pedidos, ' || conta, NULL, NULL, dia::text FROM sem_prova
   UNION ALL SELECT 2, 'acerto por linha', certo, n, round(100.0 * certo / NULLIF(n, 0), 1) || '%' FROM t
   UNION ALL SELECT 3, 'acerto por linha, Wilson 95%', certo, n,
     round((100 * ((certo::numeric / n + 1.9208 / n) - 1.96 * sqrt(certo::numeric / n * (1 - certo::numeric / n) / n + 0.9604 / (n::numeric * n)))
@@ -98,6 +117,9 @@ WITH ligado AS (
   UNION ALL SELECT 12, 'limiar: 300 linhas e 85% de acerto', certo, n,
                    'atingido: ' || CASE WHEN n >= 300 AND certo >= 0.85 * n THEN 'sim' ELSE 'nao' END ||
                    '; semanas de Sombra: ' || (SELECT n FROM semanas) || ' de 6' FROM t
+  UNION ALL SELECT 13, 'sincronizacoes que pularam pedido: ' || m.motivo, count(*) FILTER (WHERE m.pulou), count(*), m.efeito
+             FROM sincronizacao CROSS JOIN LATERAL (VALUES ('falhou', falhou, 'segura o periodo'), ('ilegivel', ilegivel, 'segura o periodo'),
+                    ('sem cliente no app', sem_cliente, 'so avisa: pode esconder um faltou')) m (motivo, pulou, efeito) GROUP BY m.motivo, m.efeito
 )
 SELECT medida, numerador, denominador, valor FROM r ORDER BY ordem, medida COLLATE "C";
 
