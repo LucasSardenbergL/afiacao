@@ -7,13 +7,16 @@
 -- Período: do dia em que o agente foi ligado pela primeira vez até três dias antes do primeiro dia SEM PROVA de que os
 -- pedidos chegaram do Omie nas DUAS contas, e não de hoje: a janela do pedido vai até D+2, e pedido que ainda não chegou
 -- esconderia um faltou e inflaria o acerto. Sem essa prova, ou nunca ligado → acerto NULO, nunca 0% nem 100%.
--- Um dia tem prova quando, entre um e cinco dias depois dele, houve sincronização do cron (que relê os últimos 5 dias),
--- completa e sem pular pedido por falha, desconto ou quantidade ilegível. Não provam: carga com cursor e chamada de pessoa
+-- Um dia tem prova quando, entre um e cinco dias depois dele, houve ao menos DUAS sincronizações do cron (que relê os
+-- últimos 5 dias; são 12 por dia), completas e sem pular pedido por falha, desconto ou quantidade ilegível. Duas porque
+-- uma resposta vazia do Omie, sem código de erro, passa por completa: sozinha não prova. Não provam: carga com cursor e chamada de pessoa
 -- (datas livres, que o log não guarda) e contador ausente. Os dias são contínuos: o período para no primeiro buraco.
 -- CUSTO: buraco que ninguém conserta em 5 dias segura o período ali para sempre; carga posterior não o fecha. A linha
--- "primeiro dia sem prova" mostra onde parou (o normal é hoje ou ontem) e os ids estão em fin_sync_log.results.
--- Não detecta: chamada manual com o segredo do cron e datas antigas, igual à do cron no log; e pedido cujo cliente não
--- existe no app (skippedNoClient), que só avisa, porque é rotina e congelaria o relatório.
+-- "primeiro dia sem prova" mostra onde parou (o normal é hoje ou ontem). De ilegível, fin_sync_log.results guarda até 20 ids
+-- por execução; de falha na gravação, só a contagem.
+-- Não detecta: chamada manual com o segredo do cron e datas antigas, igual à do cron no log; pedido novo sem item
+-- válido, ou sem código de cliente ou de pedido, que a edge pula sem contar no log; item acrescentado no Omie depois da
+-- importação e ainda não reconciliado; e pedido cujo cliente não existe no app (skippedNoClient), que só avisa.
 -- Cada proporção sai com numerador e denominador. Quem decide passar à F2a é o founder, lendo os números.
 --
 -- Vieses declarados: só entra telefone com cliente resolvido; pedido digitado no mesmo dia ANTES da mensagem pareia; o
@@ -38,8 +41,8 @@ WITH ligado AS (
 ), sem_prova AS (  -- hoje nunca tem prova (o dia não acabou), então o mínimo existe sempre que o agente foi ligado
   SELECT d.conta, min(d.dia) AS dia
     FROM (SELECT c.conta, l.desde + g AS dia FROM ligado l CROSS JOIN conta c CROSS JOIN LATERAL generate_series(0, l.hoje - l.desde) g) d
-   WHERE NOT EXISTS (SELECT 1 FROM sincronizacao s WHERE NOT s.falhou AND NOT s.ilegivel
-                        AND s.conta = d.conta AND s.dia BETWEEN d.dia + 1 AND d.dia + 5)
+   WHERE (SELECT count(*) FROM sincronizacao s WHERE NOT s.falhou AND NOT s.ilegivel
+             AND s.conta = d.conta AND s.dia BETWEEN d.dia + 1 AND d.dia + 5) < 2
    GROUP BY d.conta
 ), periodo AS (
   SELECT l.desde, l.hoje, c.dia - 3 AS ate, c.dia AS sem_prova FROM ligado l CROSS JOIN (SELECT min(dia) AS dia FROM sem_prova) c

@@ -455,15 +455,24 @@ Só a consulta `db/consultas/agente-pedido-sombra.sql`, sem migration nem edge. 
 4. O buraco que some. A sincronização relê 5 dias: o pedido pulado sai da janela e os contadores voltam a zero. Exigir zero
    só na última execução adiaria o erro em 5 dias; o mesmo valia para `totalFailed` e para sincronização parada.
 
-**Regra nova:** cada dia precisa de prova, uma execução boa do cron entre um e cinco dias depois dele, nas duas contas. O
-período para três dias antes do primeiro dia sem prova. Contador ausente não é zero.
+**Regra nova:** cada dia precisa de prova, duas execuções completas do cron entre um e cinco dias depois dele, sem
+pular pedido, nas duas contas. O período para três dias antes do primeiro dia sem prova. Contador ausente não é zero.
 
-**Medido** (`psql-ro`, 200 dias): nenhum dia ficaria sem prova em nenhuma das contas. `skippedNoClient` apareceu em toda
+**Medido** (`psql-ro`): de 13/06, começo útil do log, a 28/12, todo dia teve ao menos duas execuções completas e sem falha
+nos cinco dias seguintes; de julho em diante, o pior teve 50. Os
+contadores de ilegível só existem desde 28/11, então a regra inteira foi conferida nos últimos 30 dias: período até três
+dias antes de hoje. `skippedNoClient` apareceu em toda
 execução de setembro e outubro: exigir zero congelaria o relatório, então ele só avisa. `pedidosIdentidadeAmbigua` não esconde
 pedido, que é gravado do mesmo jeito.
 
 **Custo aceito:** buraco que ninguém conserta em 5 dias segura o período ali para sempre; carga posterior não o fecha. O
-relatório mostra o primeiro dia sem prova por conta e quantas execuções pularam pedido. **Não detecta** chamada manual com o
-segredo do cron e datas antigas, que no log é igual à do cron.
+relatório mostra o primeiro dia sem prova por conta e quantas execuções pularam pedido. **Não detecta**, porque o log
+não guarda: chamada manual com o segredo do cron e datas antigas; pedido novo sem item válido, ou sem código de cliente ou de
+pedido, pulado sem contador; item acrescentado no Omie depois da importação e ainda não reconciliado. Fechar os três pede
+mudança na edge `omie-vendas-sync` ou na reconciliação.
 
-**Prova.** `db/test-agente-pedido-sombra.sh`: 43 controles e 49 sabotagens, em C e pt_BR.
+**Prova.** `db/test-agente-pedido-sombra.sh`: 45 controles e 51 sabotagens, em C e pt_BR.
+
+**Codex** (2 P1, 2 P2, 2 P3). Corrigidos: uma resposta vazia do Omie, sozinha, provava o dia (agora são duas execuções boas; valer
+a última da janela foi tentado e recusado, porque pedido já consertado seguraria o período para sempre); a prova não via buraco no começo da Sombra; a medição de 200 dias e os ids do log estavam descritos além do que são.
+Declarados acima, por não estarem no log: o pedido pulado sem contador e o item acrescentado depois.

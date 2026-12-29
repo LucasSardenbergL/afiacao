@@ -324,10 +324,10 @@ eq "R2 saude termina sem dado nenhum" "$(relat rel saude | grep -cE '^(DESLIGADO
 # datas relativas a hoje: a F1.9 lê o relógio só no relatório
 sql rel >/dev/null <<'SQL'
 INSERT INTO public.agente_pedido_config_historico (ativo, em) VALUES (true, now() - interval '20 days');
--- uma sincronização do cron por dia e conta, como a real: hoje e os 25 dias anteriores
+-- duas sincronizações do cron por dia e conta (a real faz doze): hoje e os 25 dias anteriores
 INSERT INTO public.fin_sync_log (action, companies, status, results, started_at, triggered_by)
 SELECT 'sync_pedidos', ARRAY[c], 'complete', '{"complete": true, "totalFailed": 0, "pedidosDescontoIlegivel": 0, "pedidosQuantidadeIlegivel": 0, "skippedNoClient": 0}', now() - g * interval '1 day', 'cron'
-  FROM unnest(ARRAY['oben', 'colacor']) c, generate_series(0, 25) g;
+  FROM unnest(ARRAY['oben', 'colacor']) c, generate_series(0, 25) g, generate_series(1, 2);
 CREATE FUNCTION t.h(d int) RETURNS int LANGUAGE sql AS $$ SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date - d - date '2027-03-10' $$;
 -- e1: 9 certas de 10; e2: 1 certa e um serviço (inserido abaixo); e3 (nao_pedido) sem outra entrada: perdido; e4 (nao_pedido) coberto pela e2; e5 nao_pedido sem cliente
 SELECT t.ent(1, 1, t.h(10)); SELECT t.lin(1, g, g) FROM generate_series(1, 9) g; SELECT t.ped(1, 1, t.h(10), '{1,1,2,1,3,1,4,1,5,1,6,1,7,1,8,1,9,1,1,1}');
@@ -381,16 +381,20 @@ eq "R21 quantidade ilegivel nao adianta o corte" "$(recentes r21 "results = resu
 eq "R22 contador ausente nao e zero" "$(recentes r22 "results = results - 'pedidosDescontoIlegivel'")" "$CORTADO"
 eq "R23 pedido que falhou nao adianta o corte" "$(recentes r23 "results = results || '{\"totalFailed\": 1}'")" "$CORTADO"
 # a janela é rolante: o pedido pulado sai dela em 5 dias e o contador volta a zero, mas o dia dele ficou sem prova
-buraco() { corte "$1" "UPDATE public.fin_sync_log SET results = results || '{\"pedidosDescontoIlegivel\": 1}' WHERE 'colacor' = ANY (companies) AND started_at < now() - interval '$2 days' AND started_at > now() - interval '11 days'"; }
+buraco() { corte "$1" "UPDATE public.fin_sync_log SET results = results || '{\"pedidosDescontoIlegivel\": 1}' WHERE 'colacor' = ANY (companies) AND started_at < now() - interval '$2 days' AND started_at > now() - interval '${3:-11} days'"; }
 eq "R24 o buraco nao some quando o pedido sai da janela" "$(buraco r24 6)" "$CORTADO"
 eq "R25 uma releitura boa dentro da janela fecha o buraco" "$(buraco r25 7)" "$INTEIRO"
+uma_boa() { corte "$1" "UPDATE public.fin_sync_log SET results = results || '{\"totalFailed\": 1}' WHERE 'colacor' = ANY (companies) AND started_at < now() - interval '6 days' AND started_at > now() - interval '11 days'
+  AND ctid <> (SELECT min(ctid) FROM public.fin_sync_log WHERE 'colacor' = ANY (companies) AND started_at::date = (now() - interval '10 days')::date)"; }
+eq "R28 uma execucao boa sozinha, entre as que pularam, nao prova o dia" "$(uma_boa r28)" "$CORTADO"
+eq "R29 buraco no comeco da Sombra segura o periodo inteiro" "$(buraco r29 14 19)" "$CORTADO"
 # o relatório diz onde parou e o que foi pulado; pedido sem cliente no app só avisa
 aviso() { relat "$1" sombra | grep -E '^(periodo: |sincronizacoes)' | tr '\n' ';'; }
 haq() { sql rel -c "SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date - $1"; }
 eq "R26 diz o primeiro dia sem prova e o que foi pulado" "$(aviso r24)" \
-   "periodo: primeiro dia sem prova dos pedidos, colacor|(nulo)|(nulo)|$(haq 11);periodo: primeiro dia sem prova dos pedidos, oben|(nulo)|(nulo)|$(haq 0);sincronizacoes que pularam pedido: falhou|0|42|segura o periodo;sincronizacoes que pularam pedido: ilegivel|5|42|segura o periodo;sincronizacoes que pularam pedido: sem cliente no app|0|42|so avisa: pode esconder um faltou;"
+   "periodo: primeiro dia sem prova dos pedidos, colacor|(nulo)|(nulo)|$(haq 11);periodo: primeiro dia sem prova dos pedidos, oben|(nulo)|(nulo)|$(haq 0);sincronizacoes que pularam pedido: falhou|0|84|segura o periodo;sincronizacoes que pularam pedido: ilegivel|10|84|segura o periodo;sincronizacoes que pularam pedido: sem cliente no app|0|84|so avisa: pode esconder um faltou;"
 eq "R27 pedido sem cliente avisa e nao segura" "$(recentes r27 "results = results || '{\"skippedNoClient\": 2}'")$(aviso r27 | tr ';' '\n' | grep 'sem cliente')" \
-   "${INTEIRO}sincronizacoes que pularam pedido: sem cliente no app|8|42|so avisa: pode esconder um faltou"
+   "${INTEIRO}sincronizacoes que pularam pedido: sem cliente no app|16|84|so avisa: pode esconder um faltou"
 # o limiar: 85% exato e 300 linhas, com a função trocada por uma de contagem
 limiar() { clona rel "$1"; sql "$1" >/dev/null <<SQL
 CREATE OR REPLACE FUNCTION public.agente_pedido_sombra_linhas(p_de date, p_ate date) RETURNS TABLE (entrada_id uuid, cliente_canonico uuid, situacao text,
@@ -481,6 +485,8 @@ sabota_rel "pedido que falhou prova" "WHERE NOT s.falhou AND" "WHERE" "acerto po
 sabota_rel "execucao incompleta prova" "AND f.results ->> 'complete' = 'true'" "" "acerto por linha|" "$Z" r12
 sabota_rel "so a oben decide o corte" "ARRAY['oben', 'colacor']" "ARRAY['oben']" "acerto por linha|" "$Z" r14
 sabota_rel "a releitura tardia fecha o buraco" "d.dia + 1 AND d.dia + 5" "d.dia + 1 AND d.dia + 30" "acerto por linha|" "$Z" r24
+sabota_rel "uma execucao boa basta" "+ 5) < 2" "+ 5) < 1" "acerto por linha|" "$Z" r28
+sabota_rel "so procura buraco recente" "generate_series(0, l.hoje - l.desde)" "generate_series(GREATEST(0, l.hoje - l.desde - 11), l.hoje - l.desde)" "acerto por linha|" "$Z" r29
 sabota_rel "a sincronizacao do proprio dia fecha o dia" "d.dia + 1 AND d.dia + 5" "d.dia AND d.dia + 5" "periodo: primeiro dia sem prova dos pedidos, colacor" "$(relat r14 sombra | grep -F 'sem prova dos pedidos, colacor')" r14
 sabota_rel "pedido sem cliente nao avisa" "f.results ->> 'skippedNoClient' IS DISTINCT FROM '0'" "false" "pedido: sem cliente" "$(aviso r27 | tr ';' '\n' | grep 'sem cliente')" r27
 sabota_rel "a releitura que falhou tambem no pedido perdido" " AND NOT EXISTS (SELECT 1 FROM todas s WHERE s.entrada_id = e.id)" "" "pedido perdido" "$(grep -F 'pedido perdido' "$DIR/r16.log")" releitura
