@@ -25,7 +25,8 @@ export const respostaSonda = criarRespostaSonda("disparar-pedidos-aprovados");
 // v1.27: "Disparar" em pedido com resultado incerto não reinicia mais a espera de 15 min de "a fábrica não recebeu"; a resposta leva o
 // motivo do que não saiu (`motivos_nao_disparados`).
 // v1.28: fora a Sayerlack, pedido da OBEN não sai de sábado 0h a segunda 6h (`fim_de_semana`, sem write).
-export const VERSAO = "v1.28-fim-de-semana-so-sayerlack";
+// v1.29: "Conferir no Omie" vale também para a falha sem desfecho que não foi recomprada (o banco passou a segurar a compra do item).
+export const VERSAO = "v1.29-conferir-sem-recompra";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO = "esta edge cria pedido de compra REAL no Omie, inclusive em dry_run";

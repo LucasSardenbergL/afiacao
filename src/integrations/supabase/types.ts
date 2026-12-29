@@ -14752,6 +14752,7 @@ export type Database = {
           dias_parcelas: string | null
           disparo_claim_em: string | null
           disparo_claim_por: string | null
+          disparo_claim_ultimo_em: string | null
           empresa: string
           enviado_portal_em: string | null
           fornecedor_avisado_em: string | null
@@ -14831,6 +14832,7 @@ export type Database = {
           dias_parcelas?: string | null
           disparo_claim_em?: string | null
           disparo_claim_por?: string | null
+          disparo_claim_ultimo_em?: string | null
           empresa: string
           enviado_portal_em?: string | null
           fornecedor_avisado_em?: string | null
@@ -14909,6 +14911,7 @@ export type Database = {
           dias_parcelas?: string | null
           disparo_claim_em?: string | null
           disparo_claim_por?: string | null
+          disparo_claim_ultimo_em?: string | null
           empresa?: string
           enviado_portal_em?: string | null
           fornecedor_avisado_em?: string | null

@@ -217,9 +217,40 @@ teste("resposta do Omie que não nega ESTE pedido ⇒ não encerra", async () =>
 });
 
 teste("só consulta: a recompra sumiu entre a tela e o clique ⇒ não vira disparo", async () => {
-  for (const pedido of [CLAIM, {}, { status: "aprovado_aguardando_disparo" }]) {
+  for (const pedido of [{}, { status: "aprovado_aguardando_disparo" }]) {
     const s = await clicar(livre, pedido, { so_consulta: true });
     igual([s.leuItens, s.omie, s.escritas, s.corpo.consulta_sem_recompra, s.corpo.nao_disparados], [false, [], [], 1, 0], "nada enviado");
+  }
+});
+
+teste("v1.29: falha sem desfecho e SEM recompra: o Omie nega ⇒ encerra, sem disparar", async () => {
+  encerrarResponde = () => json(true);
+  const s = await clicar(livre, CLAIM, { so_consulta: true }, negou);
+  igual([s.omie, encerrou.length, encerrou[0]?.p_pendente_desde], [["ConsultarPedCompra AFI-501"], 1, CLAIM.disparo_claim_em], "consultou e encerrou a pendência lida");
+  igual([s.leuItens, s.escritas, s.corpo.disparo_encerrado_sem_po, s.corpo.disparo_sem_desfecho, s.corpo.nao_disparados, s.corpo.recomprado_em_outro_pedido], [false, [], 1, 0, 0, 0], "resposta");
+});
+
+teste("v1.29: sem recompra e o Omie tem o PO ⇒ registra, sem alarme de compra em dobro", async () => {
+  const s = await clicar(livre, CLAIM, { so_consulta: true }, () => json({ cabecalho_consulta: { nCodPed: 9001, cNumero: "123" } }));
+  igual([s.omie, s.patch.status, s.patch.omie_pedido_compra_numero, s.corpo.disparados, s.leuItens], [["ConsultarPedCompra AFI-501"], "disparado", "123", 1, false], "vínculo gravado");
+  igual(resultado(s).erro, undefined, "não há problema a relatar");
+});
+
+teste("v1.29: sem recompra e sem veredito, prazo ou erro ⇒ nada muda, e nunca cria", async () => {
+  const mudo = await clicar(livre, CLAIM, { so_consulta: true }, () => new Response("fora do ar", { status: 502 }));
+  igual([encerrou, mudo.corpo.disparo_sem_desfecho, mudo.corpo.nao_disparados, mudo.escritas], [[], 1, 1, []], "sem prova");
+  for (const [resp, prazo, erro] of [[() => json(false), 1, 0], [() => json({ message: "boom" }, 500), 0, 1]] as const) {
+    encerrarResponde = resp;
+    const s = await clicar(livre, CLAIM, { so_consulta: true }, negou);
+    igual([s.corpo.disparo_sem_desfecho, s.corpo.recompra_aguarda_prazo, s.corpo.recompra_liberacao_falhou, s.leuItens], [1, prazo, erro, false], "pendência aberta");
+  }
+  encerrarResponde = () => json(true);
+  relerFalha = true;
+  try {
+    const s = await clicar(livre, CLAIM, { so_consulta: true }, negou);
+    igual([s.omie, encerrou, s.leuItens, s.corpo.nao_disparados], [[], [], false, 1], "releitura falhou: não consulta nem encerra");
+  } finally {
+    relerFalha = false;
   }
 });
 

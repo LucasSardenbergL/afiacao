@@ -100,6 +100,14 @@ describe('ação e resposta do disparo', () => {
     const sumiu = interpretarRespostaDisparo({ consulta_sem_recompra: 1 }, 501);
     expect(sumiu).toMatchObject({ tone: 'info', message: expect.stringContaining('Nada foi enviado') });
   });
+  it('v1.29: falha sem recompra, os quatro desfechos da conferência', () => {
+    const lido = (r: Parameters<typeof interpretarRespostaDisparo>[0]) => interpretarRespostaDisparo(r, 501);
+    expect(lido({ disparo_encerrado_sem_po: 1 })).toMatchObject({ tone: 'success', message: expect.stringContaining('Pode re-disparar') });
+    expect(lido({ disparo_sem_desfecho: 1, nao_disparados: 1 })).toMatchObject({ tone: 'warning', message: expect.stringContaining('Procure AFI-501') });
+    expect(lido({ disparo_sem_desfecho: 1, recompra_aguarda_prazo: 1, nao_disparados: 1 })).toMatchObject({ tone: 'info', message: expect.stringContaining('15 minutos') });
+    expect(lido({ disparo_sem_desfecho: 1, recompra_liberacao_falhou: 1, nao_disparados: 1 })).toMatchObject({ tone: 'error', message: expect.stringContaining('liberar a compra') });
+    expect(lido({ disparo_sem_desfecho: 1, disparados: 1 })).toMatchObject({ tone: 'success', message: expect.stringContaining('registrado no Omie') });
+  });
   it('v1.24: erro ao liberar é erro, e não diz que o Omie deixou de responder', () => {
     const erro = interpretarRespostaDisparo({ recompra_com_disparo_pendente: 1, recompra_liberacao_falhou: 1, nao_disparados: 1 }, 501);
     expect(erro).toMatchObject({ tone: 'error', message: expect.stringContaining('deu erro ao liberar o cancelamento') });
@@ -161,6 +169,22 @@ describe('na tela', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Conferir no Omie' }));
     expect(onConferir).toHaveBeenCalledTimes(1);
     expect(onDisparar).not.toHaveBeenCalled();
+  });
+  it('sem resposta do Omie e sem recompra: avisa e oferece Conferir e Re-disparar', () => {
+    const onDisparar = vi.fn();
+    const onConferir = vi.fn();
+    linha({ p: ped({ disparo_claim_em: CLAIM }), onDisparar, onConferir });
+    expect(screen.getByText('Sem resposta do Omie')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Conferir no Omie' }));
+    expect(onConferir).toHaveBeenCalledTimes(1);
+    expect(onDisparar).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Re-disparar/ }));
+    expect(onDisparar).toHaveBeenCalledTimes(1);
+  });
+  it('com protocolo do portal o aviso não aparece: o pedido já conta como a caminho', () => {
+    linha({ p: ped({ disparo_claim_em: CLAIM, portal_protocolo: '123' }), onConferir: vi.fn() });
+    expect(screen.queryByText('Sem resposta do Omie')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Conferir no Omie' })).toBeNull();
   });
   it('card do mínimo, com disparo sem desfecho: Conferir no lugar de Cancelar', () => {
     const onConferir = vi.fn();

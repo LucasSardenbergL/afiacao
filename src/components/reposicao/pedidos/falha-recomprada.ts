@@ -37,6 +37,13 @@ export function textoRecomprado(r: Pick<Recompra, 'pedidosNovos'>): string {
 export const AVISO_DISPARO_PENDENTE =
   'Um disparo anterior ficou sem resposta e o Omie pode ter este pedido. "Conferir no Omie" só consulta: se existir, registra; se não existir, libera o cancelamento; nunca cria outro';
 
+/** Falha com disparo sem desfecho e ainda não recomprada: o banco segura a compra do item até conferir ou re-disparar. */
+export const AVISO_SEM_DESFECHO =
+  'O Omie pode ter recebido este pedido e a resposta se perdeu. Até isso ser resolvido, os itens não entram em compra nova. "Conferir no Omie" só consulta; "Re-disparar" não duplica, porque o código do pedido é o mesmo';
+
+export const semDesfecho = (p: { status: string; disparo_claim_em?: string | null; portal_protocolo?: string | null }): boolean =>
+  p.status === 'falha_envio' && !!p.disparo_claim_em && !p.portal_protocolo;
+
 /** Travas dos pedidos em falha das listas da tela. A chave fica sob 'pedidos-ciclo': toda ação da tela a invalida. */
 export function useFalhasRecompradas(pedidos: readonly { id: number; status: string }[]): Record<number, Recompra> {
   const ids = useMemo(

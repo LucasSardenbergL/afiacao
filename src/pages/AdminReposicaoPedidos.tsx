@@ -49,8 +49,8 @@ import { PortalDrawer } from '@/components/reposicao/pedidos/PortalDrawer';
 import { CiclosAnteriores } from '@/components/reposicao/pedidos/CiclosAnteriores';
 import { OverrideMinimoButton } from '@/components/reposicao/pedidos/OverrideMinimoButton';
 import { acaoLinhaAtencao, particionarAtencao } from '@/components/reposicao/pedidos/shared';
-import { useFalhasRecompradas } from '@/components/reposicao/pedidos/falha-recomprada';
-import { AvisoRecomprado } from '@/components/reposicao/pedidos/AvisoRecomprado';
+import { semDesfecho, useFalhasRecompradas } from '@/components/reposicao/pedidos/falha-recomprada';
+import { AvisoRecomprado, AvisoSemDesfecho } from '@/components/reposicao/pedidos/AvisoRecomprado';
 import { AvisarFornecedorCard } from '@/components/reposicao/pedidos/AvisarFornecedorCard';
 import { AbaixoMinimoCard } from '@/components/reposicao/pedidos/AbaixoMinimoCard';
 import { PoSumidoCard } from '@/components/reposicao/pedidos/PoSumidoCard';
@@ -1112,6 +1112,16 @@ export default function AdminReposicaoPedidos() {
                             <Eye className="w-4 h-4 mr-1" />Detalhes
                           </Button>
                           {recompradas[p.id] && <AvisoRecomprado recompra={recompradas[p.id]} disparoPendente={!!p.disparo_claim_em} />}
+                          {!recompradas[p.id] && semDesfecho(p) && (
+                            <>
+                              <AvisoSemDesfecho />
+                              {podeEscrever && (
+                                <Button size="sm" variant="outline" onClick={() => conferirMutation.mutate(p.id)} disabled={disparandoLinha(p.id)}>
+                                  <Search className="w-4 h-4 mr-1" />Conferir no Omie
+                                </Button>
+                              )}
+                            </>
+                          )}
                           {acaoDaLinhaAtencao(p) === 'cancelar' ? (
                             // Recusa definitiva do portal, ou itens já recomprados: a saída é cancelar. NUNCA
                             // "Disparar" aqui — ver acaoLinhaAtencao (#3169).

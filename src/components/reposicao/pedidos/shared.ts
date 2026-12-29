@@ -74,6 +74,9 @@ export interface RespostaDisparo {
   consulta_sem_recompra?: number | null;
   // Edge v1.24+: o Omie negou, mas a liberação do cancelamento deu erro.
   recompra_liberacao_falhou?: number | null;
+  // Edge v1.29+: "Conferir no Omie" de falha que não foi recomprada: pendência aberta, ou encerrada porque o Omie negou.
+  disparo_sem_desfecho?: number | null;
+  disparo_encerrado_sem_po?: number | null;
 }
 
 // Traduz a resposta da edge disparar-pedidos-aprovados num toast.
@@ -100,6 +103,21 @@ export function interpretarRespostaDisparo(
       tone: 'info',
       message: `Pedido #${pedidoId}: os itens não estão mais em outro pedido. Nada foi enviado. Atualize a tela para ver a ação certa`,
     };
+  }
+  if ((data?.disparo_encerrado_sem_po ?? 0) > 0) {
+    return {
+      tone: 'success',
+      message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido. Nada foi enviado. Pode re-disparar; se não, o item volta a entrar na próxima sugestão de compra`,
+    };
+  }
+  if ((data?.disparo_sem_desfecho ?? 0) > 0 && ok === 0) {
+    if ((data?.recompra_liberacao_falhou ?? 0) > 0) {
+      return { tone: 'error', message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas deu erro ao liberar a compra do item. Nada foi enviado. Confira de novo em alguns minutos` };
+    }
+    if ((data?.recompra_aguarda_prazo ?? 0) > 0) {
+      return { tone: 'info', message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas houve movimento há menos de 15 minutos ou o pedido mudou. Confira de novo em 15 minutos` };
+    }
+    return { tone: 'warning', message: `Pedido #${pedidoId}: a consulta ao Omie não confirmou nem negou o pedido de compra. Nada foi enviado, e o item segue sem compra nova. Procure AFI-${pedidoId} no Omie ou confira de novo mais tarde` };
   }
   if ((data?.recompra_liberacao_falhou ?? 0) > 0) {
     return {
