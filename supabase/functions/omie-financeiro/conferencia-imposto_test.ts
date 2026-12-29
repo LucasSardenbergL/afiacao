@@ -1,6 +1,6 @@
 // Roda com: deno test --no-remote --allow-read=supabase/functions supabase/functions/omie-financeiro/
 import {
-  conferirImposto, lancadoNosMesesAnteriores, motivoConferenciaImposto, periodoDaGuia, receitaDaBase,
+  conferirImposto, lancadoNosMesesAnteriores, montarConferenciaImposto, motivoConferenciaImposto, periodoDaGuia, receitaDaBase,
 } from "./conferencia-imposto.ts";
 
 function eq(a: unknown, b: unknown, msg = "") {
@@ -68,6 +68,52 @@ Deno.test("caixa: 1ª quota não é falta; na 3ª o total é devido", () => {
 Deno.test("sem base ou sem imposto esperado: nunca vira aviso nem 0", () => {
   for (const c of [C({ esperado: null }), C({ lancado: null }), C({ esperado: NaN })]) {
     eq([c.situacao, c.delta_pct, motivoConferenciaImposto(c, "caixa")], ["sem_base", null, null]);
+    if (Number.isNaN(c.esperado) || Number.isNaN(c.lancado)) throw new Error("NaN no contrato");
   }
   eq(C({ esperado: 0, lancado: 0 }).situacao, "sem_imposto_esperado");
+});
+Deno.test("imposto lançado sem receita no período avisa em reais, sem delta", () => {
+  const c = C({ esperado: 0, lancado: 5000 });
+  eq([c.situacao, c.delta_pct], ["nao_esperado", null]);
+  if (!motivoConferenciaImposto(c, "caixa")!.includes("R$ 5000.00 pago")) throw new Error("texto");
+});
+Deno.test("limite exato em centavos não vira aviso por ponto flutuante", () => {
+  eq([C({ esperado: 2282.28, lancado: 2852.85 }).situacao, C({ esperado: 2293.68, lancado: 1720.26 }).situacao], ["dentro", "dentro"]);
+  const q = (mes: number, lancado: number) => C({ regime: "caixa", periodo: periodoDaGuia("presumido", 2026, mes), esperado: 2293.68, lancado }).situacao;
+  eq([q(4, 573.42), q(5, 1146.84), q(4, 573.41)], ["em_quotas", "em_quotas", "abaixo"]);
+});
+
+// ── montagem a partir dos snapshots ──
+type M = Parameters<typeof montarConferenciaImposto>[0];
+const historico = Array.from({ length: 36 }, (_, i) => ({ ano: 2024 + Math.floor(i / 12), mes: (i % 12) + 1, receita_bruta: 100 + i }));
+const rec = (ano: number, mes: number) => 100 + (ano - 2024) * 12 + mes - 1;
+const Mt = (p: Partial<M> = {}) => montarConferenciaImposto({
+  regime: "competencia", ano: 2026, mes: 5, regimeVigente: () => "presumido", historico, impostosDoMes: {}, anteriores: [],
+  esperadoSimples: (rbt12, r) => rbt12 + r / 1000, esperadoPresumido: (r) => r, mesEncerrado: true, ...p,
+});
+Deno.test("montagem presumido: base do trimestre anterior, soma abril e maio, ignora PIS", () => {
+  const c = Mt({ anteriores: [{ mes: 4, impostos: { irpj: 200, ded_pis: 9999 } }], impostosDoMes: { csll: 100, ded_cofins: 9999 } });
+  eq([c.periodo, c.esperado, c.lancado], ["1º trimestre de 2026", rec(2026, 1) + rec(2026, 2) + rec(2026, 3), 300]);
+});
+Deno.test("montagem: leitura dos anteriores falhou é sem_base, nunca 'nada lançado'", () => {
+  const c = Mt({ anteriores: null });
+  eq([c.situacao, c.lancado, motivoConferenciaImposto(c, "competencia")], ["sem_base", null, null]);
+  eq(Mt({ mes: 4, anteriores: null }).lancado, 0, "abril não depende de meses anteriores");
+});
+Deno.test("montagem simples: receita do mês anterior e RBT12 dos 12 meses antes dela", () => {
+  const c = Mt({ mes: 1, regimeVigente: () => "simples", impostosDoMes: { das: 7 } });
+  let rbt = 0;
+  for (let m = 1; m <= 11; m++) rbt += rec(2025, m);
+  rbt += rec(2024, 12);
+  eq([c.periodo, c.esperado, c.lancado], ["12/2025", Math.round((rbt + rec(2025, 12) / 1000) * 100) / 100, 7]);
+});
+Deno.test("montagem simples: RBT12 incompleto ou com mês nulo é sem_base", () => {
+  const s = { mes: 1, regimeVigente: () => "simples" as const, impostosDoMes: { das: 7 } };
+  eq(Mt({ ...s, historico: historico.filter((h) => !(h.ano === 2025 && h.mes === 3)) }).situacao, "sem_base");
+  eq(Mt({ ...s, historico: historico.map((h) => h.ano === 2025 && h.mes === 3 ? { ...h, receita_bruta: null } : h) }).situacao, "sem_base");
+});
+Deno.test("montagem: troca de regime no meio (colacor jan/2023) não cobra IRPJ de trimestre do Simples", () => {
+  const virada = (a: number, _m: number) => a >= 2026 ? "presumido" as const : "simples" as const;
+  eq([1, 2, 3].map((mes) => Mt({ mes, regimeVigente: virada, anteriores: [{ mes: 1, impostos: {} }, { mes: 2, impostos: {} }] }).situacao), ["sem_base", "sem_base", "sem_base"]);
+  eq(Mt({ mes: 4, regimeVigente: virada }).situacao, "nada_lancado");
 });

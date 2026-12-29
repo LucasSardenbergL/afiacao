@@ -110,7 +110,7 @@ export function ResultadoPorEmpresa({ dreConsolidado, confiabilidade }: Resultad
                     </div>
                   )}
                   {d.detalhamento?.conferencia_imposto && d.detalhamento.conferencia_imposto.esperado != null && d.detalhamento.conferencia_imposto.lancado != null && (
-                    <div className={`text-xs mt-1 ${['nada_lancado', 'abaixo', 'acima'].includes(d.detalhamento.conferencia_imposto.situacao) ? 'text-status-warning' : 'text-muted-foreground'}`}>
+                    <div className={`text-xs mt-1 ${['nada_lancado', 'nao_esperado', 'abaixo', 'acima'].includes(d.detalhamento.conferencia_imposto.situacao) ? 'text-status-warning' : 'text-muted-foreground'}`}>
                       {d.detalhamento.conferencia_imposto.imposto} de {d.detalhamento.conferencia_imposto.periodo}: {fmt(d.detalhamento.conferencia_imposto.lancado)} no Omie, esperado {fmt(d.detalhamento.conferencia_imposto.esperado)}
                     </div>
                   )}

@@ -20,7 +20,8 @@ A pergunta era por que o imposto pago aparece abaixo do esperado nos DREs de 202
   resultado de nenhuma empresa. Fica em `detalhamento.extrato.receita_sem_titulo` e no motivo de confiança.
 - `conferencia-imposto.ts`: compara o acumulado do trimestre com o IRPJ+CSLL do trimestre anterior; no
   Simples, o DAS do mês com a receita do mês anterior. No caixa aceita as três quotas. Contrato
-  `detalhamento.conferencia_imposto`; `delta_imposto_pct` passa a ser o delta desta conferência.
+  `detalhamento.conferencia_imposto`; `delta_imposto_pct` passa a sair NULL. É só aviso:
+  falha de leitura, RBT12 incompleto ou troca de regime na base viram `sem_base` e não impedem gravar a DRE.
 
 ## Por que tirar todas, e não só as que casam
 
@@ -37,3 +38,12 @@ em 2026.
 - O RBT12 e a base das guias leem os snapshots de competência. **Recalcular em ordem cronológica**: competência
   de set/2026 em diante primeiro, depois o caixa. Fora de ordem, a base ainda carrega a receita antiga.
 - A conferência é referência gerencial. O valor devido quem confirma é o contador.
+
+## Revisão do Codex (gpt-6.3-astra, max)
+
+Reprovou a primeira versão com 13 achados. Corrigidos: falha da conferência impedia gravar a DRE (P1); RBT12
+parcial; troca de regime; falha ao ler a configuração tributária virava presunção padrão; teórico do mês
+usava a receita antiga do próprio snapshot; limite de 25% em ponto flutuante; imposto lançado sem receita;
+NaN no contrato; delta antigo com outro sentido; montagem sem teste. Não alterados: a ordem do recálculo
+(operacional, acima), a coincidência com título da própria empresa (segue em `dobra`, visível no resumo) e
+a presunção padrão quando a configuração existe sem percentuais (comportamento anterior, documentado).

@@ -8,15 +8,15 @@
 //   simples   — a guia lançada no mês M paga a receita de M-1.
 //
 // Ausente ≠ zero: sem a receita do período ou sem os meses anteriores do trimestre, `sem_base`; antes de
-// o mês terminar, `aguardando_prazo`. Só `nada_lancado`, `abaixo` e `acima` geram aviso. É conferência:
+// o mês terminar, `aguardando_prazo`. Só `nada_lancado`, `nao_esperado`, `abaixo` e `acima` geram aviso. É conferência:
 // não entra no resultado, e quem confirma o valor devido é o contador.
 
 const VERSAO_CONFERENCIA_IMPOSTO = "conferencia-imposto-v1";
 /** Folga antes de avisar. Medido nas guias da Oben: 3% a 11% acima do teórico. */
-const TOLERANCIA = 0.25;
+const TOLERANCIA_PCT = 25;
 
 export type SituacaoImposto =
-  | "sem_base" | "aguardando_prazo" | "sem_imposto_esperado" | "nada_lancado" | "abaixo" | "acima" | "em_quotas" | "dentro";
+  | "sem_base" | "aguardando_prazo" | "sem_imposto_esperado" | "nao_esperado" | "nada_lancado" | "abaixo" | "acima" | "em_quotas" | "dentro";
 
 interface AnoMes { ano: number; mes: number }
 export interface PeriodoGuia {
@@ -95,7 +95,7 @@ export interface ConferenciaImposto {
   situacao: SituacaoImposto;
 }
 
-const r2 = (v: number) => Math.round(v * 100) / 100;
+const centavos = (v: number | null) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 100));
 
 export function conferirImposto(p: {
   regimeTrib: "simples" | "presumido";
@@ -106,27 +106,78 @@ export function conferirImposto(p: {
   /** O mês do DRE já terminou? Antes disso a guia ainda pode chegar. */
   mesEncerrado: boolean;
 }): ConferenciaImposto {
-  const saida = (situacao: SituacaoImposto, delta: number | null = null): ConferenciaImposto => ({
+  // Tudo em centavos INTEIROS: em ponto flutuante o limite exato de 25% virava aviso.
+  const esp = centavos(p.esperado);
+  const lan = centavos(p.lancado);
+  const saida = (situacao: SituacaoImposto, comDelta = false): ConferenciaImposto => ({
     versao: VERSAO_CONFERENCIA_IMPOSTO,
     imposto: p.regimeTrib === "simples" ? "DAS" : "IRPJ+CSLL",
     periodo: p.periodo.rotulo,
-    esperado: p.esperado == null ? null : r2(p.esperado),
-    lancado: p.lancado == null ? null : r2(p.lancado),
-    delta_pct: delta,
+    esperado: esp == null ? null : esp / 100,
+    lancado: lan == null ? null : lan / 100,
+    delta_pct: comDelta && esp != null && lan != null && esp > 0 ? (lan - esp) / esp : null,
     situacao,
   });
-  const { esperado, lancado } = p;
-  if (esperado == null || lancado == null || !Number.isFinite(esperado) || !Number.isFinite(lancado)) return saida("sem_base");
-  if (esperado <= 0) return saida("sem_imposto_esperado");
-  const delta = (lancado - esperado) / esperado;
+  if (esp == null || lan == null) return saida("sem_base");
+  if (esp <= 0) return saida(lan > 0 ? "nao_esperado" : "sem_imposto_esperado");
   // Excesso já é fato, mesmo com o mês aberto; falta só se conclui depois do prazo.
-  if (delta > TOLERANCIA) return saida("acima", delta);
+  if (lan * 100 > esp * (100 + TOLERANCIA_PCT)) return saida("acima", true);
   if (!p.mesEncerrado) return saida("aguardando_prazo");
-  if (lancado <= 0) return saida("nada_lancado", delta);
-  if (delta >= -TOLERANCIA) return saida("dentro", delta);
-  const fracaoDevida = p.regime === "caixa" ? p.periodo.quota / 3 : 1;
-  if (lancado >= esperado * fracaoDevida * (1 - TOLERANCIA)) return saida("em_quotas");
-  return saida("abaixo", delta);
+  if (lan <= 0) return saida("nada_lancado", true);
+  if (lan * 100 >= esp * (100 - TOLERANCIA_PCT)) return saida("dentro", true);
+  const { quota } = p.periodo;
+  const aceitaQuota = p.regimeTrib === "presumido" && p.regime === "caixa" && quota < 3;
+  if (aceitaQuota && lan * 300 >= esp * quota * (100 - TOLERANCIA_PCT)) return saida("em_quotas");
+  return saida("abaixo", true);
+}
+
+/**
+ * Monta a conferência a partir dos snapshots. As fórmulas do imposto e o regime vigente vêm de fora
+ * (index.ts, espelho de dre-helpers.ts). Mudou de regime entre a base e o mês → `sem_base`: a guia de
+ * janeiro/2023 da colacor ainda era do Simples.
+ */
+export function montarConferenciaImposto(p: {
+  regime: "caixa" | "competencia";
+  ano: number;
+  mes: number;
+  regimeVigente: (ano: number, mes: number) => "simples" | "presumido";
+  historico: readonly { ano: number; mes: number; receita_bruta: number | null }[];
+  /** Impostos do DRE do mês (ausente = nada lançado: o motor só grava a linha que teve lançamento). */
+  impostosDoMes: Record<string, number | undefined>;
+  /** Snapshots anteriores do trimestre; `null` = a leitura falhou. */
+  anteriores: readonly { mes: number; impostos: unknown }[] | null;
+  esperadoSimples: (rbt12: number, receitaMes: number) => number | null;
+  esperadoPresumido: (receitaTrimestre: number) => number | null;
+  mesEncerrado: boolean;
+}): ConferenciaImposto {
+  const regimeTrib = p.regimeVigente(p.ano, p.mes);
+  const periodo = periodoDaGuia(regimeTrib, p.ano, p.mes);
+  const mesmoRegime = periodo.mesesBase.every((m) => p.regimeVigente(m.ano, m.mes) === regimeTrib);
+  const receita = mesmoRegime ? receitaDaBase(p.historico, periodo.mesesBase) : null;
+  let esperado: number | null = null;
+  let lancado: number | null;
+  if (regimeTrib === "simples") {
+    // RBT12 exige os 12 meses anteriores: histórico parcial baixaria a faixa e fabricaria a alíquota.
+    const [base] = periodo.mesesBase;
+    const rbt12 = receitaDaBase(p.historico, dozeMesesAntes(base));
+    if (receita === 0) esperado = 0;
+    else if (receita != null && rbt12 != null && rbt12 > 0) esperado = p.esperadoSimples(rbt12, receita);
+    lancado = p.impostosDoMes.das ?? 0;
+  } else {
+    if (receita != null) esperado = p.esperadoPresumido(receita);
+    const antes = periodo.mesesAnteriores.length === 0
+      ? 0
+      : p.anteriores == null ? null : lancadoNosMesesAnteriores(p.anteriores, periodo.mesesAnteriores);
+    lancado = antes == null ? null : antes + (p.impostosDoMes.irpj ?? 0) + (p.impostosDoMes.csll ?? 0);
+  }
+  return conferirImposto({ regimeTrib, regime: p.regime, periodo, esperado, lancado, mesEncerrado: p.mesEncerrado });
+}
+
+function dozeMesesAntes(m: AnoMes): AnoMes[] {
+  return Array.from({ length: 12 }, (_, i) => {
+    const idx = m.ano * 12 + (m.mes - 1) - (i + 1);
+    return { ano: Math.floor(idx / 12), mes: (idx % 12) + 1 };
+  });
 }
 
 /** Aviso para a lista de confiança; `null` quando não há o que conferir. */
@@ -135,6 +186,9 @@ export function motivoConferenciaImposto(c: ConferenciaImposto, regime: "caixa" 
   const esperado = `esperado cerca de R$ ${(c.esperado ?? 0).toFixed(2)}`;
   if (c.situacao === "nada_lancado") {
     return `Nenhum ${c.imposto} ${verbo} para ${c.periodo} (${esperado}) — conferir se a guia foi ${regime === "caixa" ? "paga e baixada" : "lançada"} no Omie.`;
+  }
+  if (c.situacao === "nao_esperado" && c.lancado != null) {
+    return `${c.imposto}: R$ ${c.lancado.toFixed(2)} ${verbo} para ${c.periodo}, período sem receita na DRE — conferir com o contador.`;
   }
   if ((c.situacao === "abaixo" || c.situacao === "acima") && c.delta_pct != null && c.lancado != null) {
     return `${c.imposto} de ${c.periodo}: R$ ${c.lancado.toFixed(2)} ${verbo}, ${Math.abs(c.delta_pct * 100).toFixed(0)}% ${c.situacao} do esperado (${esperado}) — conferir com o contador.`;
