@@ -40,6 +40,8 @@ WITH ligado AS (
    WHERE e.estado = 'fechada'
 ), todas AS MATERIALIZED (
   SELECT s.* FROM periodo p CROSS JOIN LATERAL public.agente_pedido_sombra_linhas(p.desde, p.hoje) s WHERE p.desde <= p.hoje
+), fora_do_universo AS (  -- a função decide o universo; perguntar a ela impede a entrada de sumir ou contar em dobro
+  SELECT e.* FROM entrada e WHERE e.medida AND NOT EXISTS (SELECT 1 FROM todas s WHERE s.entrada_id = e.id)
 ), linhas AS (
   SELECT s.* FROM todas s JOIN entrada e ON e.id = s.entrada_id WHERE e.medida
 ), t AS (
@@ -66,7 +68,7 @@ WITH ligado AS (
          EXISTS (SELECT 1 FROM pedido p
                   WHERE p.cliente_canonico = e.cli AND p.dia BETWEEN e.dia AND e.dia + 2
                     AND NOT EXISTS (SELECT 1 FROM pareada x WHERE x.cli = e.cli AND p.dia BETWEEN x.dia AND x.dia + 2)) AS perdido
-    FROM entrada e WHERE e.medida AND e.resultado = 'nao_pedido' AND e.motivo IS DISTINCT FROM 'agente_desligado'
+    FROM fora_do_universo e WHERE e.resultado = 'nao_pedido' AND e.motivo IS DISTINCT FROM 'agente_desligado'
 ), semanas AS (
   SELECT CASE WHEN desde IS NULL THEN 0 ELSE (hoje - desde) / 7 END AS n FROM periodo
 ), r (ordem, medida, numerador, denominador, valor) AS (
@@ -90,7 +92,7 @@ WITH ligado AS (
   UNION ALL SELECT 9, 'entradas: ' || situacao, entradas, (SELECT count(DISTINCT entrada_id) FROM linhas),
                    clientes || ' clientes, ' || pedidos || ' pedidos' FROM fora
   UNION ALL SELECT 10, 'entradas fora do universo: ' || CASE WHEN motivo = 'agente_desligado' THEN motivo ELSE resultado END, count(*), NULL, NULL
-             FROM entrada WHERE medida AND (motivo = 'agente_desligado' OR resultado IN ('nao_pedido', 'antiga')) GROUP BY 2
+             FROM fora_do_universo GROUP BY 2
   UNION ALL SELECT 11, 'pedido perdido (nao_pedido com pedido na janela)', count(*) FILTER (WHERE perdido), count(*) FILTER (WHERE com_cliente),
                    count(*) FILTER (WHERE NOT com_cliente) || ' nao_pedido sem cliente, sem como medir' FROM nao_pedido
   UNION ALL SELECT 12, 'limiar: 300 linhas e 85% de acerto', certo, n,
