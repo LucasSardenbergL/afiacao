@@ -56,7 +56,7 @@ CREATE TABLE public.sales_orders (id uuid PRIMARY KEY, customer_user_id uuid NOT
   omie_pedido_id bigint, hash_payload text, order_date_kpi date, deleted_at timestamptz, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE public.order_items (id uuid PRIMARY KEY, sales_order_id uuid NOT NULL REFERENCES public.sales_orders(id),
   product_id uuid REFERENCES public.omie_products(id), quantity numeric NOT NULL);
-CREATE TABLE public.fin_sync_log (id uuid DEFAULT gen_random_uuid(), action text, companies text[], status text, results jsonb, started_at timestamptz);
+CREATE TABLE public.fin_sync_log (id uuid DEFAULT gen_random_uuid(), action text, companies text[], status text, results jsonb, started_at timestamptz, triggered_by text);
 CREATE TABLE public.ia_uso_limite (funcao text PRIMARY KEY, limite_hora int, limite_dia int);
 CREATE TABLE public.ia_uso_evento_sistema (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), chamador text, funcao text, criado_em timestamptz DEFAULT now());
 CREATE VIEW private.agente_pedido_mensagem_pendente AS SELECT id FROM public.whatsapp_messages;
@@ -324,8 +324,10 @@ eq "R2 saude termina sem dado nenhum" "$(relat rel saude | grep -cE '^(DESLIGADO
 # datas relativas a hoje: a F1.9 lê o relógio só no relatório
 sql rel >/dev/null <<'SQL'
 INSERT INTO public.agente_pedido_config_historico (ativo, em) VALUES (true, now() - interval '20 days');
-INSERT INTO public.fin_sync_log (action, companies, status, results, started_at) SELECT 'sync_pedidos', ARRAY[c], 'complete', '{"complete": true, "totalFailed": 0}', now()
-  FROM unnest(ARRAY['oben', 'colacor']) c;
+-- uma sincronização do cron por dia e conta, como a real: hoje e os 25 dias anteriores
+INSERT INTO public.fin_sync_log (action, companies, status, results, started_at, triggered_by)
+SELECT 'sync_pedidos', ARRAY[c], 'complete', '{"complete": true, "totalFailed": 0, "pedidosDescontoIlegivel": 0, "pedidosQuantidadeIlegivel": 0, "skippedNoClient": 0}', now() - g * interval '1 day', 'cron'
+  FROM unnest(ARRAY['oben', 'colacor']) c, generate_series(0, 25) g;
 CREATE FUNCTION t.h(d int) RETURNS int LANGUAGE sql AS $$ SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date - d - date '2027-03-10' $$;
 -- e1: 9 certas de 10; e2: 1 certa e um serviço (inserido abaixo); e3 (nao_pedido) sem outra entrada: perdido; e4 (nao_pedido) coberto pela e2; e5 nao_pedido sem cliente
 SELECT t.ent(1, 1, t.h(10)); SELECT t.lin(1, g, g) FROM generate_series(1, 9) g; SELECT t.ped(1, 1, t.h(10), '{1,1,2,1,3,1,4,1,5,1,6,1,7,1,8,1,9,1,1,1}');
@@ -365,10 +367,30 @@ clona releitura desencontro; aplicar desencontro "$MIG" >/dev/null; relat desenc
 eq "R17 antes do apply a entrada nao some" "$(grep -E '^(acerto por linha\||pedido perdido)' "$DIR/r17.log" | cut -d'|' -f1-3 | tr '\n' ';')" \
    "acerto por linha|10|11;pedido perdido (nao_pedido com pedido na janela)|2|4;"
 # o corte é o da sincronização mais atrasada, e sem prova dela não há número
-corte() { clona rel "$1"; sql "$1" -c "$2" >/dev/null; relat "$1" sombra | grep -E '^(periodo|acerto por linha\|)' | cut -d'|' -f1-3 | tr '\n' ';'; }
-eq "R12 sem sincronizacao completa da colacor nada e medido" "$(corte r12 "UPDATE public.fin_sync_log SET results = '{\"complete\": false, \"totalFailed\": 0}' WHERE 'colacor' = ANY (companies)")" "periodo|(nulo)|(nulo);acerto por linha|0|0;"
-eq "R13 sincronizacao parada ha 7 dias recua o corte" "$(corte r13 "UPDATE public.fin_sync_log SET started_at = now() - interval '7 days' WHERE 'colacor' = ANY (companies)")" "periodo|(nulo)|(nulo);acerto por linha|10|11;"
-eq "R14 sincronizacao parada ha 8 dias tira a entrada de dez dias" "$(corte r14 "UPDATE public.fin_sync_log SET started_at = now() - interval '8 days' WHERE 'colacor' = ANY (companies)")" "periodo|(nulo)|(nulo);acerto por linha|0|0;"
+corte() { clona rel "$1"; sql "$1" -c "$2" >/dev/null; relat "$1" sombra | grep -E '^(periodo\||acerto por linha\|)' | cut -d'|' -f1-3 | tr '\n' ';'; }
+eq "R12 sem sincronizacao completa da colacor nada e medido" "$(corte r12 "UPDATE public.fin_sync_log SET results = results || '{\"complete\": false}' WHERE 'colacor' = ANY (companies)")" "periodo|(nulo)|(nulo);acerto por linha|0|0;"
+CORTADO="periodo|(nulo)|(nulo);acerto por linha|0|0;" INTEIRO="periodo|(nulo)|(nulo);acerto por linha|10|11;"
+eq "R13 sincronizacao parada ha 7 dias recua o corte" "$(corte r13 "DELETE FROM public.fin_sync_log WHERE 'colacor' = ANY (companies) AND started_at > now() - interval '7 days'")" "$INTEIRO"
+eq "R14 sincronizacao parada ha 8 dias tira a entrada de dez dias" "$(corte r14 "DELETE FROM public.fin_sync_log WHERE 'colacor' = ANY (companies) AND started_at > now() - interval '8 days'")" "$CORTADO"
+# nos últimos 8 dias só há execução que não prova os pedidos recentes: vale o mesmo que parada
+recentes() { corte "$1" "UPDATE public.fin_sync_log SET $2 WHERE 'colacor' = ANY (companies) AND started_at > now() - interval '8 days'"; }
+eq "R18 carga historica com cursor nao adianta o corte" "$(recentes r18 "results = results || '{\"use_cursor\": true}'")" "$CORTADO"
+eq "R19 chamada de pessoa, com datas livres, nao adianta o corte" "$(recentes r19 "triggered_by = 'staff'")" "$CORTADO"
+eq "R20 desconto ilegivel nao adianta o corte" "$(recentes r20 "results = results || '{\"pedidosDescontoIlegivel\": 1}'")" "$CORTADO"
+eq "R21 quantidade ilegivel nao adianta o corte" "$(recentes r21 "results = results || '{\"pedidosQuantidadeIlegivel\": 1}'")" "$CORTADO"
+eq "R22 contador ausente nao e zero" "$(recentes r22 "results = results - 'pedidosDescontoIlegivel'")" "$CORTADO"
+eq "R23 pedido que falhou nao adianta o corte" "$(recentes r23 "results = results || '{\"totalFailed\": 1}'")" "$CORTADO"
+# a janela é rolante: o pedido pulado sai dela em 5 dias e o contador volta a zero, mas o dia dele ficou sem prova
+buraco() { corte "$1" "UPDATE public.fin_sync_log SET results = results || '{\"pedidosDescontoIlegivel\": 1}' WHERE 'colacor' = ANY (companies) AND started_at < now() - interval '$2 days' AND started_at > now() - interval '11 days'"; }
+eq "R24 o buraco nao some quando o pedido sai da janela" "$(buraco r24 6)" "$CORTADO"
+eq "R25 uma releitura boa dentro da janela fecha o buraco" "$(buraco r25 7)" "$INTEIRO"
+# o relatório diz onde parou e o que foi pulado; pedido sem cliente no app só avisa
+aviso() { relat "$1" sombra | grep -E '^(periodo: |sincronizacoes)' | tr '\n' ';'; }
+haq() { sql rel -c "SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date - $1"; }
+eq "R26 diz o primeiro dia sem prova e o que foi pulado" "$(aviso r24)" \
+   "periodo: primeiro dia sem prova dos pedidos, colacor|(nulo)|(nulo)|$(haq 11);periodo: primeiro dia sem prova dos pedidos, oben|(nulo)|(nulo)|$(haq 0);sincronizacoes que pularam pedido: falhou|0|42|segura o periodo;sincronizacoes que pularam pedido: ilegivel|5|42|segura o periodo;sincronizacoes que pularam pedido: sem cliente no app|0|42|so avisa: pode esconder um faltou;"
+eq "R27 pedido sem cliente avisa e nao segura" "$(recentes r27 "results = results || '{\"skippedNoClient\": 2}'")$(aviso r27 | tr ';' '\n' | grep 'sem cliente')" \
+   "${INTEIRO}sincronizacoes que pularam pedido: sem cliente no app|8|42|so avisa: pode esconder um faltou"
 # o limiar: 85% exato e 300 linhas, com a função trocada por uma de contagem
 limiar() { clona rel "$1"; sql "$1" >/dev/null <<SQL
 CREATE OR REPLACE FUNCTION public.agente_pedido_sombra_linhas(p_de date, p_ate date) RETURNS TABLE (entrada_id uuid, cliente_canonico uuid, situacao text,
@@ -448,6 +470,19 @@ PY
 sabota_rel "servico no denominador" "WHERE veredito IS NOT NULL AND veredito <> 'servico_nao_medido') AS n" "WHERE veredito IS NOT NULL) AS n" "acerto por linha|" "acerto por linha|10|11|90.9%"
 sabota_rel "perdido so olha o periodo" "e.dia FROM todas s" "e.dia FROM linhas s" "pedido perdido" "$(linha 'pedido perdido')"
 sabota_rel "corte por hoje, sem a sincronizacao" "c.dia - 3 AS ate" "l.hoje - 3 AS ate" "acerto por linha|" "acerto por linha|0|0|(nulo)" r14
+# uma condição da prova por vez; o valor certo é o corte recuado
+Z="acerto por linha|0|0|(nulo)"
+sabota_rel "a carga com cursor prova" "AND f.results ->> 'use_cursor' IS NULL" "" "acerto por linha|" "$Z" r18
+sabota_rel "a chamada de pessoa prova" "AND f.triggered_by = 'cron'" "" "acerto por linha|" "$Z" r19
+sabota_rel "desconto ilegivel prova" "f.results ->> 'pedidosDescontoIlegivel' IS DISTINCT FROM '0' OR" "" "acerto por linha|" "$Z" r20
+sabota_rel "quantidade ilegivel prova" "OR f.results ->> 'pedidosQuantidadeIlegivel' IS DISTINCT FROM '0'" "" "acerto por linha|" "$Z" r21
+sabota_rel "contador ausente vira zero" "f.results ->> 'pedidosDescontoIlegivel' IS" "COALESCE(f.results ->> 'pedidosDescontoIlegivel', '0') IS" "acerto por linha|" "$Z" r22
+sabota_rel "pedido que falhou prova" "WHERE NOT s.falhou AND" "WHERE" "acerto por linha|" "$Z" r23
+sabota_rel "execucao incompleta prova" "AND f.results ->> 'complete' = 'true'" "" "acerto por linha|" "$Z" r12
+sabota_rel "so a oben decide o corte" "ARRAY['oben', 'colacor']" "ARRAY['oben']" "acerto por linha|" "$Z" r14
+sabota_rel "a releitura tardia fecha o buraco" "d.dia + 1 AND d.dia + 5" "d.dia + 1 AND d.dia + 30" "acerto por linha|" "$Z" r24
+sabota_rel "a sincronizacao do proprio dia fecha o dia" "d.dia + 1 AND d.dia + 5" "d.dia AND d.dia + 5" "periodo: primeiro dia sem prova dos pedidos, colacor" "$(relat r14 sombra | grep -F 'sem prova dos pedidos, colacor')" r14
+sabota_rel "pedido sem cliente nao avisa" "f.results ->> 'skippedNoClient' IS DISTINCT FROM '0'" "false" "pedido: sem cliente" "$(aviso r27 | tr ';' '\n' | grep 'sem cliente')" r27
 sabota_rel "a releitura que falhou tambem no pedido perdido" " AND NOT EXISTS (SELECT 1 FROM todas s WHERE s.entrada_id = e.id)" "" "pedido perdido" "$(grep -F 'pedido perdido' "$DIR/r16.log")" releitura
 # a PÓS tem dente: abrir para o app derruba a aplicação
 for G in "GRANT EXECUTE ON FUNCTION public.agente_pedido_sombra_linhas(date, date) TO authenticated;" "GRANT SELECT ON public.agente_pedido_sombra_pedido TO anon;" "ALTER VIEW public.agente_pedido_sombra_pedido RESET (security_invoker);"; do
