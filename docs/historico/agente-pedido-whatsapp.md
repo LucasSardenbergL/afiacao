@@ -412,11 +412,36 @@ nulo passava, e a transcrição olhava o relógio antes da trava. Não procedeu 
 
 **Ficou de fora, para antes da F1.10:**
 
-- a Sombra (F1.9) tira da conta a entrada `nao_pedido` cuja releitura falhou depois (motivo preenchido). Pode esconder um
-  pedido; a correção é contar como não lida quando `motivo` não é nulo;
+- a Sombra (F1.9) tira da conta a entrada `nao_pedido` cuja releitura falhou depois (motivo preenchido). Corrigido em
+  2026-12-29, na seção "F1.9, correção";
 - aceito, sem correção: histórico atrasado que chega no meio de uma leitura também a descarta, embora a triagem o mande para
   outra entrada. Custa uma releitura; no último minuto do prazo de 2 horas, a entrada fecha como não lida, visível na fila.
   Evitar exigiria copiar aqui a regra de mensagem antiga da triagem;
 - apagar a linha de configuração (só pelo SQL Editor) congela a triagem, lease vencido inclusive. Para desligar, `ativo = false`.
 
 **Prova.** `db/test-agente-pedido-gravacao.sh`: 38 casos, duas sessões concorrentes e 31 sabotagens, em C e pt_BR.
+
+## F1.9, correção — a releitura que falhou pesa no acerto (2026-12-29)
+
+Migration `20261229140000_agente_pedido_sombra_releitura.sql`: uma condição em `agente_pedido_sombra_linhas`. A entrada lida
+como `nao_pedido` que recebeu mensagem nova, e cuja releitura falhou, guarda o resultado antigo e ganha `motivo`. A medição a
+tirava da conta; agora ela conta como não lida, e o que estava no pedido sai como `faltou`. No caso da prova, o relatório
+dizia 90,9% onde o acerto era 83,3%.
+
+- **Qualquer `motivo` conta como falha**, menos `agente_desligado`. `midia_parcial` com `nao_pedido` não existe: a gravação
+  o converte em `incerto`.
+- **O relatório pergunta à função o que ela contou**, em vez de repetir a regra. Assim a entrada não some nem conta em dobro,
+  nem com a consulta nova sobre a função antiga (o intervalo entre o merge e o apply).
+- **Como toda não lida, ela disputa o pedido com a vizinha do mesmo cliente:** as duas saem como `ambiguo`, fora do acerto.
+- **Não muda:** entrada `pedido` ou `incerto` com releitura falha segue medida pelas linhas da última leitura boa. O item que
+  veio nas mensagens não lidas já sai como `faltou`.
+
+**Prova.** `db/test-agente-pedido-sombra.sh`: 43 casos em três fusos e 38 sabotagens, em C e pt_BR.
+
+**Codex** (2 P1, 2 P2, 2 P3). Corrigidos: a consulta e a função em versões diferentes escondiam a entrada; a pós-condição
+não via concessão a papel extra, e a sabotagem dela só exercitava a migration antiga; linha residual virava acerto; a trava
+tinha janela com a função ausente.
+
+**Ficou de fora, para antes da F1.10 (já existia):** o corte do período aceita qualquer `sync_pedidos` completo, também o
+histórico (`use_cursor`), que não traz os pedidos recentes, e o que pulou pedido com desconto ou quantidade ilegível sem
+somar em `totalFailed`. Os dois adiantam o corte e podem inflar o acerto. A última carga com cursor foi em 2026-07-21.
