@@ -92,6 +92,13 @@ import {
   valoresParaDobra,
 } from "./extrato-dre.ts";
 import {
+  conferirImposto,
+  lancadoNosMesesAnteriores,
+  motivoConferenciaImposto,
+  periodoDaGuia,
+  receitaDaBase,
+} from "./conferencia-imposto.ts";
+import {
   type Abertura,
   carregarAberturas,
   CODIGOS_PARCELA_EMPRESTIMO,
@@ -2567,16 +2574,24 @@ async function calcularDRE(
 
   // ── Onda 3b: imposto teórico (conferência) — degrade honesto p/ null quando faltar dado ──
   let imposto_teorico: Record<string, number | null> | null = null;
-  let delta_imposto_pct: number | null = null;
+  // v1.38: o confronto com o LANÇADO usa o período que a guia paga (conferencia-imposto.ts); o
+  // `imposto_teorico` segue sendo o do próprio mês.
+  const periodoGuia = periodoDaGuia(regimeTrib, ano, mes);
+  const receitaGuia = receitaDaBase(histReceita, periodoGuia.mesesBase);
+  let esperadoGuia: number | null = null;
+  let lancadoGuia: number | null = null;
   if (regimeTrib === "simples") {
     const rbt12 = calcularRBT12(histReceita, ano, mes);
     const anexo = configTrib.anexo; // fator-r não alterna sem folha segregada confiável (degrade documentado)
     const dasTeorico = impostoTeoricoSimples({ anexo, rbt12, receitaMes: dre.receita_bruta });
     imposto_teorico = { das: dasTeorico };
-    const dasReal = dre.detalhamento_impostos.das ?? 0;
-    if (dasTeorico != null && dasTeorico > 0 && dasReal > 0) {
-      delta_imposto_pct = (dasReal - dasTeorico) / dasTeorico;
-    }
+    const [base] = periodoGuia.mesesBase;
+    const rbt12Guia = calcularRBT12(histReceita, base.ano, base.mes);
+    // RBT12 vazio = histórico ausente: alíquota 0 fabricaria "sem imposto esperado".
+    esperadoGuia = receitaGuia == null || rbt12Guia <= 0
+      ? null
+      : impostoTeoricoSimples({ anexo, rbt12: rbt12Guia, receitaMes: receitaGuia });
+    lancadoGuia = dre.detalhamento_impostos.das ?? 0;
   } else {
     const triIdx = Math.floor((mes - 1) / 3);
     const mesesTri = [triIdx * 3 + 1, triIdx * 3 + 2, triIdx * 3 + 3];
@@ -2584,12 +2599,23 @@ async function calcularDRE(
     const teo = impostoTeoricoPresumido({ receitaTrimestre: receitaTri, presuncaoIrpj: configTrib.presuncaoIrpj, presuncaoCsll: configTrib.presuncaoCsll });
     // teórico mensal aproximado = trimestre / 3 (rateio linear — aproximação documentada)
     imposto_teorico = { irpj: teo.irpj / 3, csll: teo.csll / 3, pis: teo.pis / 3, cofins: teo.cofins / 3, total: teo.total / 3 };
-    const realLucro = (dre.detalhamento_impostos.irpj ?? 0) + (dre.detalhamento_impostos.csll ?? 0);
-    const teoLucroMensal = (teo.irpj + teo.csll) / 3;
-    if (teoLucroMensal > 0 && realLucro > 0) {
-      delta_imposto_pct = (realLucro - teoLucroMensal) / teoLucroMensal;
+    if (receitaGuia != null) {
+      const guia = impostoTeoricoPresumido({ receitaTrimestre: receitaGuia, presuncaoIrpj: configTrib.presuncaoIrpj, presuncaoCsll: configTrib.presuncaoCsll });
+      esperadoGuia = guia.irpj + guia.csll;
     }
+    let anteriores: number | null = 0;
+    if (periodoGuia.mesesAnteriores.length > 0) {
+      const antRes = await db.from("fin_dre_snapshots").select("mes, impostos:detalhamento->impostos")
+        .eq("company", company).eq("ano", ano).eq("regime", regime).in("mes", periodoGuia.mesesAnteriores);
+      if (antRes.error) throw antRes.error; // falha de leitura não vira "nada lançado"
+      anteriores = lancadoNosMesesAnteriores((antRes.data ?? []) as Array<{ mes: number; impostos: unknown }>, periodoGuia.mesesAnteriores);
+    }
+    const doMes = (dre.detalhamento_impostos.irpj ?? 0) + (dre.detalhamento_impostos.csll ?? 0);
+    lancadoGuia = anteriores == null ? null : anteriores + doMes;
   }
+  const conferenciaImposto = conferirImposto({
+    regimeTrib, regime, periodo: periodoGuia, esperado: esperadoGuia, lancado: lancadoGuia, mesEncerrado: hojeSP() >= fimMes,
+  });
 
   // ── Confiança ──
   const fallback_pct = caixaValor > 0 ? fallbackValor / caixaValor : 0;
@@ -2599,9 +2625,8 @@ async function calcularDRE(
     share_generico: valorTotal > 0 ? valorGenerico / valorTotal : 0,
     tem_imposto_nao_mapeado: temImpostoNaoMapeado,
   });
-  if (delta_imposto_pct != null && Math.abs(delta_imposto_pct) > 0.25) {
-    confianca.motivos.push(`Imposto realizado diverge ${(delta_imposto_pct * 100).toFixed(0)}% do teórico esperado — conferir competência/recolhimento.`);
-  }
+  const motivoImposto = motivoConferenciaImposto(conferenciaImposto, regime);
+  if (motivoImposto) confianca.motivos.push(motivoImposto);
   if (!configTrib.completa && confianca.nivel === "alta") {
     confianca.nivel = "media";
     confianca.motivos.push("Config tributária incompleta — teórico parcial.");
@@ -2678,7 +2703,9 @@ async function calcularDRE(
       // (bundle velho que não as reescreve deixaria valor de outra apuração ao lado do cmv novo).
       contrato: { versao: "dre-fora-dre-v1", motor: VERSAO, cmv_heuristica: "v1" },
       imposto_teorico,
-      delta_imposto_pct,
+      // Mesmo delta da conferência (contrato antigo da tela): v1.38 passou a ser contra o período da guia.
+      delta_imposto_pct: conferenciaImposto.delta_pct,
+      conferencia_imposto: conferenciaImposto,
       config_tributaria_completa: configTrib.completa,
     },
     calculated_at: new Date().toISOString(),

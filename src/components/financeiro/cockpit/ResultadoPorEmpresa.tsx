@@ -102,11 +102,21 @@ export function ResultadoPorEmpresa({ dreConsolidado, confiabilidade }: Resultad
                   {d.detalhamento?.imposto_teorico && (
                     <div className="text-xs text-muted-foreground mt-1">
                       Imposto teórico esperado: {(() => { const t = impostoTeoricoTotal(d.detalhamento.imposto_teorico); return t == null ? 'indisponível' : fmt(t); })()}
-                      {d.detalhamento.delta_imposto_pct != null && (
+                      {d.detalhamento.conferencia_imposto == null && d.detalhamento.delta_imposto_pct != null && (
                         <span className={Math.abs(d.detalhamento.delta_imposto_pct) > 0.25 ? 'text-status-warning ml-1' : 'ml-1'}>
                           (Δ {d.detalhamento.regime_tributario === 'simples' ? 'DAS' : 'IRPJ+CSLL'} {(d.detalhamento.delta_imposto_pct * 100).toFixed(0)}% vs realizado)
                         </span>
                       )}
+                    </div>
+                  )}
+                  {d.detalhamento?.conferencia_imposto && d.detalhamento.conferencia_imposto.esperado != null && d.detalhamento.conferencia_imposto.lancado != null && (
+                    <div className={`text-xs mt-1 ${['nada_lancado', 'abaixo', 'acima'].includes(d.detalhamento.conferencia_imposto.situacao) ? 'text-status-warning' : 'text-muted-foreground'}`}>
+                      {d.detalhamento.conferencia_imposto.imposto} de {d.detalhamento.conferencia_imposto.periodo}: {fmt(d.detalhamento.conferencia_imposto.lancado)} no Omie, esperado {fmt(d.detalhamento.conferencia_imposto.esperado)}
+                    </div>
+                  )}
+                  {(d.detalhamento?.extrato?.receita_sem_titulo?.qtd ?? 0) > 0 && (
+                    <div className="text-xs text-status-warning mt-1">
+                      Fora da receita, origem a confirmar: {fmt(d.detalhamento!.extrato!.receita_sem_titulo!.valor)} em {d.detalhamento!.extrato!.receita_sem_titulo!.qtd} entrada(s) sem título
                     </div>
                   )}
                 </div>

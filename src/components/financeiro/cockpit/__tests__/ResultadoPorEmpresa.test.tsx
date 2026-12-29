@@ -45,4 +45,26 @@ describe("ResultadoPorEmpresa", () => {
     render(<ResultadoPorEmpresa dreConsolidado={[d]} confiabilidade={[]} />);
     expect(screen.getByText(/Imposto teórico esperado/).textContent).toMatch(/indisponível/);
   });
+
+  const comDetalhe = (extra: object) =>
+    ({ ...dre, detalhamento: { ...(dre as unknown as { detalhamento: object }).detalhamento, ...extra } }) as unknown as FinDRE;
+
+  it("conferência do imposto diz o período da guia e substitui o Δ antigo", () => {
+    render(<ResultadoPorEmpresa confiabilidade={[]} dreConsolidado={[comDetalhe({
+      imposto_teorico: { total: 4410 }, delta_imposto_pct: -1,
+      conferencia_imposto: { imposto: "IRPJ+CSLL", periodo: "2º trimestre de 2026", esperado: 24289, lancado: 0, delta_pct: -1, situacao: "nada_lancado" },
+    })]} />);
+    const linha = screen.getByText(/2º trimestre de 2026/);
+    expect(linha.textContent).toMatch(/0,00 no Omie, esperado R\$\s*24\.289,00/);
+    expect(linha.className).toContain("text-status-warning");
+    expect(screen.getByText(/Imposto teórico esperado/).textContent).not.toMatch(/Δ/);
+  });
+
+  it("entradas sem título aparecem com valor e quantidade; sem o balde, nada aparece", () => {
+    const { unmount } = render(<ResultadoPorEmpresa confiabilidade={[]} dreConsolidado={[comDetalhe({ extrato: { receita_sem_titulo: { qtd: 84, valor: 68038.39 } } })]} />);
+    expect(screen.getByText(/origem a confirmar/).textContent).toMatch(/68\.038,39 em 84 entrada/);
+    unmount();
+    render(<ResultadoPorEmpresa confiabilidade={[]} dreConsolidado={[comDetalhe({ extrato: {} })]} />);
+    expect(screen.queryByText(/origem a confirmar/)).toBeNull();
+  });
 });
