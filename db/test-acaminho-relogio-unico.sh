@@ -51,8 +51,8 @@ trap cleanup EXIT
 # (db/test-gate-estoque-nao-confirmado.sh R1-R6 + 6 falsificações). A troca tem de casar EXATAMENTE 7 vezes (linha,
 # grupo, membro inativo ×2, gatilho e as 2 da POS-RF1 da cauda): outro número = o texto mudou e o isolamento viraria no-op calado.
 FIXTURE="$(dirname "$DATA")/fixture-sem-gate-retrato.sql"
-perl -0pe '$n = s/v_retrato_ref - INTERVAL \x2724 hours\x27/v_retrato_ref - INTERVAL \x273650 days\x27/g; END { exit($n == 9 ? 0 : 3) }' \
-  "$FIXTURE_VIVA" > "$FIXTURE" || { echo "ISOLAMENTO: limiar do retrato fora do sync nao casou 9x na fixture"; exit 1; }
+perl -0pe '$n = s/v_retrato_ref - INTERVAL \x2724 hours\x27/v_retrato_ref - INTERVAL \x273650 days\x27/g; END { exit($n == 10 ? 0 : 3) }' \
+  "$FIXTURE_VIVA" > "$FIXTURE" || { echo "ISOLAMENTO: limiar do retrato fora do sync nao casou 10x na fixture"; exit 1; }
 "$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale=C >/dev/null
 "$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp" -l "/tmp/pg-${SLUG}.log" -w start >/dev/null
 "$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres prove

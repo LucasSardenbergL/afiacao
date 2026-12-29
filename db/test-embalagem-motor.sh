@@ -352,7 +352,7 @@ falsify "guard-ancora-galao" \
   'conta "'"'"'4444444001'"'"','"'"'4444444002'"'"'"' "1"
 # F8 — [P1-e] minimo ignorado no galão (zera o piso na branch trocou): MINIMO compra 1 (não 2)
 falsify "minimo-no-galao" \
-  's/COALESCE(b.minimo_forcado_manual, 0)) \/ b.conv_troca/0) \/ b.conv_troca/' \
+  's/GREATEST(b.falta_com_minimo, b.minimo_restante) \/ b.conv_troca/b.falta_com_minimo \/ b.conv_troca/' \
   'campo "qtde_final::int" "3333333002"' "2"
 # F9 — [P1-d] anti-dup ignora o galão escolhido (só âncora): OPORT (galão escolhido em oportunidade) deixa de bloquear
 falsify "oportunidade-escolhido" \

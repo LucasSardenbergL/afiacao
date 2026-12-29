@@ -1,0 +1,2 @@
+# O mínimo forçado desconta o que está na fila (item, embalagens do grupo, código substituído): motor real, a brecha antes e 14 sabotagens.
+db/test-minimo-forcado-fila.sh 50
