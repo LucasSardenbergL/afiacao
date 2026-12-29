@@ -326,7 +326,7 @@ sql rel >/dev/null <<'SQL'
 INSERT INTO public.agente_pedido_config_historico (ativo, em) VALUES (true, now() - interval '20 days');
 -- duas sincronizações do cron por dia e conta (a real faz doze): hoje e os 25 dias anteriores
 INSERT INTO public.fin_sync_log (action, companies, status, results, started_at, triggered_by)
-SELECT 'sync_pedidos', ARRAY[c], 'complete', '{"complete": true, "totalFailed": 0, "pedidosDescontoIlegivel": 0, "pedidosQuantidadeIlegivel": 0, "skippedNoClient": 0}', now() - g * interval '1 day', 'cron'
+SELECT 'sync_pedidos', ARRAY[c], 'complete', '{"complete": true, "totalFailed": 0, "pedidosDescontoIlegivel": 0, "pedidosQuantidadeIlegivel": 0, "pedidosSemCodigo": 0, "pedidosSemItem": 0, "skippedNoClient": 0}', now() - g * interval '1 day', 'cron'
   FROM unnest(ARRAY['oben', 'colacor']) c, generate_series(0, 25) g, generate_series(1, 2);
 CREATE FUNCTION t.h(d int) RETURNS int LANGUAGE sql AS $$ SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date - d - date '2027-03-10' $$;
 -- e1: 9 certas de 10; e2: 1 certa e um serviço (inserido abaixo); e3 (nao_pedido) sem outra entrada: perdido; e4 (nao_pedido) coberto pela e2; e5 nao_pedido sem cliente
@@ -380,6 +380,9 @@ eq "R20 desconto ilegivel nao adianta o corte" "$(recentes r20 "results = result
 eq "R21 quantidade ilegivel nao adianta o corte" "$(recentes r21 "results = results || '{\"pedidosQuantidadeIlegivel\": 1}'")" "$CORTADO"
 eq "R22 contador ausente nao e zero" "$(recentes r22 "results = results - 'pedidosDescontoIlegivel'")" "$CORTADO"
 eq "R23 pedido que falhou nao adianta o corte" "$(recentes r23 "results = results || '{\"totalFailed\": 1}'")" "$CORTADO"
+eq "R30 pedido sem codigo nao adianta o corte" "$(recentes r30 "results = results || '{\"pedidosSemCodigo\": 1}'")" "$CORTADO"
+eq "R31 pedido sem item valido nao adianta o corte" "$(recentes r31 "results = results || '{\"pedidosSemItem\": 1}'")" "$CORTADO"
+eq "R32 sem item nao informado pela RPC (null) nao e zero" "$(recentes r32 "results = results || '{\"pedidosSemItem\": null}'")" "$CORTADO"
 # a janela é rolante: o pedido pulado sai dela em 5 dias e o contador volta a zero, mas o dia dele ficou sem prova
 buraco() { corte "$1" "UPDATE public.fin_sync_log SET results = results || '{\"pedidosDescontoIlegivel\": 1}' WHERE 'colacor' = ANY (companies) AND started_at < now() - interval '$2 days' AND started_at > now() - interval '${3:-11} days'"; }
 eq "R24 o buraco nao some quando o pedido sai da janela" "$(buraco r24 6)" "$CORTADO"
@@ -392,7 +395,7 @@ eq "R29 buraco no comeco da Sombra segura o periodo inteiro" "$(buraco r29 14 19
 aviso() { relat "$1" sombra | grep -E '^(periodo: |sincronizacoes)' | tr '\n' ';'; }
 haq() { sql rel -c "SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date - $1"; }
 eq "R26 diz o primeiro dia sem prova e o que foi pulado" "$(aviso r24)" \
-   "periodo: primeiro dia sem prova dos pedidos, colacor|(nulo)|(nulo)|$(haq 11);periodo: primeiro dia sem prova dos pedidos, oben|(nulo)|(nulo)|$(haq 0);sincronizacoes que pularam pedido: falhou|0|84|segura o periodo;sincronizacoes que pularam pedido: ilegivel|10|84|segura o periodo;sincronizacoes que pularam pedido: sem cliente no app|0|84|so avisa: pode esconder um faltou;"
+   "periodo: primeiro dia sem prova dos pedidos, colacor|(nulo)|(nulo)|$(haq 11);periodo: primeiro dia sem prova dos pedidos, oben|(nulo)|(nulo)|$(haq 0);sincronizacoes que pularam pedido: falhou|0|84|segura o periodo;sincronizacoes que pularam pedido: ilegivel|10|84|segura o periodo;sincronizacoes que pularam pedido: sem cliente no app|0|84|so avisa: pode esconder um faltou;sincronizacoes que pularam pedido: sem codigo de cliente ou de pedido|0|84|segura o periodo;sincronizacoes que pularam pedido: sem item valido|0|84|segura o periodo;"
 eq "R27 pedido sem cliente avisa e nao segura" "$(recentes r27 "results = results || '{\"skippedNoClient\": 2}'")$(aviso r27 | tr ';' '\n' | grep 'sem cliente')" \
    "${INTEIRO}sincronizacoes que pularam pedido: sem cliente no app|16|84|so avisa: pode esconder um faltou"
 # o limiar: 85% exato e 300 linhas, com a função trocada por uma de contagem
@@ -480,6 +483,9 @@ sabota_rel "a carga com cursor prova" "AND f.results ->> 'use_cursor' IS NULL" "
 sabota_rel "a chamada de pessoa prova" "AND f.triggered_by = 'cron'" "" "acerto por linha|" "$Z" r19
 sabota_rel "desconto ilegivel prova" "f.results ->> 'pedidosDescontoIlegivel' IS DISTINCT FROM '0' OR" "" "acerto por linha|" "$Z" r20
 sabota_rel "quantidade ilegivel prova" "OR f.results ->> 'pedidosQuantidadeIlegivel' IS DISTINCT FROM '0'" "" "acerto por linha|" "$Z" r21
+sabota_rel "pedido sem codigo prova" "AND NOT s.sem_codigo" "" "acerto por linha|" "$Z" r30
+sabota_rel "pedido sem item prova" "AND NOT s.sem_item" "" "acerto por linha|" "$Z" r31
+sabota_rel "sem item nulo vira zero" "f.results ->> 'pedidosSemItem' IS" "COALESCE(f.results ->> 'pedidosSemItem', '0') IS" "acerto por linha|" "$Z" r32
 sabota_rel "contador ausente vira zero" "f.results ->> 'pedidosDescontoIlegivel' IS" "COALESCE(f.results ->> 'pedidosDescontoIlegivel', '0') IS" "acerto por linha|" "$Z" r22
 sabota_rel "pedido que falhou prova" "WHERE NOT s.falhou AND" "WHERE" "acerto por linha|" "$Z" r23
 sabota_rel "execucao incompleta prova" "AND f.results ->> 'complete' = 'true'" "" "acerto por linha|" "$Z" r12

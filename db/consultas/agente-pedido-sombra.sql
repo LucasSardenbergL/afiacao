@@ -8,14 +8,13 @@
 -- pedidos chegaram do Omie nas DUAS contas, e não de hoje: a janela do pedido vai até D+2, e pedido que ainda não chegou
 -- esconderia um faltou e inflaria o acerto. Sem essa prova, ou nunca ligado → acerto NULO, nunca 0% nem 100%.
 -- Um dia tem prova quando, entre um e cinco dias depois dele, houve ao menos DUAS sincronizações do cron (que relê os
--- últimos 5 dias; são 12 por dia), completas e sem pular pedido por falha, desconto ou quantidade ilegível. Duas porque
--- uma resposta vazia do Omie, sem código de erro, passa por completa: sozinha não prova. Não provam: carga com cursor e chamada de pessoa
+-- últimos 5 dias; são 12 por dia), completas e sem pular pedido por falha, desconto ou quantidade ilegível, falta de código
+-- ou de item válido (os dois últimos, desde a edge omie-vendas-sync v1.83). Duas porque uma resposta vazia do Omie, sem código de erro, passa por completa: sozinha não prova. Não provam: carga com cursor e chamada de pessoa
 -- (datas livres, que o log não guarda) e contador ausente. Os dias são contínuos: o período para no primeiro buraco.
 -- CUSTO: buraco que ninguém conserta em 5 dias segura o período ali para sempre; carga posterior não o fecha. A linha
--- "primeiro dia sem prova" mostra onde parou (o normal é hoje ou ontem). De ilegível, fin_sync_log.results guarda até 20 ids
--- por execução; de falha na gravação, só a contagem.
--- Não detecta: chamada manual com o segredo do cron e datas antigas, igual à do cron no log; pedido novo sem item
--- válido, ou sem código de cliente ou de pedido, que a edge pula sem contar no log; item acrescentado no Omie depois da
+-- "primeiro dia sem prova" mostra onde parou (o normal é hoje ou ontem). Dos pulados, fin_sync_log.results guarda até 20 ids
+-- por execução e motivo; de falha na gravação, só a contagem.
+-- Não detecta: chamada manual com o segredo do cron e datas antigas, igual à do cron no log; item acrescentado no Omie depois da
 -- importação e ainda não reconciliado; e pedido cujo cliente não existe no app (skippedNoClient), que só avisa.
 -- Cada proporção sai com numerador e denominador. Quem decide passar à F2a é o founder, lendo os números.
 --
@@ -33,6 +32,8 @@ WITH ligado AS (
   SELECT c.conta, (f.started_at AT TIME ZONE 'America/Sao_Paulo')::date AS dia,
          f.results ->> 'totalFailed' IS DISTINCT FROM '0' AS falhou,
          (f.results ->> 'pedidosDescontoIlegivel' IS DISTINCT FROM '0' OR f.results ->> 'pedidosQuantidadeIlegivel' IS DISTINCT FROM '0') AS ilegivel,
+         f.results ->> 'pedidosSemCodigo' IS DISTINCT FROM '0' AS sem_codigo,
+         f.results ->> 'pedidosSemItem' IS DISTINCT FROM '0' AS sem_item,
          f.results ->> 'skippedNoClient' IS DISTINCT FROM '0' AS sem_cliente
     FROM ligado l CROSS JOIN conta c JOIN public.fin_sync_log f ON c.conta = ANY (f.companies)
    WHERE f.action = 'sync_pedidos' AND f.status = 'complete' AND f.results ->> 'complete' = 'true'
@@ -41,7 +42,7 @@ WITH ligado AS (
 ), sem_prova AS (  -- hoje nunca tem prova (o dia não acabou), então o mínimo existe sempre que o agente foi ligado
   SELECT d.conta, min(d.dia) AS dia
     FROM (SELECT c.conta, l.desde + g AS dia FROM ligado l CROSS JOIN conta c CROSS JOIN LATERAL generate_series(0, l.hoje - l.desde) g) d
-   WHERE (SELECT count(*) FROM sincronizacao s WHERE NOT s.falhou AND NOT s.ilegivel
+   WHERE (SELECT count(*) FROM sincronizacao s WHERE NOT s.falhou AND NOT s.ilegivel AND NOT s.sem_codigo AND NOT s.sem_item
              AND s.conta = d.conta AND s.dia BETWEEN d.dia + 1 AND d.dia + 5) < 2
    GROUP BY d.conta
 ), periodo AS (
@@ -119,6 +120,7 @@ WITH ligado AS (
                    '; semanas de Sombra: ' || (SELECT n FROM semanas) || ' de 6' FROM t
   UNION ALL SELECT 13, 'sincronizacoes que pularam pedido: ' || m.motivo, count(*) FILTER (WHERE m.pulou), count(*), m.efeito
              FROM sincronizacao CROSS JOIN LATERAL (VALUES ('falhou', falhou, 'segura o periodo'), ('ilegivel', ilegivel, 'segura o periodo'),
+                    ('sem codigo de cliente ou de pedido', sem_codigo, 'segura o periodo'), ('sem item valido', sem_item, 'segura o periodo'),
                     ('sem cliente no app', sem_cliente, 'so avisa: pode esconder um faltou')) m (motivo, pulou, efeito) GROUP BY m.motivo, m.efeito
 )
 SELECT medida, numerador, denominador, valor FROM r ORDER BY ordem, medida COLLATE "C";

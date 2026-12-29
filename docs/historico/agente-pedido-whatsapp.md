@@ -476,3 +476,16 @@ mudança na edge `omie-vendas-sync` ou na reconciliação.
 **Codex** (2 P1, 2 P2, 2 P3). Corrigidos: uma resposta vazia do Omie, sozinha, provava o dia (agora são duas execuções boas; valer
 a última da janela foi tentado e recusado, porque pedido já consertado seguraria o período para sempre); a prova não via buraco no começo da Sombra; a medição de 200 dias e os ids do log estavam descritos além do que são.
 Declarados acima, por não estarem no log: o pedido pulado sem contador e o item acrescentado depois.
+
+## Pedidos pulados sem rastro: a edge passa a contar (29/12/2026)
+
+O `sync_pedidos` pulava dois tipos de pedido sem deixar número no log: sem código de cliente ou de pedido, e novo sem item
+com código de produto (a RPC `criar_pedidos_com_itens` já devolvia `skipped_no_items`, e a edge descartava). Desde a
+`omie-vendas-sync` v1.83, os dois saem em `fin_sync_log.results` (`pedidosSemCodigo`, `pedidosSemItem`), com até 20 ids cada.
+Resposta da RPC sem o número grava `null`, nunca zero. Nada muda no que é importado; sem migration.
+
+O relatório da Sombra exige os dois em zero para um dia ter prova. **Consequência:** execução anterior ao deploy não tem os
+campos e não prova. A F1.10 só pode começar com a v1.83 no ar. **Não sabido:** com que frequência isso acontece, porque nunca foi
+contado. Olhar os dois números antes de ligar: se forem rotina, a regra congela o período e precisa ser revista.
+
+Continuam fora do log: chamada manual com o segredo do cron e datas antigas, e item acrescentado depois da importação.

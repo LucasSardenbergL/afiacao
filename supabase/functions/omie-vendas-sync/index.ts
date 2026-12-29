@@ -18,6 +18,7 @@ import { edicaoExigeGate, gateCredito, MENSAGEM_CREDITO_INDISPONIVEL } from "./g
 import { gateV2Efetivo } from "./gate-v2.ts";
 import { calendarioDaParcela, parcelaEfetiva, registrarRevisao, totalCentavos } from "./revisao-credito.ts";
 import { centavosDaLinhaExata, reaisDosCentavos, somaDasLinhasEmCentavos } from "../_shared/centavos-exato.ts";
+import { contarSemCodigo, contarSemItem, puladosZerados } from "./pedidos-pulados.ts";
 import { contadoresVendedorZerados, registrarVendedoresDaPagina } from "./vendedor-pedido.ts";
 import { OBS_PREFIX, padroesDaConta } from "./observacao-padrao.ts";
 import { contadoresCondicaoZerados, registrarCondicoesDaPagina } from "./condicao-pedido.ts";
@@ -1193,6 +1194,8 @@ async function syncPedidos(
   // QUEM VENDEU (./vendedor-pedido.ts): sensor com denominador — lidos/atualizados/falhas por run.
   const vendedorAcc = contadoresVendedorZerados();
   const condicaoAcc = contadoresCondicaoZerados();
+  // Pulados que antes sumiam sem rastro (./pedidos-pulados.ts): sem código, e sem item válido na RPC.
+  const pulados = puladosZerados();
   let leasePerdido = false;          // o banco recusou o heartbeat: outro worker tomou a janela
   let reachedEnd = false;            // true SÓ no fim real do Omie (null = "Não existem registros", ou página vazia)
   let lastErrorKind: 'rate_limit' | 'transient' | 'http' | null = null;
@@ -1530,7 +1533,7 @@ async function syncPedidos(
       const codigoCliente = cab.codigo_cliente;
       const codigoPedido = cab.codigo_pedido;
       const numeroPedido = cab.numero_pedido;
-      if (!codigoCliente || !codigoPedido) continue;
+      if (!codigoCliente || !codigoPedido) { contarSemCodigo(pulados, codigoPedido, numeroPedido); continue; }
 
       const customerUserId = clientCache.get(codigoCliente) || null;
       if (!customerUserId) { skippedNoClient++; continue; }
@@ -1734,7 +1737,9 @@ async function syncPedidos(
         // aplicada, grant, schema, conexão), LANÇAR — senão o sync fica verde sem gravar nada e
         // o fin_sync_log marca 'complete' mascarando perda total (achado /codex challenge).
         throw new Error(`[sync_pedidos][${account}] RPC criar_pedidos_com_itens falhou pág ${pagina}: ${rpcErr.message}`);
-      } else if (rpcRes) {
+      }
+      contarSemItem(pulados, rpcRes, pedidosRpc);
+      if (rpcRes) {
         const r = rpcRes as { inserted?: number; repaired?: number; items?: number; skipped_complete?: number; skipped_no_items?: number; divergence?: unknown[]; failed?: unknown[] };
         totalSynced += (r.inserted || 0) + (r.repaired || 0);
         totalItems += r.items || 0;
@@ -1780,7 +1785,7 @@ async function syncPedidos(
   // Completude = FIM REAL alcançado (null/página vazia), NUNCA pagina>totalPaginas.
   // Pausa (transitório/erro) ou budget de página esgotado ⟹ complete=false, retoma do `pagina`.
   const complete = reachedEnd && !leasePerdido;
-  return { lastErrorMessage, leasePerdido, totalSynced, totalItems, totalFailed, skippedNoClient, skippedExisting, itensLidos, itensComIdentidade, pedidosIdentidadeAmbigua, pedidosDescontoIlegivel, amostraDescontoIlegivel, pedidosQuantidadeIlegivel, amostraQuantidadeIlegivel, ...vendedorAcc, ...condicaoAcc, totalPaginas, lastPage: pagina - 1, nextPage: complete ? null : pagina, complete, lastErrorKind };
+  return { lastErrorMessage, leasePerdido, totalSynced, totalItems, totalFailed, skippedNoClient, skippedExisting, itensLidos, itensComIdentidade, pedidosIdentidadeAmbigua, pedidosDescontoIlegivel, amostraDescontoIlegivel, pedidosQuantidadeIlegivel, amostraQuantidadeIlegivel, ...pulados, ...vendedorAcc, ...condicaoAcc, totalPaginas, lastPage: pagina - 1, nextPage: complete ? null : pagina, complete, lastErrorKind };
 }
 
 // ── Reparo dos órfãos PRESOS (pai sem itens, fora da janela do cron) ──────────────────
