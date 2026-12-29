@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { ChevronDown, ChevronRight, Eye, Loader2, Search, XCircle, Zap } from 'lucide-react';
 import { format } from 'date-fns';
@@ -12,6 +13,7 @@ import { ItensPreviewLinha } from './ItensPreviewLinha';
 import { RecebeEmCalendario } from './RecebeEmCalendario';
 import { AvisoRecomprado, AvisoSemDesfecho } from './AvisoRecomprado';
 import { semDesfecho, type Recompra } from './falha-recomprada';
+import { motivoNaoMarcavel } from './aprovar-lote';
 
 // memo (plano v4, lote 10 — C8): abrir a prévia de itens de UMA linha, ou o histórico, re-renderizava
 // todas as linhas. Os callbacks recebem o pedido para a página passar a MESMA função a todas as linhas.
@@ -30,6 +32,8 @@ export const PedidoRow = memo(function PedidoRow({
   colunas = 7,
   cicloDeHoje,
   recompra,
+  marcado = false,
+  onMarcar,
 }: {
   p: PedidoSugerido;
   onVerDetalhes: (p: PedidoSugerido) => void;
@@ -54,6 +58,9 @@ export const PedidoRow = memo(function PedidoRow({
   cicloDeHoje?: string;
   /** Falha cujos itens já estão em pedido mais novo: a linha avisa e oferece Cancelar no lugar de disparar. */
   recompra?: Recompra;
+  /** Seleção para aprovar em lote. Sem `onMarcar`, não há caixa. */
+  marcado?: boolean;
+  onMarcar?: (p: PedidoSugerido) => void;
 }) {
   const verDetalhes = () => onVerDetalhes(p);
   const podeAprovar = !somenteLeitura && (p.status === 'pendente_aprovacao' || p.status === 'bloqueado_guardrail');
@@ -84,6 +91,16 @@ export const PedidoRow = memo(function PedidoRow({
     <TableRow className={p.status === 'bloqueado_guardrail' ? 'bg-destructive/5' : ''}>
       <TableCell>
         <div className="flex flex-wrap items-center gap-1">
+          {onMarcar && podeAprovar && (
+            <span className="mr-2 inline-flex" title={motivoNaoMarcavel(p.status) ?? 'Marcar para aprovar em lote'}>
+              <Checkbox
+                checked={marcado}
+                disabled={motivoNaoMarcavel(p.status) !== null}
+                onCheckedChange={() => onMarcar(p)}
+                aria-label={`Marcar pedido ${p.id} de ${p.fornecedor_nome}`}
+              />
+            </span>
+          )}
           {onAlternarItens && (
             <Button
               size="icon"

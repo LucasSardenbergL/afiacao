@@ -41,6 +41,8 @@ import { montarContadores, type ChaveContador, type Leitura } from '@/components
 import { usePainelPortal } from '@/components/reposicao/pedidos/usePainelPortal';
 import { useUrlState } from '@/hooks/useUrlState';
 import { PedidoRow } from '@/components/reposicao/pedidos/PedidoRow';
+import { BarraLote } from '@/components/reposicao/pedidos/BarraLote';
+import { LoteRevisaoDialog } from '@/components/reposicao/pedidos/LoteRevisaoDialog';
 import { StatusComMotivo, PortalBadge } from '@/components/reposicao/pedidos/badges';
 import { CaixaCompraCard } from '@/components/reposicao/pedidos/CaixaCompraCard';
 import { DetalhesModal } from '@/components/reposicao/pedidos/DetalhesModal';
@@ -225,6 +227,17 @@ export default function AdminReposicaoPedidos() {
     });
   }, []);
   const [histAberto, setHistAberto] = useState(false);
+  // Marcados para aprovar em lote: id → fornecedor (o motor troca os ids, e o nome serve para avisar o que saiu).
+  const [marcados, setMarcados] = useState<ReadonlyMap<number, string>>(() => new Map());
+  const [revisandoLote, setRevisandoLote] = useState(false);
+  const alternarMarcado = useCallback((p: PedidoSugerido) => {
+    setMarcados((atual) => {
+      const novo = new Map(atual);
+      if (!novo.delete(p.id)) novo.set(p.id, p.fornecedor_nome);
+      return novo;
+    });
+  }, []);
+  const limparMarcados = useCallback(() => setMarcados(new Map()), []);
 
   // Vira a queryKey na meia-noite SEM re-render por minuto: setState com a MESMA
   // string faz o React pular o re-render (bailout) nos outros 1.439 ticks do dia.
@@ -1221,6 +1234,16 @@ export default function AdminReposicaoPedidos() {
               )}
             </CardHeader>
             <CardContent>
+              {/* `pedidos` LIDO: sem leitura, tudo que está marcado pareceria ter saído da lista. */}
+              {podeEscrever && pedidos && (
+                <BarraLote
+                  pedidos={ativos}
+                  marcados={marcados}
+                  onMarcarTodos={() => setMarcados(new Map(ativos.filter((p) => p.status === 'pendente_aprovacao').map((p) => [p.id, p.fornecedor_nome])))}
+                  onLimpar={limparMarcados}
+                  onRevisar={() => setRevisandoLote(true)}
+                />
+              )}
               {isLoading ? (
                 <PageSkeleton variant="list" />
               ) : ativos.length === 0 ? (
@@ -1264,6 +1287,8 @@ export default function AdminReposicaoPedidos() {
                         colunas={7}
                         cicloDeHoje={dataHoje}
                         recompra={recompradas[p.id]}
+                        marcado={marcados.has(p.id)}
+                        onMarcar={podeEscrever ? alternarMarcado : undefined}
                       />
                     ))}
                   </TableBody>
@@ -1451,6 +1476,10 @@ export default function AdminReposicaoPedidos() {
 
       </section>
 
+      {/* Sem `podeEscrever` aqui: papel relido no meio do lote apagaria os resultados. A gravação confere a permissão. */}
+      {revisandoLote && (
+        <LoteRevisaoDialog marcados={marcados} onFechar={() => setRevisandoLote(false)} onConcluido={limparMarcados} />
+      )}
       <DetalhesModal
         pedido={detalhesPedido}
         open={!!detalhesPedido}

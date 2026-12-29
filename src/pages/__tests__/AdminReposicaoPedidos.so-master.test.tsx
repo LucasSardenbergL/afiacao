@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
@@ -140,5 +140,29 @@ describe('Gerir pedidos — funcionário vê, não age', () => {
     await screen.findAllByRole('button', { name: /Detalhes/ });
     expect(rpc.mock.calls.map((c) => c[0]).filter((fn) => ESCRITAS_DE_COMPRA.test(fn))).toEqual([]);
     expect(invoke.mock.calls.map((c) => c[0]).filter((fn) => /disparar|conciliar|importar|encerrar|vision/.test(fn))).toEqual([]);
+  });
+});
+
+describe('Gerir pedidos — seleção para aprovar em lote', () => {
+  it('master marca o pendente e abre o resumo; guardrail não marca; aprovado não tem caixa', async () => {
+    pedidosDoCiclo.push(pedido({ id: 43, status: 'bloqueado_guardrail' }));
+    renderPagina();
+    const caixa = await screen.findByRole('checkbox', { name: /Marcar pedido 41/ });
+    expect((screen.getByRole('checkbox', { name: /Marcar pedido 43/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('checkbox', { name: /Marcar pedido 42/ })).toBeNull();
+    expect(botao(/Revisar e aprovar/)).toBeNull();
+    fireEvent.click(caixa);
+    fireEvent.click(screen.getByRole('button', { name: 'Revisar e aprovar 1' }));
+    expect(await screen.findByRole('dialog', { name: 'Revisar antes de aprovar' })).toBeTruthy();
+    expect(rpc.mock.calls.filter(([nome]) => ESCRITAS_DE_COMPRA.test(String(nome)))).toEqual([]);
+  });
+
+  it('funcionário não vê caixa nem barra de lote', async () => {
+    auth.isMaster = false;
+    auth.isEmployee = true;
+    renderPagina();
+    expect((await screen.findAllByText('Sayerlack')).length).toBeGreaterThan(0);
+    expect(screen.queryAllByRole('checkbox')).toEqual([]);
+    expect(screen.queryByTestId('barra-lote')).toBeNull();
   });
 });
