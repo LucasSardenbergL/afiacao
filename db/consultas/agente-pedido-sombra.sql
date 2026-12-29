@@ -33,7 +33,9 @@ WITH ligado AS (
 ), entrada AS (  -- toda entrada fechada, com o dia e o cliente canônico; medida = dentro do período
   SELECT e.id, e.resultado, e.motivo, (e.primeira_mensagem_em AT TIME ZONE 'America/Sao_Paulo')::date AS dia,
          COALESCE(a.canonical_user_id, e.cliente_user_id) AS cli,
-         COALESCE((e.primeira_mensagem_em AT TIME ZONE 'America/Sao_Paulo')::date <= p.ate, false) AS medida
+         COALESCE((e.primeira_mensagem_em AT TIME ZONE 'America/Sao_Paulo')::date <= p.ate, false) AS medida,
+         -- releitura que falhou não é leitura: essa entrada está no acerto, como não lida
+         e.resultado = 'nao_pedido' AND COALESCE(e.motivo, 'midia_parcial') = 'midia_parcial' AS lida_nao_pedido
     FROM public.agente_pedido_entrada e
     JOIN periodo p ON (e.primeira_mensagem_em AT TIME ZONE 'America/Sao_Paulo')::date BETWEEN p.desde AND p.hoje
     LEFT JOIN public.customer_canonical_alias a ON a.alias_user_id = e.cliente_user_id AND a.status = 'active'
@@ -66,7 +68,7 @@ WITH ligado AS (
          EXISTS (SELECT 1 FROM pedido p
                   WHERE p.cliente_canonico = e.cli AND p.dia BETWEEN e.dia AND e.dia + 2
                     AND NOT EXISTS (SELECT 1 FROM pareada x WHERE x.cli = e.cli AND p.dia BETWEEN x.dia AND x.dia + 2)) AS perdido
-    FROM entrada e WHERE e.medida AND e.resultado = 'nao_pedido' AND e.motivo IS DISTINCT FROM 'agente_desligado'
+    FROM entrada e WHERE e.medida AND e.lida_nao_pedido
 ), semanas AS (
   SELECT CASE WHEN desde IS NULL THEN 0 ELSE (hoje - desde) / 7 END AS n FROM periodo
 ), r (ordem, medida, numerador, denominador, valor) AS (
@@ -90,7 +92,7 @@ WITH ligado AS (
   UNION ALL SELECT 9, 'entradas: ' || situacao, entradas, (SELECT count(DISTINCT entrada_id) FROM linhas),
                    clientes || ' clientes, ' || pedidos || ' pedidos' FROM fora
   UNION ALL SELECT 10, 'entradas fora do universo: ' || CASE WHEN motivo = 'agente_desligado' THEN motivo ELSE resultado END, count(*), NULL, NULL
-             FROM entrada WHERE medida AND (motivo = 'agente_desligado' OR resultado IN ('nao_pedido', 'antiga')) GROUP BY 2
+             FROM entrada WHERE medida AND (motivo = 'agente_desligado' OR resultado = 'antiga' OR lida_nao_pedido) GROUP BY 2
   UNION ALL SELECT 11, 'pedido perdido (nao_pedido com pedido na janela)', count(*) FILTER (WHERE perdido), count(*) FILTER (WHERE com_cliente),
                    count(*) FILTER (WHERE NOT com_cliente) || ' nao_pedido sem cliente, sem como medir' FROM nao_pedido
   UNION ALL SELECT 12, 'limiar: 300 linhas e 85% de acerto', certo, n,

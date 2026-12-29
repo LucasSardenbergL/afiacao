@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PROVA PG17 — agente de pedido por WhatsApp, fatia F1.9: a medição da Sombra.
-# Migration sob prova: *_agente_pedido_sombra.sql, sobre as tabelas REAIS da F1.1 (extraídas da migration dela), e os
+# Migrations sob prova: *_agente_pedido_sombra.sql e, por cima, *_agente_pedido_sombra_releitura.sql (a função viva), sobre as tabelas REAIS da F1.1 (extraídas da migration dela), e os
 # relatórios REAIS db/consultas/agente-pedido-{sombra,saude}.sql.
 #   bash db/test-agente-pedido-sombra.sh > /tmp/t.log 2>&1; echo "exit=$?"        (NÃO pipe pra tail)
 #   LOCALE_TESTE=pt_BR.UTF-8 bash db/test-agente-pedido-sombra.sh                 (sentinelas ASCII, caixa fixa)
@@ -17,6 +17,7 @@ um_arquivo() { # exatamente um arquivo com este sufixo
   printf '%s' "$achados"; }
 FUND="$(um_arquivo agente_pedido_fundacao)"
 MIG="$(um_arquivo agente_pedido_sombra)"
+REL="$(um_arquivo agente_pedido_sombra_releitura)"
 
 export LC_ALL="${LOCALE_TESTE:-C}" LANG="${LOCALE_TESTE:-C}"
 # shellcheck disable=SC1091  # caminho resolvido em runtime a partir de REPO_ROOT
@@ -74,6 +75,15 @@ case "$S" in *ERROR*) nok "A1 $S";; *POS_AGENTE_SOMBRA_OK*) ok "A1 migration apl
 [ "$FAIL" = 0 ] || { echo "CONTROLE_VERMELHO: a migration nao aplicou"; exit 1; }
 S="$(aplicar real "$MIG")"
 case "$S" in *ERROR*) nok "A2 $S";; *POS_AGENTE_SOMBRA_OK*) ok "A2 re-aplicacao idempotente";; *) nok "A2 sem marcador: $S";; esac
+for A in "A3 a releitura aplica por cima" "A4 a releitura re-aplica"; do
+  S="$(aplicar real "$REL")"; case "$S" in *ERROR*) nok "$A $S";; *POS_SOMBRA_RELEITURA_OK*) ok "$A";; *) nok "$A sem marcador: $S";; esac
+done
+[ "$FAIL" = 0 ] || { echo "CONTROLE_VERMELHO: a releitura nao aplicou"; exit 1; }
+# a PRE recusa a função que ninguém revisou, a que mudou só de volatilidade, e a ausente
+pre() { clona real "$1"; sql "$1" -c "$2" >/dev/null; S="$(aplicar "$1" "$REL")"; case "$S" in *PRE_SOMBRA_RELEITURA_FALHOU*) ok "A5 a PRE recusa: $1";; *) nok "A5 a PRE deixou passar: $1";; esac; }
+pre corpo_outro "CREATE OR REPLACE FUNCTION public.agente_pedido_sombra_linhas(p_de date, p_ate date) RETURNS TABLE (entrada_id uuid, cliente_canonico uuid, situacao text, origem_da_linha text, linha_id uuid, order_item_id uuid, veredito text, pendencia text) LANGUAGE plpgsql STABLE AS 'BEGIN RETURN; END'"
+pre volatil "ALTER FUNCTION public.agente_pedido_sombra_linhas(date, date) VOLATILE"
+pre ausente "DROP FUNCTION public.agente_pedido_sombra_linhas(date, date)"
 
 # ── Apoio: ids curtos, dias relativos a D0 = 2027-03-10 ─────────────────────────────────────────────
 cat > "$DIR/apoio.sql" <<'SQL'
@@ -257,6 +267,19 @@ CREATE FUNCTION t.c_m18() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
   PERFORM t.ent(1, 1, 0, 'incerto', 'midia_parcial'); PERFORM t.lin(1, 1, 1); PERFORM t.lin(1, 2, 2); PERFORM t.ped(1, 1, 0, '{1,1,2,1}');
   PERFORM t.eq('M18', t.ver(), 'e1:pareado certox2');
 END $$;
+-- 'não é pedido' cuja releitura falhou não foi lida: entra na conta. Leitura concluída, ainda que com mídia parcial, segue fora
+CREATE FUNCTION t.c_m20() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
+  PERFORM t.ent(1, 1, 0, 'nao_pedido', 'modelo_falhou'); PERFORM t.ped(1, 1, 0, '{1,1,2,1}');
+  PERFORM t.eq('M20', t.ver(), 'e1:pareado faltoux2');
+  UPDATE public.agente_pedido_entrada SET motivo = 'midia_parcial'; PERFORM t.eq('M20b', t.ver(), 'nada');
+  UPDATE public.agente_pedido_entrada SET motivo = 'agente_desligado'; PERFORM t.eq('M20c', t.ver(), 'nada');
+  UPDATE public.agente_pedido_entrada SET motivo = 'modelo_falhou', resultado = 'antiga'; PERFORM t.eq('M20d', t.ver(), 'nada');
+  -- sem pedido na janela fica fora do denominador, como toda entrada
+  PERFORM t.zera(); PERFORM t.ent(1, 1, 0, 'nao_pedido', 'sem_leitura_no_prazo'); PERFORM t.eq('M20e', t.ver(), 'e1:sem_pedido_na_janela');
+  -- e disputa o pedido com a vizinha, como a não lida
+  PERFORM t.zera(); PERFORM t.ent(1, 1); PERFORM t.lin(1, 1, 1); PERFORM t.ped(1, 1, 1, '{1,1}'); PERFORM t.ent(2, 1, 1, 'nao_pedido', 'cota_negada');
+  PERFORM t.eq('M20f', t.ver(), 'e1:ambiguo ; e2:ambiguo');
+END $$;
 DO $$ DECLARE f text; BEGIN
   FOR f IN SELECT proname FROM pg_proc WHERE pronamespace = 't'::regnamespace AND proname LIKE 'c\_%' ORDER BY proname COLLATE "C" LOOP
     PERFORM t.zera();
@@ -267,7 +290,7 @@ END $$;
 SELECT CASE WHEN passou THEN 'PASS ' || caso ELSE 'FAIL ' || caso || ' - esperado [' || COALESCE(esperado, 'NULL') || '], veio [' || COALESCE(veio, 'NULL') || ']' END FROM t.res ORDER BY n;
 SQL
 
-ESPERADOS=37
+ESPERADOS=43
 casos() { PGTZ="${2:-UTC}" sql "$1" -f "$DIR/casos.sql" 2>&1 || echo "FAIL casos_nao_terminaram"; }
 clona real casos; sql casos -f "$DIR/apoio.sql" >/dev/null
 for FUSO in UTC America/Sao_Paulo Asia/Tokyo; do
@@ -329,6 +352,12 @@ eq "R7 varios_pedidos com pedidos e clientes fora" "$(linha 'entradas: varios_pe
 eq "R8 semanas" "$(linha 'limiar')" "limiar: 300 linhas e 85% de acerto|10|11|atingido: nao; semanas de Sombra: 2 de 6"
 eq "R10 servico fora da conta" "$(linha 'servico_nao_medido')" "servico_nao_medido (fora da conta)|1|(nulo)|(nulo)"
 eq "R11 saude: desistencia nao e leitura" "$(relat rel saude | grep '^leituras')" "leituras|1|3|3"
+# releitura que falhou: a entrada sai do pedido perdido e entra no acerto, uma vez só
+clona rel releitura
+sql releitura -c "SELECT t.ent(12, 12, t.h(8), 'nao_pedido', 'modelo_falhou'); SELECT t.ped(12, 12, t.h(8), '{1,1}')" >/dev/null
+relat releitura sombra > "$DIR/r16.log"
+eq "R16 releitura que falhou pesa no acerto, e so nele" "$(grep -E '^(acerto por linha\||pedido perdido|entradas fora do universo: nao_pedido|entradas: pareado)' "$DIR/r16.log" | tr '\n' ';')" \
+   "acerto por linha|10|12|83.3%;entradas: pareado|3|4|3 clientes, 3 pedidos;entradas fora do universo: nao_pedido|4|(nulo)|(nulo);pedido perdido (nao_pedido com pedido na janela)|1|3|1 nao_pedido sem cliente, sem como medir;"
 # o corte é o da sincronização mais atrasada, e sem prova dela não há número
 corte() { clona rel "$1"; sql "$1" -c "$2" >/dev/null; relat "$1" sombra | grep -E '^(periodo|acerto por linha\|)' | cut -d'|' -f1-3 | tr '\n' ';'; }
 eq "R12 sem sincronizacao completa da colacor nada e medido" "$(corte r12 "UPDATE public.fin_sync_log SET results = '{\"complete\": false, \"totalFailed\": 0}' WHERE 'colacor' = ANY (companies)")" "periodo|(nulo)|(nulo);acerto por linha|0|0;"
@@ -352,14 +381,19 @@ CONTROLE=$PASS
 SN=0
 sabota() {
   SN=$((SN+1)); local b="s$SN" f="$DIR/s$SN.sql" vermelhos
-  DE="$2" PARA="$3" python3 - "$MIG" "$f" <<'PY'
-import os, sys
-s = open(sys.argv[1], encoding="utf-8").read(); de = os.environ["DE"]
-if s.count(de) != 1: sys.exit(f"SABOTAGEM_SEM_ALVO: {s.count(de)} ocorrencias de [{de}]")
-open(sys.argv[2], "w", encoding="utf-8").write(s.replace(de, os.environ["PARA"]))
+  # a função viva é a da releitura; a view, a da primeira. O md5 da PÓS acompanha o corpo sabotado: quem acusa são os casos
+  DE="$2" PARA="$3" python3 - "$MIG" "$REL" "$f" <<'PY'
+import hashlib, os, re, sys
+mig, rel = (open(p, encoding="utf-8").read() for p in sys.argv[1:3]); de, para = os.environ["DE"], os.environ["PARA"]
+corpo = lambda s: hashlib.md5(re.search(r"AS \$fn\$(.*)\$fn\$;", s, re.S).group(1).encode()).hexdigest()
+if rel.count(de) == 1:
+    antes = corpo(rel); rel = rel.replace(de, para); rel = rel.replace(antes, corpo(rel))
+elif rel.count(de) == 0 and mig.count(de) == 1: mig = mig.replace(de, para)
+else: sys.exit(f"SABOTAGEM_SEM_ALVO: {rel.count(de)} e {mig.count(de)} ocorrencias de [{de}]")
+open(sys.argv[3], "w", encoding="utf-8").write(mig + "\n" + rel)
 PY
   clona base "$b"
-  case "$(aplicar "$b" "$f")" in *POS_AGENTE_SOMBRA_OK*) ;; *) nok "S$SN $1: a sabotada nao aplicou"; return;; esac
+  case "$(aplicar "$b" "$f")" in *ERROR*) nok "S$SN $1: a sabotada nao aplicou"; return;; *POS_SOMBRA_RELEITURA_OK*) ;; *) nok "S$SN $1: a sabotada nao aplicou"; return;; esac
   sql "$b" -f "$DIR/apoio.sql" >/dev/null
   vermelhos="$(casos "$b" | { grep -v '^PASS ' || true; } | sed -nE 's/^FAIL ([^ ]+).*/\1/p' | tr '\n' ' ' | sed 's/ $//')"
   eq "S$SN $1" "$vermelhos" "$4"
@@ -371,16 +405,18 @@ sabota "sem canonicalizar a entrada" "COALESCE(a.canonical_user_id, en.cliente_u
 sabota "alias revertido vale" "a.alias_user_id = u.customer_user_id AND a.status = 'active'" "a.alias_user_id = u.customer_user_id" "M2"
 sabota "D+3 na janela" "p.dia BETWEEN u.dia AND u.dia + 2" "p.dia BETWEEN u.dia AND u.dia + 3" "M4"
 sabota "pendente conta como certo" "ELSE 'pendente' END" "ELSE 'certo' END" "M5 M15 M5e M5c"
-sabota "sem o faltou no denominador" "      veredito := 'faltou';" "      veredito := 'faltou'; v_saiu := true; CONTINUE;" "M5b M5d M10 M10d M11 M11b"
-sabota "universo so com resultado pedido" "AND en.resultado IS DISTINCT FROM 'antiga' " "AND en.resultado = 'pedido' " "M11 M11b M18"
+sabota "sem o faltou no denominador" "      veredito := 'faltou';" "      veredito := 'faltou'; v_saiu := true; CONTINUE;" "M5b M5d M10 M10d M11 M11b M20"
+sabota "universo so com resultado pedido" "AND en.resultado IS DISTINCT FROM 'antiga' " "AND en.resultado = 'pedido' " "M11 M11b M18 M20 M20e M20f"
 sabota "sem a regra de um pedido por conta" "WHEN j.max_por_conta > 1 THEN 'varios_pedidos'" "" "M12"
 sabota "sem o nivel da outra conta" "WHEN 3 THEN pp.codigo = pa.codigo AND pp.account <> pa.account" "WHEN 3 THEN false" "M6"
 sabota "sem o nivel dos candidatos" "ELSE oi.product_id = ANY (l.candidatos) END" "ELSE false END" "M5 M15 M5e M5c"
 sabota "servico no denominador" "WHEN 'servico' THEN 'servico_nao_medido'" "WHEN 'servico' THEN 'nao_estava_no_pedido'" "M16"
-sabota "antiga no universo" "AND en.resultado IS DISTINCT FROM 'antiga' " " " "M17a M17b M17c"
-sabota "desligado no universo" "AND en.motivo IS DISTINCT FROM 'agente_desligado' " " " "M17b M17c"
-sabota "nao_pedido no universo" "AND en.resultado IS DISTINCT FROM 'nao_pedido' " " " "M17c"
-sabota "sem ambiguidade" "abs(o.dia - u.dia) <= 2" "false" "M3 M3b"
+sabota "antiga no universo" "AND en.resultado IS DISTINCT FROM 'antiga' " " " "M17a M17b M17c M20d"
+sabota "desligado no universo" "AND en.motivo IS DISTINCT FROM 'agente_desligado' " " " "M17b M17c M20c"
+sabota "nao_pedido no universo" "AND (en.resultado IS DISTINCT FROM 'nao_pedido' OR COALESCE(en.motivo, 'midia_parcial') <> 'midia_parcial')" "" "M17c M20b"
+sabota "releitura que falhou fora da conta" "AND (en.resultado IS DISTINCT FROM 'nao_pedido' OR COALESCE(en.motivo, 'midia_parcial') <> 'midia_parcial')" "AND en.resultado IS DISTINCT FROM 'nao_pedido'" "M20 M20e M20f"
+sabota "midia parcial conta como falha" "AND (en.resultado IS DISTINCT FROM 'nao_pedido' OR COALESCE(en.motivo, 'midia_parcial') <> 'midia_parcial')" "AND (en.resultado IS DISTINCT FROM 'nao_pedido' OR en.motivo IS NOT NULL)" "M20b"
+sabota "sem ambiguidade" "abs(o.dia - u.dia) <= 2" "false" "M3 M3b M20f"
 sabota "ambiguidade recortada pelo periodo" "WHERE o.cli = u.cli AND" "WHERE o.dia BETWEEN p_de AND p_ate AND o.cli = u.cli AND" "M3b"
 sabota "item casa mais de uma vez" "v_itens_usados := v_itens_usados || v_item.id;" "" "M1 M1d M2 M2b M3c M4 M4b M5 M15 M5e M5c M6 M6b M10 M10b M10c M10d M10e M12 M16 M17a M17b M17c M18"
 sabota "quantidade igual nao tem prioridade" "WHEN 1 THEN oi.product_id = l.product_id AND oi.quantity = l.quantidade" "WHEN 1 THEN false" "M1 M1d M2 M2b M3c M4 M4b M6b M10 M10c M10d M10e M12 M16 M17a M17b M17c M18"
@@ -406,6 +442,7 @@ PY
 sabota_rel "servico no denominador" "WHERE veredito IS NOT NULL AND veredito <> 'servico_nao_medido') AS n" "WHERE veredito IS NOT NULL) AS n" "acerto por linha|" "acerto por linha|10|11|90.9%"
 sabota_rel "perdido so olha o periodo" "e.dia FROM todas s" "e.dia FROM linhas s" "pedido perdido" "$(linha 'pedido perdido')"
 sabota_rel "corte por hoje, sem a sincronizacao" "c.dia - 3 AS ate" "l.hoje - 3 AS ate" "acerto por linha|" "acerto por linha|0|0|(nulo)" r14
+sabota_rel "a releitura que falhou tambem no pedido perdido" "AND COALESCE(e.motivo, 'midia_parcial') = 'midia_parcial' AS lida" "AS lida" "pedido perdido" "$(grep -F 'pedido perdido' "$DIR/r16.log")" releitura
 # a PÓS tem dente: abrir para o app derruba a aplicação
 for G in "GRANT EXECUTE ON FUNCTION public.agente_pedido_sombra_linhas(date, date) TO authenticated;" "GRANT SELECT ON public.agente_pedido_sombra_pedido TO anon;" "ALTER VIEW public.agente_pedido_sombra_pedido RESET (security_invoker);"; do
   SN=$((SN+1)); G="$G" python3 - "$MIG" "$DIR/s$SN.sql" <<'PY'
