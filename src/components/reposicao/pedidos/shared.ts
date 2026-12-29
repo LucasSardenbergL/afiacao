@@ -491,9 +491,12 @@ export function ehAbaixoMinimoBenigno(p: {
   status: string;
   status_envio_portal: StatusEnvioPortal | null | undefined;
   resposta_canal: { gate?: unknown; [key: string]: unknown } | null | undefined;
+  disparo_claim_em?: string | null;
 }): boolean {
   return (
     ehGateMinimoFaturamento(p) &&
+    // Disparo sem resposta do Omie segura a compra do item até alguém conferir: nunca é benigno.
+    !p.disparo_claim_em &&
     !STATUS_PORTAL_PRECISA_ATENCAO.has((p.status_envio_portal ?? 'nao_aplicavel') as StatusEnvioPortal)
   );
 }
@@ -506,6 +509,7 @@ export function particionarAtencao<T extends {
   status: string;
   status_envio_portal: StatusEnvioPortal | null | undefined;
   resposta_canal: { gate?: unknown; [key: string]: unknown } | null | undefined;
+  disparo_claim_em?: string | null;
 }>(lista: readonly T[]): { vermelha: T[]; abaixoMinimo: T[] } {
   const vermelha: T[] = [];
   const abaixoMinimo: T[] = [];

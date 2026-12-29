@@ -6,7 +6,7 @@ vi.mock('@/integrations/supabase/client', () => ({ supabase: { rpc: vi.fn(), fro
 
 import { supabase } from '@/integrations/supabase/client';
 import { lerRecompradas, textoRecomprado } from '../falha-recomprada';
-import { acaoLinhaAtencao, interpretarRespostaDisparo } from '../shared';
+import { acaoLinhaAtencao, interpretarRespostaDisparo, particionarAtencao } from '../shared';
 import { rejeitarPedidos } from '../rejeitar-pedido';
 import { PedidoRow } from '../PedidoRow';
 import { AbaixoMinimoCard } from '../AbaixoMinimoCard';
@@ -181,8 +181,13 @@ describe('na tela', () => {
     fireEvent.click(screen.getByRole('button', { name: /Re-disparar/ }));
     expect(onDisparar).toHaveBeenCalledTimes(1);
   });
+  it('barrado pelo mínimo mas com disparo sem resposta: fica na fila de atenção, não na lista recolhida', () => {
+    const base = { status: 'falha_envio', status_envio_portal: null, resposta_canal: { gate: 'minimo_faturamento' } };
+    const r = particionarAtencao([{ ...base, disparo_claim_em: CLAIM }, { ...base, disparo_claim_em: null }]);
+    expect([r.vermelha.length, r.abaixoMinimo.length, r.vermelha[0].disparo_claim_em]).toEqual([1, 1, CLAIM]);
+  });
   it('com protocolo do portal o aviso não aparece: o pedido já conta como a caminho', () => {
-    linha({ p: ped({ disparo_claim_em: CLAIM, portal_protocolo: '123' }), onConferir: vi.fn() });
+    linha({ p: ped({ disparo_claim_em: CLAIM, portal_protocolo: '123', status_envio_portal: 'sucesso_portal' }), onConferir: vi.fn() });
     expect(screen.queryByText('Sem resposta do Omie')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Conferir no Omie' })).toBeNull();
   });

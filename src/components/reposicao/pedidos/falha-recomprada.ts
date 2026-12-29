@@ -41,8 +41,12 @@ export const AVISO_DISPARO_PENDENTE =
 export const AVISO_SEM_DESFECHO =
   'O Omie pode ter recebido este pedido e a resposta se perdeu. Até isso ser resolvido, os itens não entram em compra nova. "Conferir no Omie" só consulta; "Re-disparar" não duplica, porque o código do pedido é o mesmo';
 
-export const semDesfecho = (p: { status: string; disparo_claim_em?: string | null; portal_protocolo?: string | null }): boolean =>
-  p.status === 'falha_envio' && !!p.disparo_claim_em && !p.portal_protocolo;
+// Protocolo só dispensa o aviso no estado que o motor conta como a caminho (mesma régua de reposicao_skus_em_envio).
+export const semDesfecho = (p: {
+  status: string; disparo_claim_em?: string | null; portal_protocolo?: string | null; status_envio_portal?: string | null;
+}): boolean =>
+  p.status === 'falha_envio' && !!p.disparo_claim_em
+  && !(!!p.portal_protocolo && ['sucesso_portal', 'enviado_portal'].includes(p.status_envio_portal ?? ''));
 
 /** Travas dos pedidos em falha das listas da tela. A chave fica sob 'pedidos-ciclo': toda ação da tela a invalida. */
 export function useFalhasRecompradas(pedidos: readonly { id: number; status: string }[]): Record<number, Recompra> {

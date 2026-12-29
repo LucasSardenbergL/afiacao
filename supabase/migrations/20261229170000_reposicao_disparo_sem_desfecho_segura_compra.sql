@@ -9,6 +9,9 @@
 -- A saída muda junto, senão não haveria nenhuma: encerrar a pendência exigia que o item JÁ estivesse recomprado, o que o
 -- bloqueio impede. No lugar disso, o claim passa a carimbar a ÚLTIMA tentativa, e encerrar exige 15 min sem nenhuma.
 --
+-- Mais dois buracos do mesmo re-disparo (Codex, 2026-12-29): o claim não disputava a trava do motor, que podia estar no meio
+-- da rodada e recomprar o item; e o pedido com mais de 7 dias, re-disparado, sumia do a caminho até o estoque ser relido.
+--
 -- Corpos = os vivos em prod (md5 na PRE) + os trechos acima. Só o banco: vale já com a edge v1.28.
 -- Prova: db/test-disparo-sem-desfecho-segura-compra.sh
 -- ============================================================================================================
@@ -26,8 +29,8 @@ DO $pre$
 DECLARE r record; v text;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
-    ('public.reposicao_skus_em_envio(text)', '769236e95462602c0d87ed7260b582d2', '70076a0c198cb2e7e3511b3b7556f40d'),
-    ('public.reposicao_claim_disparo(bigint, text)', '29220979b99f9520183abb68d9ae5301', '907558775b89719b60e1bfd570cf9a7f'),
+    ('public.reposicao_skus_em_envio(text)', '769236e95462602c0d87ed7260b582d2', 'da2e52ccf269d3c519b97ae2788bd7cb'),
+    ('public.reposicao_claim_disparo(bigint, text)', '29220979b99f9520183abb68d9ae5301', '81341bb38e0581d1f91fed3db0734fa4'),
     ('public.reposicao_encerrar_disparo_sem_po(bigint, timestamptz, text)', '1ae38f591a8d24ae2423268cc215cea6', '7eb3592f77c99d91344d307cd7ab94f0')
   ) x(f, antes, depois) LOOP
     v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.f));
@@ -40,7 +43,10 @@ $pre$;
 
 ALTER TABLE public.pedido_compra_sugerido ADD COLUMN IF NOT EXISTS disparo_claim_ultimo_em timestamptz;
 COMMENT ON COLUMN public.pedido_compra_sugerido.disparo_claim_ultimo_em IS
-  'Última vez que um disparo reivindicou o pedido para chamar o Omie (disparo_claim_em guarda a primeira). Só reposicao_claim_disparo escreve; reposicao_encerrar_disparo_sem_po exige 15 min desde ela.';
+  'Última vez que um disparo reivindicou o pedido para chamar o Omie (disparo_claim_em guarda a primeira). Escrita por reposicao_claim_disparo; reposicao_encerrar_disparo_sem_po exige 15 min desde ela.';
+-- Pendência que já existe: o claim anterior não dizia quando foi a última tentativa, que pode estar em voo agora. Conta daqui.
+UPDATE public.pedido_compra_sugerido SET disparo_claim_ultimo_em = clock_timestamp()
+ WHERE disparo_claim_em IS NOT NULL AND disparo_claim_ultimo_em IS NULL;
 
 CREATE OR REPLACE FUNCTION public.reposicao_skus_em_envio(p_empresa text)
  RETURNS TABLE(sku text)
@@ -64,12 +70,22 @@ AS $function$
        ) OR (
        -- [DISPARO SEM DESFECHO] a edge chamou (ou ia chamar) o Omie e a resposta não ficou registrada: o pedido de compra
        -- pode existir. Segura até registrar o PO, ou até o Omie negar e a pendência ser encerrada. O aprovado entra
-       -- porque pode virar falha no meio da rodada do motor; com protocolo do portal o pedido já conta como a caminho.
+       -- porque pode virar falha no meio da rodada do motor. Protocolo só dispensa no estado que o motor conta como a caminho.
            p.disparo_claim_em IS NOT NULL
        AND p.status IN ('aprovado_aguardando_disparo', 'falha_envio')
-       AND NULLIF(btrim(p.portal_protocolo), '') IS NULL
+       AND NOT (NULLIF(btrim(p.portal_protocolo), '') IS NOT NULL
+                AND COALESCE(p.status_envio_portal, '') IN ('sucesso_portal', 'enviado_portal'))
        AND COALESCE(NULLIF(btrim(p.omie_pedido_compra_numero), ''), '0') = '0'
        AND COALESCE(NULLIF(btrim(p.omie_pedido_compra_id), ''), '0') = '0'
+       ) OR (
+       -- [RE-DISPARADO FORA DA JANELA] o motor conta o disparado como a caminho por 7 dias do ciclo; depois disso confia no
+       -- pendente do Omie, que só traz este PO quando o estoque do item for relido (1 h de folga: o sync lê antes de gravar).
+           p.status IN ('disparado', 'disparado_simulado')
+       AND p.data_ciclo <= (now() AT TIME ZONE 'America/Sao_Paulo')::date - 6
+       AND p.omie_registrado_em > now() - interval '7 days'
+       AND NOT EXISTS (SELECT 1 FROM public.sku_estoque_atual e
+                        WHERE e.empresa = p.empresa AND e.sku_codigo_omie = i.sku_codigo_omie::text
+                          AND e.ultima_sincronizacao - interval '1 hour' > p.omie_registrado_em)
        ))
     UNION
     SELECT v.para
@@ -110,6 +126,8 @@ DECLARE
   v_div    bigint;
   v_canc_ev timestamptz;
   v_proto_lock text;
+  v_empresa text;
+  v_novos bigint[];
 BEGIN
   -- ⚠️ O guard e a escrita são UMA instrução. Não separe: o `status IN (…)`, o veto de cancelado no portal e o da
   -- divergência portal × app (5.2) presos a ESTE WHERE são o que faz o Postgres re-avaliá-los contra a linha
@@ -118,6 +136,21 @@ BEGIN
   -- [CLAIM-LOCK-PROTOCOLO] Codex 2 (rodada 2, P1): a MESMA advisory lock da importação e da evidência "6", ANTES do
   -- UPDATE. Sem ela, um claim que espera a trava da LINHA reavalia só a linha (EvalPlanQual) e não enxerga a evidência
   -- que commitou nesse meio; com ela, o UPDATE abaixo começa depois de qualquer INSERT de "6" em voo — snapshot novo.
+  -- [TRAVA DO MOTOR] vem primeiro (mesma ordem de sayerlack_importar_pedido_portal). O gerador lê o que está em envio no
+  -- começo e compra no fim: sem ela, um claim no meio da rodada não era visto e as duas compras valiam.
+  SELECT empresa INTO v_empresa FROM pedido_compra_sugerido WHERE id = p_pedido_id;
+  IF v_empresa IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(v_empresa)));
+  END IF;
+  -- Com a trava na mão, a recompra que a rodada anterior acabou de gravar já aparece.
+  SELECT r.pedidos_novos INTO v_novos FROM public.reposicao_falha_recomprada(ARRAY[p_pedido_id]) r WHERE r.bloqueado;
+  IF v_novos IS NOT NULL THEN
+    SELECT status, disparo_claim_em INTO v_atual, v_claim FROM pedido_compra_sugerido WHERE id = p_pedido_id;
+    RETURN jsonb_build_object('claimed', false, 'pedido_id', p_pedido_id, 'status', v_atual,
+      'bloqueio', 'recomprado', 'pendente_desde', v_claim,
+      'motivo', 'itens já recomprados no pedido #' || array_to_string(v_novos, ', #') || ': disparar este compraria em dobro');
+  END IF;
+
   SELECT NULLIF(btrim(COALESCE(portal_protocolo, '')), '') INTO v_proto_lock FROM pedido_compra_sugerido WHERE id = p_pedido_id;
   IF v_proto_lock IS NOT NULL THEN
     PERFORM pg_advisory_xact_lock(hashtext('sayerlack_importar_pedido_portal:' || v_proto_lock));
@@ -257,8 +290,8 @@ DO $pos$
 DECLARE r record; v text;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
-    ('public.reposicao_skus_em_envio(text)', '769236e95462602c0d87ed7260b582d2', '70076a0c198cb2e7e3511b3b7556f40d'),
-    ('public.reposicao_claim_disparo(bigint, text)', '29220979b99f9520183abb68d9ae5301', '907558775b89719b60e1bfd570cf9a7f'),
+    ('public.reposicao_skus_em_envio(text)', '769236e95462602c0d87ed7260b582d2', 'da2e52ccf269d3c519b97ae2788bd7cb'),
+    ('public.reposicao_claim_disparo(bigint, text)', '29220979b99f9520183abb68d9ae5301', '81341bb38e0581d1f91fed3db0734fa4'),
     ('public.reposicao_encerrar_disparo_sem_po(bigint, timestamptz, text)', '1ae38f591a8d24ae2423268cc215cea6', '7eb3592f77c99d91344d307cd7ab94f0')
   ) x(f, antes, depois) LOOP
     v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.f));
@@ -267,12 +300,21 @@ BEGIN
       RAISE EXCEPTION 'POS-2 FALHOU: acesso errado em %', r.f;
     END IF;
   END LOOP;
-  IF has_function_privilege('authenticated', 'public.reposicao_encerrar_disparo_sem_po(bigint, timestamptz, text)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'POS-3 FALHOU: encerrar a pendência é só do service_role';
+  IF has_function_privilege('authenticated', 'public.reposicao_encerrar_disparo_sem_po(bigint, timestamptz, text)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.reposicao_claim_disparo(bigint, text)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.reposicao_skus_em_envio(text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'POS-3 FALHOU: reivindicar e encerrar são só do service_role; a lista de itens em envio é lida pelos geradores';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'pedido_compra_sugerido'
                   AND column_name = 'disparo_claim_ultimo_em' AND data_type = 'timestamp with time zone') THEN
     RAISE EXCEPTION 'POS-4 FALHOU: falta disparo_claim_ultimo_em';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.pedido_compra_sugerido WHERE disparo_claim_em IS NOT NULL AND disparo_claim_ultimo_em IS NULL) THEN
+    RAISE EXCEPTION 'POS-5 FALHOU: pendência antiga sem a data da última tentativa';
+  END IF;
+  IF EXISTS (SELECT 1 FROM unnest(ARRAY['public.gerar_pedidos_sugeridos_ciclo(text,date)', 'public.gerar_pedidos_oportunidade_ciclo(text,date,text[])']) g(f)
+              WHERE COALESCE(position('reposicao_skus_em_envio(p_empresa)' IN (SELECT prosrc FROM pg_catalog.pg_proc WHERE oid = to_regprocedure(g.f))), 0) = 0) THEN
+    RAISE EXCEPTION 'POS-6 FALHOU: um dos geradores não lê a lista de itens em envio';
   END IF;
   RAISE NOTICE 'DISPARO-SEM-DESFECHO-OK';
 END

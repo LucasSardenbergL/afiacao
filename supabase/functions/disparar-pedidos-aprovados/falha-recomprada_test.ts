@@ -233,6 +233,7 @@ teste("v1.29: falha sem desfecho e SEM recompra: o Omie nega ⇒ encerra, sem di
 teste("v1.29: sem recompra e o Omie tem o PO ⇒ registra, sem alarme de compra em dobro", async () => {
   const s = await clicar(livre, CLAIM, { so_consulta: true }, () => json({ cabecalho_consulta: { nCodPed: 9001, cNumero: "123" } }));
   igual([s.omie, s.patch.status, s.patch.omie_pedido_compra_numero, s.corpo.disparados, s.leuItens], [["ConsultarPedCompra AFI-501"], "disparado", "123", 1, false], "vínculo gravado");
+  igual([String(s.patch.omie_pedido_compra_id), s.patch.disparo_claim_em, s.patch.disparo_claim_por], ["9001", null, null], "id gravado e pendência limpa");
   igual(resultado(s).erro, undefined, "não há problema a relatar");
 });
 
