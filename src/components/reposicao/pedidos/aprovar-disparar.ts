@@ -2,7 +2,7 @@
 //
 // Único ponto que encapsula a sequência "aprovar e disparar" — antes inline no
 // useDetalhesModal.aprovarMutation e divergente nos caminhos inline (PedidoRow do
-// ciclo) e em lote (useCicloHoje), que só faziam UPDATE status='aprovado_aguardando_disparo'
+// ciclo) e em lote (o antigo useCicloHoje), que só faziam UPDATE status='aprovado_aguardando_disparo'
 // e ESPERAVAM o cron de corte (o operador achava que tinha disparado; o pedido ficava parado).
 //
 // Sequência:
@@ -63,6 +63,8 @@ export interface AprovarDispararResult {
   ok: boolean;
   tipo: 'success' | 'info' | 'warning' | 'error';
   mensagem: string;
+  /** A resposta da aprovação se perdeu (rede, gateway): o servidor pode ter aprovado. */
+  incerto?: true;
 }
 
 // Cliente mínimo injetável (testabilidade). O default é o supabase real.
@@ -94,6 +96,8 @@ export function mensagemRecusaAprovacao(erro: string): string {
   return `Aprovação recusada: ${erro}`;
 }
 
+const ERRO_DO_BANCO = /^([0-9A-Z]{5}|PGRST\d+)$/;
+
 export async function aprovarEDisparar(
   { pedidoId, empresa, usuario, itensVistos }: AprovarDispararParams,
   client: AprovarDispararClient = defaultClient,
@@ -106,7 +110,8 @@ export async function aprovarEDisparar(
   });
   if (rpcError) {
     logger.error('Erro ao aprovar pedido (RPC)', { error: rpcError, pedidoId });
-    return { ok: false, tipo: 'error', mensagem: `Erro ao aprovar: ${rpcError.message}` };
+    // SQLSTATE ou PGRST* = o banco respondeu e desfez a transação. Outro `code` (gateway) ou nenhum: a resposta se perdeu.
+    return { ok: false, tipo: 'error', mensagem: `Erro ao aprovar: ${rpcError.message}`, ...(ERRO_DO_BANCO.test(rpcError.code ?? '') ? {} : { incerto: true as const }) };
   }
   const erroNegocio = erroDoJsonb(rpcData);
   if (erroNegocio) {
