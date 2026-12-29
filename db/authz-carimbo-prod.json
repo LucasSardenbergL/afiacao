@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-28T20:00:35.324Z",
-  "sourceHead": "408a2843fd4ecca785062fca4d9dea290ceb330a",
+  "medidoEm": "2026-12-29T17:35:22.059Z",
+  "sourceHead": "3e32dfc16e79639f0e213a9243440d26937a2ad1",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -56,19 +56,12 @@
     },
     "corpo": {
       "script": "deriva:corpo:prod",
-      "exit": 1,
-      "resumo": "deriva-corpo — 1 divergência(s) em prod (1 SEM_PAR) — ver as linhas ❌",
-      "denominador": "🔎 deriva-corpo — 843 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@755030b98 (fetch ok) · prod 2026-12-28 20:01:10.00935Z",
-      "contratoFingerprint": "bcc45f8609da8d2e88d5c0e5afdce2c848a8d43e016a54d6e71ed657c6508ff5",
-      "auditorFingerprint": "97a4c7b0b831b8171f3e55868b5368c48fd3fdb5174a054402537b73b977ea50",
-      "achados": [
-        {
-          "id": "2021f7353ac34cf8",
-          "linha": "❌ [SEM_PAR] gerar_pedidos_sugeridos_ciclo(text,date): corpo que nenhuma das 44 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261227200000_reposicao_sayerlack_portal_fechado.sql (xmin 20931243)",
-          "primeiraVez": "2026-12-28",
-          "ultimaVez": "2026-12-28"
-        }
-      ]
+      "exit": 0,
+      "resumo": "✅ deriva-corpo — 843 identidade(s) batem com o repo (771 em dia, 59 só cosméticas, 12 aceitas na baseline) e 41 aposentada(s) estão ausentes",
+      "denominador": "🔎 deriva-corpo — 843 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@c60cc825a (fetch ok) · prod 2026-12-29 17:36:15.482282Z",
+      "contratoFingerprint": "21ef9e31ad0bef6181e3c0fc398cf606bad8002d7830a5b07729fd1b28d42c20",
+      "auditorFingerprint": "f04e230b0c3d223bb5e90f154b7be4603f6ac60b675b92f43ef80269c401a29f",
+      "achados": []
     }
   }
 }
