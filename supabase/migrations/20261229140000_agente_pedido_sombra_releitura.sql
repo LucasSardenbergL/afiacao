@@ -5,8 +5,8 @@
 -- motivo (private.agente_pedido_desistir e public.agente_pedido_gravar_resultado). A medição a tirava da conta como "não é
 -- pedido": se virou pedido no Omie, o acerto saía maior que o real. Agora ela conta como não lida, e o pedido é faltou.
 --
--- Só a função muda, numa condição; o resto do corpo é o vivo em produção (md5 6fe97ee28f487b59145eb71bed5904e5, 2026-12-29).
--- A consulta db/consultas/agente-pedido-sombra.sql acompanha: a mesma entrada não aparece também no "pedido perdido".
+-- Só a função muda, na condição do universo e na das linhas que valem; o resto do corpo é o vivo em produção (md5 6fe97ee28f487b59145eb71bed5904e5, 2026-12-29).
+-- A consulta db/consultas/agente-pedido-sombra.sql acompanha: o "pedido perdido" só olha a entrada que a função não contou.
 --
 -- Caminho de apply: `bun run db:aplicar` (a transação é do executor; este arquivo não traz BEGIN/COMMIT).
 -- Prova executada: db/test-agente-pedido-sombra.sh.
@@ -16,9 +16,10 @@
 -- porque a volatilidade é conferida abaixo e a trava a reescreveria.
 DO $trava$
 BEGIN
-  IF to_regprocedure('public.agente_pedido_sombra_linhas(date, date)') IS NOT NULL THEN
-    ALTER FUNCTION public.agente_pedido_sombra_linhas(date, date) COST 100;
+  IF to_regprocedure('public.agente_pedido_sombra_linhas(date, date)') IS NULL THEN  -- sem função não há o que travar
+    RAISE EXCEPTION 'PRE_SOMBRA_RELEITURA_FALHOU: a função da F1.9 não existe';
   END IF;
+  ALTER FUNCTION public.agente_pedido_sombra_linhas(date, date) COST 100;
 END
 $trava$;
 
@@ -28,7 +29,7 @@ DECLARE
                   WHERE p.oid = to_regprocedure('public.agente_pedido_sombra_linhas(date, date)')
                     AND p.provolatile = 's' AND NOT p.prosecdef);
 BEGIN
-  IF v_md5 IS NULL OR v_md5 NOT IN ('6fe97ee28f487b59145eb71bed5904e5', '92aa6146694f13092604f992f09b9e52') THEN
+  IF v_md5 IS NULL OR v_md5 NOT IN ('6fe97ee28f487b59145eb71bed5904e5', 'f418d1d9019b3e7330f5b3427d70017e') THEN
     RAISE EXCEPTION 'PRE_SOMBRA_RELEITURA_FALHOU: a função viva (md5 %) não é a revisada nem esta', v_md5;
   END IF;
 END
@@ -58,9 +59,9 @@ BEGIN
         FROM public.agente_pedido_entrada en
         LEFT JOIN public.customer_canonical_alias a ON a.alias_user_id = en.cliente_user_id AND a.status = 'active'
        WHERE en.estado = 'fechada'
-         -- 'não é pedido' tem medida própria (pedido perdido), mas só se a leitura terminou. Com a releitura falha, o que
-         -- chegou depois não foi lido: conta como não lida. Mídia parcial é leitura terminada
-         AND (en.resultado IS DISTINCT FROM 'nao_pedido' OR COALESCE(en.motivo, 'midia_parcial') <> 'midia_parcial')
+         -- 'não é pedido' tem medida própria (pedido perdido), mas só sem motivo. Com motivo, a releitura falhou e ninguém
+         -- leu o que chegou depois: conta como não lida
+         AND (en.resultado IS DISTINCT FROM 'nao_pedido' OR en.motivo IS NOT NULL)
          AND en.resultado IS DISTINCT FROM 'antiga'            -- histórico ou reentrega
          AND en.motivo IS DISTINCT FROM 'agente_desligado'     -- o agente não estava ligado
     ), pedido AS MATERIALIZED (  -- uma vez só: a view ordena a sales_orders inteira
@@ -94,7 +95,7 @@ BEGIN
     v_itens_usados := '{}'; v_linhas_usadas := '{}'; v_saiu := false;
     -- as linhas da última versão; 'não consegui ler' não tem linha que valha: tudo é faltou
     v_linhas := ARRAY(SELECT li.id FROM public.agente_pedido_linha li
-                       WHERE li.entrada_id = e.id AND li.versao = e.versao AND e.resultado IS DISTINCT FROM 'nao_lida');
+                       WHERE li.entrada_id = e.id AND li.versao = e.versao AND COALESCE(e.resultado, '') NOT IN ('nao_lida', 'nao_pedido'));
 
     -- Cada linha do agente e cada item do pedido casam UMA vez. Os passos vão do melhor casamento para o pior, sobre
     -- TODAS as linhas antes do passo seguinte: 1 produto e quantidade; 2 produto; 3 mesmo código na outra conta;
@@ -168,11 +169,13 @@ DECLARE
   f regprocedure := to_regprocedure('public.agente_pedido_sombra_linhas(date, date)');
 BEGIN
   IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid = f AND provolatile = 's' AND NOT prosecdef)
-     IS DISTINCT FROM '92aa6146694f13092604f992f09b9e52' THEN
+     IS DISTINCT FROM 'f418d1d9019b3e7330f5b3427d70017e' THEN
     RAISE EXCEPTION 'POS_SOMBRA_RELEITURA_FALHOU: a função viva não é a deste arquivo, STABLE SECURITY INVOKER';
   END IF;
-  IF has_function_privilege('anon', f, 'EXECUTE') OR has_function_privilege('authenticated', f, 'EXECUTE')
-     OR NOT has_function_privilege('claude_ro', f, 'EXECUTE') OR NOT has_function_privilege('service_role', f, 'EXECUTE') THEN
+  -- a lista EXATA de quem executa: o REPLACE preserva concessão a papel que o REVOKE acima não nomeia
+  IF (SELECT array_agg(DISTINCT CASE WHEN x.grantee = p.proowner THEN 'dono' WHEN x.grantee = 0 THEN 'PUBLIC' ELSE x.grantee::regrole::text END)
+        FROM pg_catalog.pg_proc p, LATERAL aclexplode(p.proacl) x WHERE p.oid = f)
+     IS DISTINCT FROM ARRAY['claude_ro', 'dono', 'service_role'] THEN
     RAISE EXCEPTION 'POS_SOMBRA_RELEITURA_FALHOU: acesso errado à função';
   END IF;
   PERFORM 1 FROM public.agente_pedido_sombra_linhas(date '2026-01-01', date '2026-01-02');  -- plpgsql só falha ao executar

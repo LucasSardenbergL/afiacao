@@ -267,11 +267,11 @@ CREATE FUNCTION t.c_m18() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
   PERFORM t.ent(1, 1, 0, 'incerto', 'midia_parcial'); PERFORM t.lin(1, 1, 1); PERFORM t.lin(1, 2, 2); PERFORM t.ped(1, 1, 0, '{1,1,2,1}');
   PERFORM t.eq('M18', t.ver(), 'e1:pareado certox2');
 END $$;
--- 'não é pedido' cuja releitura falhou não foi lida: entra na conta. Leitura concluída, ainda que com mídia parcial, segue fora
+-- 'não é pedido' cuja releitura falhou não foi lida: entra na conta, sem linha que valha
 CREATE FUNCTION t.c_m20() RETURNS void LANGUAGE plpgsql AS $$ BEGIN
   PERFORM t.ent(1, 1, 0, 'nao_pedido', 'modelo_falhou'); PERFORM t.ped(1, 1, 0, '{1,1,2,1}');
   PERFORM t.eq('M20', t.ver(), 'e1:pareado faltoux2');
-  UPDATE public.agente_pedido_entrada SET motivo = 'midia_parcial'; PERFORM t.eq('M20b', t.ver(), 'nada');
+  PERFORM t.lin(1, 1, 1); PERFORM t.eq('M20b', t.ver(), 'e1:pareado faltoux2');  -- linha residual não vira acerto
   UPDATE public.agente_pedido_entrada SET motivo = 'agente_desligado'; PERFORM t.eq('M20c', t.ver(), 'nada');
   UPDATE public.agente_pedido_entrada SET motivo = 'modelo_falhou', resultado = 'antiga'; PERFORM t.eq('M20d', t.ver(), 'nada');
   -- sem pedido na janela fica fora do denominador, como toda entrada
@@ -307,6 +307,8 @@ papel() { sql real -v VERBOSITY=sqlstate -c "SET ROLE $1" -c "SELECT 'le=' || co
 sql real -c "GRANT SELECT ON ALL TABLES IN SCHEMA public TO service_role, claude_ro" >/dev/null
 for P in claude_ro service_role; do eq "M19 $P executa" "$(papel $P)" "le=0"; done
 for P in anon authenticated; do eq "M19 $P nao executa" "$(papel $P)" "42501"; done
+eq "M19 so estes executam, pelo catalogo" "$(sql real -c "SELECT string_agg(r || '=' || has_function_privilege(r, 'public.agente_pedido_sombra_linhas(date, date)', 'EXECUTE'), ' ' ORDER BY r) FROM unnest(ARRAY['anon','authenticated','claude_ro','service_role']) r")" \
+   "anon=false authenticated=false claude_ro=true service_role=true"
 eq "M19 a view nao abre para o app" "$(sql real -c "SELECT string_agg(r || '=' || has_table_privilege(r, 'public.agente_pedido_sombra_pedido', 'SELECT'), ' ' ORDER BY r) FROM unnest(ARRAY['anon','authenticated','claude_ro','service_role']) r")" \
    "anon=false authenticated=false claude_ro=true service_role=true"
 
@@ -358,6 +360,10 @@ sql releitura -c "SELECT t.ent(12, 12, t.h(8), 'nao_pedido', 'modelo_falhou'); S
 relat releitura sombra > "$DIR/r16.log"
 eq "R16 releitura que falhou pesa no acerto, e so nele" "$(grep -E '^(acerto por linha\||pedido perdido|entradas fora do universo: nao_pedido|entradas: pareado)' "$DIR/r16.log" | tr '\n' ';')" \
    "acerto por linha|10|12|83.3%;entradas: pareado|3|4|3 clientes, 3 pedidos;entradas fora do universo: nao_pedido|4|(nulo)|(nulo);pedido perdido (nao_pedido com pedido na janela)|1|3|1 nao_pedido sem cliente, sem como medir;"
+# a consulta nova sobre a função antiga (entre o merge e o apply): a entrada continua no pedido perdido, não some
+clona releitura desencontro; aplicar desencontro "$MIG" >/dev/null; relat desencontro sombra > "$DIR/r17.log"
+eq "R17 antes do apply a entrada nao some" "$(grep -E '^(acerto por linha\||pedido perdido)' "$DIR/r17.log" | cut -d'|' -f1-3 | tr '\n' ';')" \
+   "acerto por linha|10|11;pedido perdido (nao_pedido com pedido na janela)|2|4;"
 # o corte é o da sincronização mais atrasada, e sem prova dela não há número
 corte() { clona rel "$1"; sql "$1" -c "$2" >/dev/null; relat "$1" sombra | grep -E '^(periodo|acerto por linha\|)' | cut -d'|' -f1-3 | tr '\n' ';'; }
 eq "R12 sem sincronizacao completa da colacor nada e medido" "$(corte r12 "UPDATE public.fin_sync_log SET results = '{\"complete\": false, \"totalFailed\": 0}' WHERE 'colacor' = ANY (companies)")" "periodo|(nulo)|(nulo);acerto por linha|0|0;"
@@ -405,23 +411,23 @@ sabota "sem canonicalizar a entrada" "COALESCE(a.canonical_user_id, en.cliente_u
 sabota "alias revertido vale" "a.alias_user_id = u.customer_user_id AND a.status = 'active'" "a.alias_user_id = u.customer_user_id" "M2"
 sabota "D+3 na janela" "p.dia BETWEEN u.dia AND u.dia + 2" "p.dia BETWEEN u.dia AND u.dia + 3" "M4"
 sabota "pendente conta como certo" "ELSE 'pendente' END" "ELSE 'certo' END" "M5 M15 M5e M5c"
-sabota "sem o faltou no denominador" "      veredito := 'faltou';" "      veredito := 'faltou'; v_saiu := true; CONTINUE;" "M5b M5d M10 M10d M11 M11b M20"
-sabota "universo so com resultado pedido" "AND en.resultado IS DISTINCT FROM 'antiga' " "AND en.resultado = 'pedido' " "M11 M11b M18 M20 M20e M20f"
+sabota "sem o faltou no denominador" "      veredito := 'faltou';" "      veredito := 'faltou'; v_saiu := true; CONTINUE;" "M5b M5d M10 M10d M11 M11b M20 M20b"
+sabota "universo so com resultado pedido" "AND en.resultado IS DISTINCT FROM 'antiga' " "AND en.resultado = 'pedido' " "M11 M11b M18 M20 M20b M20e M20f"
 sabota "sem a regra de um pedido por conta" "WHEN j.max_por_conta > 1 THEN 'varios_pedidos'" "" "M12"
 sabota "sem o nivel da outra conta" "WHEN 3 THEN pp.codigo = pa.codigo AND pp.account <> pa.account" "WHEN 3 THEN false" "M6"
 sabota "sem o nivel dos candidatos" "ELSE oi.product_id = ANY (l.candidatos) END" "ELSE false END" "M5 M15 M5e M5c"
 sabota "servico no denominador" "WHEN 'servico' THEN 'servico_nao_medido'" "WHEN 'servico' THEN 'nao_estava_no_pedido'" "M16"
 sabota "antiga no universo" "AND en.resultado IS DISTINCT FROM 'antiga' " " " "M17a M17b M17c M20d"
 sabota "desligado no universo" "AND en.motivo IS DISTINCT FROM 'agente_desligado' " " " "M17b M17c M20c"
-sabota "nao_pedido no universo" "AND (en.resultado IS DISTINCT FROM 'nao_pedido' OR COALESCE(en.motivo, 'midia_parcial') <> 'midia_parcial')" "" "M17c M20b"
-sabota "releitura que falhou fora da conta" "AND (en.resultado IS DISTINCT FROM 'nao_pedido' OR COALESCE(en.motivo, 'midia_parcial') <> 'midia_parcial')" "AND en.resultado IS DISTINCT FROM 'nao_pedido'" "M20 M20e M20f"
-sabota "midia parcial conta como falha" "AND (en.resultado IS DISTINCT FROM 'nao_pedido' OR COALESCE(en.motivo, 'midia_parcial') <> 'midia_parcial')" "AND (en.resultado IS DISTINCT FROM 'nao_pedido' OR en.motivo IS NOT NULL)" "M20b"
+sabota "nao_pedido no universo" "AND (en.resultado IS DISTINCT FROM 'nao_pedido' OR en.motivo IS NOT NULL)" "" "M17c"
+sabota "releitura que falhou fora da conta" "AND (en.resultado IS DISTINCT FROM 'nao_pedido' OR en.motivo IS NOT NULL)" "AND en.resultado IS DISTINCT FROM 'nao_pedido'" "M20 M20b M20e M20f"
+sabota "linha residual da releitura que falhou conta" "NOT IN ('nao_lida', 'nao_pedido')" "NOT IN ('nao_lida')" "M20b"
 sabota "sem ambiguidade" "abs(o.dia - u.dia) <= 2" "false" "M3 M3b M20f"
 sabota "ambiguidade recortada pelo periodo" "WHERE o.cli = u.cli AND" "WHERE o.dia BETWEEN p_de AND p_ate AND o.cli = u.cli AND" "M3b"
 sabota "item casa mais de uma vez" "v_itens_usados := v_itens_usados || v_item.id;" "" "M1 M1d M2 M2b M3c M4 M4b M5 M15 M5e M5c M6 M6b M10 M10b M10c M10d M10e M12 M16 M17a M17b M17c M18"
 sabota "quantidade igual nao tem prioridade" "WHEN 1 THEN oi.product_id = l.product_id AND oi.quantity = l.quantidade" "WHEN 1 THEN false" "M1 M1d M2 M2b M3c M4 M4b M6b M10 M10c M10d M10e M12 M16 M17a M17b M17c M18"
 sabota "linha de versao antiga conta" "li.entrada_id = e.id AND li.versao = e.versao" "li.entrada_id = e.id" "M10e"
-sabota "linha residual de entrada nao lida conta" "AND e.resultado IS DISTINCT FROM 'nao_lida'" "" "M11b"
+sabota "linha residual de entrada nao lida conta" "NOT IN ('nao_lida', 'nao_pedido')" "NOT IN ('nao_pedido')" "M11b"
 sabota "sem_candidato consome o item" "ELSE li.pendencia IN ('empresa', 'produto') END" "ELSE li.product_id IS NULL END" "M5d"
 sabota "sem preferir o item menos disputado" "ORDER BY CASE WHEN v_passo = 4 THEN" "ORDER BY CASE WHEN false THEN" "M5e"
 sabota "pedido sem itens entra na conta" "WHEN j.sem_itens THEN 'pedido_sem_itens'" "" "M1c"
@@ -442,7 +448,7 @@ PY
 sabota_rel "servico no denominador" "WHERE veredito IS NOT NULL AND veredito <> 'servico_nao_medido') AS n" "WHERE veredito IS NOT NULL) AS n" "acerto por linha|" "acerto por linha|10|11|90.9%"
 sabota_rel "perdido so olha o periodo" "e.dia FROM todas s" "e.dia FROM linhas s" "pedido perdido" "$(linha 'pedido perdido')"
 sabota_rel "corte por hoje, sem a sincronizacao" "c.dia - 3 AS ate" "l.hoje - 3 AS ate" "acerto por linha|" "acerto por linha|0|0|(nulo)" r14
-sabota_rel "a releitura que falhou tambem no pedido perdido" "AND COALESCE(e.motivo, 'midia_parcial') = 'midia_parcial' AS lida" "AS lida" "pedido perdido" "$(grep -F 'pedido perdido' "$DIR/r16.log")" releitura
+sabota_rel "a releitura que falhou tambem no pedido perdido" " AND NOT EXISTS (SELECT 1 FROM todas s WHERE s.entrada_id = e.id)" "" "pedido perdido" "$(grep -F 'pedido perdido' "$DIR/r16.log")" releitura
 # a PÓS tem dente: abrir para o app derruba a aplicação
 for G in "GRANT EXECUTE ON FUNCTION public.agente_pedido_sombra_linhas(date, date) TO authenticated;" "GRANT SELECT ON public.agente_pedido_sombra_pedido TO anon;" "ALTER VIEW public.agente_pedido_sombra_pedido RESET (security_invoker);"; do
   SN=$((SN+1)); G="$G" python3 - "$MIG" "$DIR/s$SN.sql" <<'PY'
@@ -452,6 +458,20 @@ open(sys.argv[2], "w", encoding="utf-8").write(s.replace("DO $pos$", os.environ[
 PY
   clona base "s$SN"
   case "$(aplicar "s$SN" "$DIR/s$SN.sql")" in *POS_AGENTE_SOMBRA_FALHOU*) ok "S$SN a POS derruba: ${G%% ON *}";; *) nok "S$SN a POS deixou passar: $G";; esac
+done
+
+# e a da releitura: papel a mais, inclusive o que o REVOKE nao nomeia e ja executava antes
+sql postgres -c "CREATE ROLE terceiro NOLOGIN" >/dev/null
+for P in authenticated terceiro; do
+  SN=$((SN+1)); clona real "s$SN"
+  if [ "$P" = terceiro ]; then cp "$REL" "$DIR/s$SN.sql"; sql "s$SN" -c "GRANT EXECUTE ON FUNCTION public.agente_pedido_sombra_linhas(date, date) TO terceiro" >/dev/null
+  else P="$P" python3 - "$REL" "$DIR/s$SN.sql" <<'PY'
+import os, sys
+s = open(sys.argv[1], encoding="utf-8").read(); assert s.count("DO $pos$") == 1
+open(sys.argv[2], "w", encoding="utf-8").write(s.replace("DO $pos$", "GRANT EXECUTE ON FUNCTION public.agente_pedido_sombra_linhas(date, date) TO " + os.environ["P"] + ";\nDO $pos$"))
+PY
+  fi
+  case "$(aplicar "s$SN" "$DIR/s$SN.sql")" in *POS_SOMBRA_RELEITURA_FALHOU*acesso*) ok "S$SN a POS da releitura derruba: $P";; *) nok "S$SN a POS da releitura deixou passar: $P";; esac
 done
 
 echo "RESULTADO PASS=$PASS FAIL=$FAIL (controles $CONTROLE, sabotagens $SN)"

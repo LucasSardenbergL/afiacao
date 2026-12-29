@@ -428,11 +428,20 @@ como `nao_pedido` que recebeu mensagem nova, e cuja releitura falhou, guarda o r
 tirava da conta; agora ela conta como não lida, e o que estava no pedido sai como `faltou`. No caso da prova, o relatório
 dizia 90,9% onde o acerto era 83,3%.
 
-- **`motivo` preenchido não basta.** `midia_parcial` é leitura terminada e continua fora, e `agente_desligado` também. Motivo
-  que surgir depois conta como falha, o lado que rebaixa o acerto.
-- **O relatório muda junto:** a entrada sai do "pedido perdido", para não aparecer nas duas medidas.
+- **Qualquer `motivo` conta como falha**, menos `agente_desligado`. `midia_parcial` com `nao_pedido` não existe: a gravação
+  o converte em `incerto`.
+- **O relatório pergunta à função o que ela contou**, em vez de repetir a regra. Assim a entrada não some nem conta em dobro,
+  nem com a consulta nova sobre a função antiga (o intervalo entre o merge e o apply).
 - **Como toda não lida, ela disputa o pedido com a vizinha do mesmo cliente:** as duas saem como `ambiguo`, fora do acerto.
 - **Não muda:** entrada `pedido` ou `incerto` com releitura falha segue medida pelas linhas da última leitura boa. O item que
   veio nas mensagens não lidas já sai como `faltou`.
 
-**Prova.** `db/test-agente-pedido-sombra.sh`: 43 casos em três fusos e 36 sabotagens, em C e pt_BR.
+**Prova.** `db/test-agente-pedido-sombra.sh`: 43 casos em três fusos e 38 sabotagens, em C e pt_BR.
+
+**Codex** (2 P1, 2 P2, 2 P3). Corrigidos: a consulta e a função em versões diferentes escondiam a entrada; a pós-condição
+não via concessão a papel extra, e a sabotagem dela só exercitava a migration antiga; linha residual virava acerto; a trava
+tinha janela com a função ausente.
+
+**Ficou de fora, para antes da F1.10 (já existia):** o corte do período aceita qualquer `sync_pedidos` completo, também o
+histórico (`use_cursor`), que não traz os pedidos recentes, e o que pulou pedido com desconto ou quantidade ilegível sem
+somar em `totalFailed`. Os dois adiantam o corte e podem inflar o acerto. A última carga com cursor foi em 2026-07-21.
