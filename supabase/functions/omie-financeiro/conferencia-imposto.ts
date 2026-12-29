@@ -15,7 +15,7 @@ const VERSAO_CONFERENCIA_IMPOSTO = "conferencia-imposto-v1";
 /** Folga antes de avisar. Medido nas guias da Oben: 3% a 11% acima do teórico. */
 const TOLERANCIA_PCT = 25;
 
-export type SituacaoImposto =
+type SituacaoImposto =
   | "sem_base" | "aguardando_prazo" | "sem_imposto_esperado" | "nao_esperado" | "nada_lancado" | "abaixo" | "acima" | "em_quotas" | "dentro";
 
 interface AnoMes { ano: number; mes: number }
