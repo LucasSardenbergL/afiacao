@@ -58,9 +58,17 @@ export function receitaDaBase(
     if (h == null || h.receita_bruta == null) return null;
     const v = Number(h.receita_bruta);
     if (!Number.isFinite(v)) return null;
-    soma += v;
+    soma += Math.round(v * 100); // centavos inteiros: a faixa do Simples é um limite exato
   }
-  return soma;
+  return soma / 100;
+}
+
+/** Linhas da leitura auxiliar; fora do formato LANÇA (o chamador trata como falha de leitura). */
+export function lerAnteriores(data: unknown): { mes: number; impostos: unknown }[] {
+  if (!Array.isArray(data) || data.some((l) => l == null || typeof l.mes !== "number")) {
+    throw new Error("snapshots anteriores fora do formato");
+  }
+  return data;
 }
 
 /**
@@ -173,7 +181,7 @@ export function montarConferenciaImposto(p: {
   return conferirImposto({ regimeTrib, regime: p.regime, periodo, esperado, lancado, mesEncerrado: p.mesEncerrado });
 }
 
-function dozeMesesAntes(m: AnoMes): AnoMes[] {
+export function dozeMesesAntes(m: AnoMes): AnoMes[] {
   return Array.from({ length: 12 }, (_, i) => {
     const idx = m.ano * 12 + (m.mes - 1) - (i + 1);
     return { ano: Math.floor(idx / 12), mes: (idx % 12) + 1 };
@@ -184,6 +192,9 @@ function dozeMesesAntes(m: AnoMes): AnoMes[] {
 export function motivoConferenciaImposto(c: ConferenciaImposto, regime: "caixa" | "competencia"): string | null {
   const verbo = regime === "caixa" ? "pago" : "lançado";
   const esperado = `esperado cerca de R$ ${(c.esperado ?? 0).toFixed(2)}`;
+  if (c.situacao === "nada_lancado" && (c.lancado ?? 0) < 0) {
+    return `${c.imposto} de ${c.periodo}: saldo negativo de R$ ${Math.abs(c.lancado ?? 0).toFixed(2)}, com estorno maior que o ${verbo} (${esperado}) — conferir com o contador.`;
+  }
   if (c.situacao === "nada_lancado") {
     return `Nenhum ${c.imposto} ${verbo} para ${c.periodo} (${esperado}) — conferir se a guia foi ${regime === "caixa" ? "paga e baixada" : "lançada"} no Omie.`;
   }

@@ -1,6 +1,6 @@
 // Roda com: deno test --no-remote --allow-read=supabase/functions supabase/functions/omie-financeiro/
 import {
-  conferirImposto, lancadoNosMesesAnteriores, montarConferenciaImposto, motivoConferenciaImposto, periodoDaGuia, receitaDaBase,
+  conferirImposto, dozeMesesAntes, lerAnteriores, lancadoNosMesesAnteriores, montarConferenciaImposto, motivoConferenciaImposto, periodoDaGuia, receitaDaBase,
 } from "./conferencia-imposto.ts";
 
 function eq(a: unknown, b: unknown, msg = "") {
@@ -116,4 +116,23 @@ Deno.test("montagem: troca de regime no meio (colacor jan/2023) não cobra IRPJ 
   const virada = (a: number, _m: number) => a >= 2026 ? "presumido" as const : "simples" as const;
   eq([1, 2, 3].map((mes) => Mt({ mes, regimeVigente: virada, anteriores: [{ mes: 1, impostos: {} }, { mes: 2, impostos: {} }] }).situacao), ["sem_base", "sem_base", "sem_base"]);
   eq(Mt({ mes: 4, regimeVigente: virada }).situacao, "nada_lancado");
+});
+Deno.test("leitura auxiliar fora do formato LANÇA; vazia é válida", () => {
+  eq(lerAnteriores([]), []);
+  eq(lerAnteriores([{ mes: 4, impostos: null }]).length, 1);
+  for (const ruim of [{}, null, [null], [{ impostos: {} }]]) {
+    let erro = "";
+    try { lerAnteriores(ruim); } catch (e) { erro = (e as Error).message; }
+    eq(erro, "snapshots anteriores fora do formato");
+  }
+});
+Deno.test("RBT12 no limite exato da faixa: soma em centavos, sem 3600000.000000001", () => {
+  const meses = dozeMesesAntes({ ano: 2026, mes: 1 });
+  eq([meses[0], meses[11]], [{ ano: 2025, mes: 12 }, { ano: 2025, mes: 1 }]);
+  const h = meses.map((m, i) => ({ ...m, receita_bruta: i === 11 ? 299999.67 : 300000.03 }));
+  eq(receitaDaBase(h, meses), 3600000);
+});
+Deno.test("estorno maior que o lançado não é descrito como 'nenhum imposto'", () => {
+  const m = motivoConferenciaImposto(C({ lancado: -200 }), "competencia")!;
+  if (!m.includes("saldo negativo de R$ 200.00") || m.includes("Nenhum")) throw new Error(m);
 });

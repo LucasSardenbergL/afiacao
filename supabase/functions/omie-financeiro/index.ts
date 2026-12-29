@@ -91,7 +91,7 @@ import {
   triarLancamento,
   valoresParaDobra,
 } from "./extrato-dre.ts";
-import { montarConferenciaImposto, motivoConferenciaImposto, periodoDaGuia } from "./conferencia-imposto.ts";
+import { dozeMesesAntes, lerAnteriores, montarConferenciaImposto, motivoConferenciaImposto, periodoDaGuia, receitaDaBase } from "./conferencia-imposto.ts";
 import {
   type Abertura,
   carregarAberturas,
@@ -2570,9 +2570,13 @@ async function calcularDRE(
   // ── Onda 3b: imposto teórico (conferência) — degrade honesto p/ null quando faltar dado ──
   let imposto_teorico: Record<string, number | null> | null = null;
   if (regimeTrib === "simples") {
-    const rbt12 = calcularRBT12(histReceita, ano, mes);
+    // 12 meses ou nada: RBT12 parcial baixa a faixa e fabrica a alíquota (centavos: a faixa é exata).
+    const base12 = receitaDaBase(histReceita, dozeMesesAntes({ ano, mes }));
+    const rbt12 = Math.round(calcularRBT12(histReceita, ano, mes) * 100) / 100;
     const anexo = configTrib.anexo; // fator-r não alterna sem folha segregada confiável (degrade documentado)
-    const dasTeorico = impostoTeoricoSimples({ anexo, rbt12, receitaMes: dre.receita_bruta });
+    const dasTeorico = base12 == null || (rbt12 <= 0 && dre.receita_bruta > 0)
+      ? null
+      : impostoTeoricoSimples({ anexo, rbt12, receitaMes: dre.receita_bruta });
     imposto_teorico = { das: dasTeorico };
   } else {
     const triIdx = Math.floor((mes - 1) / 3);
@@ -2591,10 +2595,15 @@ async function calcularDRE(
   const mesesAnteriores = periodoDaGuia(regimeTrib, ano, mes).mesesAnteriores;
   let anteriores: Array<{ mes: number; impostos: unknown }> | null = [];
   if (mesesAnteriores.length > 0) {
-    const antRes = await db.from("fin_dre_snapshots").select("mes, impostos:detalhamento->impostos")
-      .eq("company", company).eq("ano", ano).eq("regime", regime).in("mes", mesesAnteriores);
-    if (antRes.error) console.error(`[Fin][${company}] conferência do imposto ${mes}/${ano}: ${codigoDoErro(antRes.error)}`);
-    anteriores = antRes.error ? null : (antRes.data ?? []) as Array<{ mes: number; impostos: unknown }>;
+    try {
+      const antRes = await db.from("fin_dre_snapshots").select("mes, impostos:detalhamento->impostos")
+        .eq("company", company).eq("ano", ano).eq("regime", regime).in("mes", mesesAnteriores);
+      if (antRes.error) throw antRes.error;
+      anteriores = lerAnteriores(antRes.data);
+    } catch (e) {
+      console.error(`[Fin][${company}] conferência do imposto ${mes}/${ano}: ${codigoDoErro(e)}`);
+      anteriores = null;
+    }
   }
   const conferenciaImposto = montarConferenciaImposto({
     regime, ano, mes, anteriores,
@@ -3558,7 +3567,7 @@ Deno.serve(async (req) => {
           ? ["caixa"]
           : requestedRegime === "competencia"
             ? ["competencia"]
-            : ["caixa", "competencia"];
+            : ["competencia", "caixa"];
 
         await recalcular(targetAno, targetMeses, regimesToRun);
         break;
@@ -3571,7 +3580,7 @@ Deno.serve(async (req) => {
         const [anoSp, mesSp] = hojeSP().split("-").map(Number);
         const targetAno = ano == null ? anoSp : validateAno(ano);
         const currentMonth = anoSp === targetAno ? mesSp : 12;
-        await recalcular(targetAno, Array.from({ length: currentMonth }, (_, i) => i + 1), ["caixa", "competencia"]);
+        await recalcular(targetAno, Array.from({ length: currentMonth }, (_, i) => i + 1), ["competencia", "caixa"]);
         break;
       }
 

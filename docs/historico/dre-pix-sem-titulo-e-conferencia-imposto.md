@@ -47,3 +47,10 @@ usava a receita antiga do próprio snapshot; limite de 25% em ponto flutuante; i
 NaN no contrato; delta antigo com outro sentido; montagem sem teste. Não alterados: a ordem do recálculo
 (operacional, acima), a coincidência com título da própria empresa (segue em `dobra`, visível no resumo) e
 a presunção padrão quando a configuração existe sem percentuais (comportamento anterior, documentado).
+
+A segunda rodada aprovou a exclusão dos Pix e apontou sete pontos na conferência. Corrigidos: leitura auxiliar
+que rejeita ou vem malformada; competência agora roda antes do caixa; RBT12 completo também no teórico do mês;
+soma em centavos na faixa do Simples; estorno maior que o lançado. Aceitos: o `imposto_teorico` mensal do
+presumido divide o trimestre inteiro e só converge numa segunda passagem quando um mês POSTERIOR do mesmo
+trimestre muda (informativo, não entra no aviso); meio centavo na fórmula do esperado. A versão com essas
+últimas correções não voltou ao Codex.
