@@ -1114,8 +1114,8 @@ export default function AdminReposicaoPedidos() {
                           {recompradas[p.id] && <AvisoRecomprado recompra={recompradas[p.id]} disparoPendente={!!p.disparo_claim_em} />}
                           {!recompradas[p.id] && semDesfecho(p) && (
                             <>
-                              <AvisoSemDesfecho />
-                              {podeEscrever && (
+                              <AvisoSemDesfecho comProtocolo={!!p.portal_protocolo} />
+                              {podeEscrever && !p.portal_protocolo && (
                                 <Button size="sm" variant="outline" onClick={() => conferirMutation.mutate(p.id)} disabled={disparandoLinha(p.id)}>
                                   <Search className="w-4 h-4 mr-1" />Conferir no Omie
                                 </Button>

@@ -29,7 +29,7 @@ DO $pre$
 DECLARE r record; v text;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
-    ('public.reposicao_skus_em_envio(text)', '769236e95462602c0d87ed7260b582d2', 'da2e52ccf269d3c519b97ae2788bd7cb'),
+    ('public.reposicao_skus_em_envio(text)', '769236e95462602c0d87ed7260b582d2', '46534825c5a4725cc0c90f08172e85ab'),
     ('public.reposicao_claim_disparo(bigint, text)', '29220979b99f9520183abb68d9ae5301', '81341bb38e0581d1f91fed3db0734fa4'),
     ('public.reposicao_encerrar_disparo_sem_po(bigint, timestamptz, text)', '1ae38f591a8d24ae2423268cc215cea6', '7eb3592f77c99d91344d307cd7ab94f0')
   ) x(f, antes, depois) LOOP
@@ -70,19 +70,18 @@ AS $function$
        ) OR (
        -- [DISPARO SEM DESFECHO] a edge chamou (ou ia chamar) o Omie e a resposta não ficou registrada: o pedido de compra
        -- pode existir. Segura até registrar o PO, ou até o Omie negar e a pendência ser encerrada. O aprovado entra
-       -- porque pode virar falha no meio da rodada do motor. Protocolo só dispensa no estado que o motor conta como a caminho.
+       -- porque pode virar falha no meio da rodada do motor. Protocolo do portal não dispensa: o motor lê esta lista antes de
+       -- somar o a caminho, e o PO registrado entre as duas leituras sumiria das duas.
            p.disparo_claim_em IS NOT NULL
        AND p.status IN ('aprovado_aguardando_disparo', 'falha_envio')
-       AND NOT (NULLIF(btrim(p.portal_protocolo), '') IS NOT NULL
-                AND COALESCE(p.status_envio_portal, '') IN ('sucesso_portal', 'enviado_portal'))
        AND COALESCE(NULLIF(btrim(p.omie_pedido_compra_numero), ''), '0') = '0'
        AND COALESCE(NULLIF(btrim(p.omie_pedido_compra_id), ''), '0') = '0'
        ) OR (
        -- [RE-DISPARADO FORA DA JANELA] o motor conta o disparado como a caminho por 7 dias do ciclo; depois disso confia no
        -- pendente do Omie, que só traz este PO quando o estoque do item for relido (1 h de folga: o sync lê antes de gravar).
+       -- Sem prazo: sync parado não é prova de que a compra não existe.
            p.status IN ('disparado', 'disparado_simulado')
        AND p.data_ciclo <= (now() AT TIME ZONE 'America/Sao_Paulo')::date - 6
-       AND p.omie_registrado_em > now() - interval '7 days'
        AND NOT EXISTS (SELECT 1 FROM public.sku_estoque_atual e
                         WHERE e.empresa = p.empresa AND e.sku_codigo_omie = i.sku_codigo_omie::text
                           AND e.ultima_sincronizacao - interval '1 hour' > p.omie_registrado_em)
@@ -114,6 +113,7 @@ CREATE OR REPLACE FUNCTION public.reposicao_claim_disparo(p_pedido_id bigint, p_
  RETURNS jsonb
  LANGUAGE plpgsql
  SET search_path TO 'public', 'pg_temp'
+ SET lock_timeout TO '3s'
 AS $function$
 DECLARE
   v_status text;
@@ -290,7 +290,7 @@ DO $pos$
 DECLARE r record; v text;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
-    ('public.reposicao_skus_em_envio(text)', '769236e95462602c0d87ed7260b582d2', 'da2e52ccf269d3c519b97ae2788bd7cb'),
+    ('public.reposicao_skus_em_envio(text)', '769236e95462602c0d87ed7260b582d2', '46534825c5a4725cc0c90f08172e85ab'),
     ('public.reposicao_claim_disparo(bigint, text)', '29220979b99f9520183abb68d9ae5301', '81341bb38e0581d1f91fed3db0734fa4'),
     ('public.reposicao_encerrar_disparo_sem_po(bigint, timestamptz, text)', '1ae38f591a8d24ae2423268cc215cea6', '7eb3592f77c99d91344d307cd7ab94f0')
   ) x(f, antes, depois) LOOP
@@ -308,6 +308,10 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'pedido_compra_sugerido'
                   AND column_name = 'disparo_claim_ultimo_em' AND data_type = 'timestamp with time zone') THEN
     RAISE EXCEPTION 'POS-4 FALHOU: falta disparo_claim_ultimo_em';
+  END IF;
+  -- O disparo é em lote e sequencial: a espera pela trava não pode comer o tempo da edge. Estourou, o pedido não sai.
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE oid = to_regprocedure('public.reposicao_claim_disparo(bigint, text)') AND 'lock_timeout=3s' = ANY (proconfig)) THEN
+    RAISE EXCEPTION 'POS-7 FALHOU: o claim ficou sem limite de espera pela trava';
   END IF;
   IF EXISTS (SELECT 1 FROM public.pedido_compra_sugerido WHERE disparo_claim_em IS NOT NULL AND disparo_claim_ultimo_em IS NULL) THEN
     RAISE EXCEPTION 'POS-5 FALHOU: pendência antiga sem a data da última tentativa';

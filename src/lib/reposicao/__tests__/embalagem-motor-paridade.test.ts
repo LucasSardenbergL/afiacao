@@ -71,6 +71,6 @@ describe("paridade do motor (fixture db/ ↔ última migration que recria a fun�
     const sql = readFileSync(join(MIG_DIR, nome as string), "utf8");
     const corpo = sql.slice(sql.lastIndexOf(abre)).split("$function$")[1];
     expect(corpo, `${nome} não segura o disparo sem desfecho`).toContain("p.disparo_claim_em IS NOT NULL");
-    expect(corpo, `${nome} não segura o re-disparado fora da janela`).toContain("p.omie_registrado_em > now()");
+    expect(corpo, `${nome} não segura o re-disparado fora da janela`).toContain("> p.omie_registrado_em");
   });
 });

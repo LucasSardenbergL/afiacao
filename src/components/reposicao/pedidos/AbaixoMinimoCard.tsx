@@ -97,8 +97,8 @@ export function AbaixoMinimoCard({
                         <Eye className="w-4 h-4 mr-1" />Detalhes
                       </Button>
                       {recompradas[p.id] && <AvisoRecomprado recompra={recompradas[p.id]} disparoPendente={!!p.disparo_claim_em} />}
-                      {!recompradas[p.id] && semDesfecho(p) && <AvisoSemDesfecho />}
-                      {semDesfecho(p) && onConferir && (
+                      {!recompradas[p.id] && semDesfecho(p) && <AvisoSemDesfecho comProtocolo={!!p.portal_protocolo} />}
+                      {semDesfecho(p) && !p.portal_protocolo && onConferir && (
                         <Button size="sm" variant="outline" onClick={() => onConferir(p)} disabled={disparandoLinha(p.id)}>
                           <Search className="w-4 h-4 mr-1" />Conferir no Omie
                         </Button>

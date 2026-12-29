@@ -25,7 +25,7 @@ MIG_OPORT="$M/20261224130000_oportunidade_gatilho_recesso_e_evento_com_sku.sql"
 MIG_TRAVAS="$M/20261223210000_oportunidade_travas_embalagem_e_prazo.sql"
 MIG_RETRY="$M/20261224235500_reposicao_falha_recomprada_saidas.sql"
 MIG_PILOTO="$M/20261206180000_tint_politica_wp_pre_piloto.sql"
-TOTAL_ESPERADO=76
+TOTAL_ESPERADO=87
 
 # shellcheck disable=SC1091  # helper versionado ao lado
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -105,7 +105,7 @@ P -q >/dev/null <<'SQL'
 REVOKE ALL ON FUNCTION public.reposicao_claim_disparo(bigint,text), public.reposicao_encerrar_disparo_sem_po(bigint,timestamptz,text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.reposicao_claim_disparo(bigint,text), public.reposicao_encerrar_disparo_sem_po(bigint,timestamptz,text) TO service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role; ALTER ROLE service_role BYPASSRLS;
-INSERT INTO public.sku_substituicao (empresa, sku_codigo_antigo, sku_codigo_novo, acao_parametros, data_substituicao, status) VALUES ('OBEN','830005','830006','consolidar_demanda',CURRENT_DATE,'aplicada');
+INSERT INTO public.sku_substituicao (empresa, sku_codigo_antigo, sku_codigo_novo, acao_parametros, data_substituicao, status) VALUES ('OBEN','830005','830006','consolidar_demanda',(now() AT TIME ZONE 'America/Sao_Paulo')::date,'aplicada');
 SELECT setval(pg_get_serial_sequence('public.pedido_compra_sugerido','id'), 1000);
 CREATE TABLE public.oferta_teste AS SELECT * FROM public.v_oportunidade_economica_hoje LIMIT 0;
 DROP VIEW public.v_oportunidade_economica_hoje CASCADE;
@@ -123,13 +123,13 @@ UPDATE public.sku_estoque_atual SET estoque_fisico=0, ultima_sincronizacao=now()
 INSERT INTO public.oferta_teste (empresa, sku_codigo_omie, sku_descricao, fornecedor_nome, cenario, desconto_total_perc, aumento_evitado_perc, preco_item_eoq, aumentos_json, demanda_diaria, qtde_base, qtde_oportunidade, economia_bruta_estimada, custo_capital_efetivo_perc)
  VALUES ('OBEN',$2,'ITEM','MIRKA BRASIL LTDA','aumento_apenas',8,8,10,'[[{"aumento_id":1}]]',1,14,30,24,12);
 INSERT INTO public.pedido_compra_sugerido (id, empresa, fornecedor_nome, data_ciclo, status, tipo_ciclo, valor_total, num_skus, status_envio_portal, criado_em, atualizado_em, aprovado_em)
- VALUES (700,'OBEN','MIRKA BRASIL LTDA',CURRENT_DATE-${5:-2},'$3','normal',100,1,'nao_aplicavel',now()-interval '2 days',now()-interval '2 days',now()-interval '2 days');
+ VALUES (700,'OBEN','MIRKA BRASIL LTDA',(now() AT TIME ZONE 'America/Sao_Paulo')::date-${5:-2},'$3','normal',100,1,'nao_aplicavel',now()-interval '2 days',now()-interval '2 days',now()-interval '2 days');
 INSERT INTO public.pedido_compra_item (pedido_id, sku_codigo_omie, qtde_sugerida, qtde_final, preco_unitario) VALUES (700,'$1',10,10,10);
 UPDATE public.pedido_compra_sugerido SET ${4:-num_skus=1} WHERE id=700;
 SQL
 }
 novos() { P -Atc "SELECT COALESCE(sum(i.qtde_final),0)::int FROM public.pedido_compra_item i JOIN public.pedido_compra_sugerido s ON s.id=i.pedido_id WHERE s.id>1000 AND s.status NOT LIKE 'cancelado%';"; }
-gera() { P -Atc "SELECT 1 FROM public.$1('OBEN', CURRENT_DATE);" >/dev/null 2>"$TMPD/g.err" || { echo "ERRO $(head -c 250 "$TMPD/g.err")"; return 0; }; novos; }
+gera() { P -Atc "SELECT 1 FROM public.$1('OBEN', (now() AT TIME ZONE 'America/Sao_Paulo')::date);" >/dev/null 2>"$TMPD/g.err" || { echo "ERRO $(head -c 250 "$TMPD/g.err")"; return 0; }; novos; }
 motor() { gera gerar_pedidos_sugeridos_ciclo; }
 oport() { gera gerar_pedidos_oportunidade_ciclo; }
 ENC="SET ROLE service_role; SELECT public.reposicao_encerrar_disparo_sem_po(700, (SELECT disparo_claim_em FROM public.pedido_compra_sugerido WHERE id=700), 'ERROR: Pedido nao cadastrado para o Codigo de Integracao [AFI-700]')"
@@ -155,12 +155,24 @@ caso() {
     R2) cena $A $A disparado "omie_pedido_compra_id='9', omie_pedido_compra_numero='9', omie_registrado_em=now()-interval '3 hours'" 40; lido "1 minute"; motor ;;
     R3) cena $A $A disparado "omie_pedido_compra_id='9', omie_pedido_compra_numero='9', omie_registrado_em=now()-interval '9 days'" 40; lido "10 days"; motor ;;
     R4) cena $A $A disparado "omie_pedido_compra_id='9', omie_pedido_compra_numero='9', omie_registrado_em=now()" 40; lido "2 hours"; oport ;;
+    R5) cena $A $A disparado "omie_pedido_compra_id='9', omie_pedido_compra_numero='9', omie_registrado_em=now()" 5; lido "2 hours"; motor ;;
+    R6) cena $A $A disparado "omie_pedido_compra_id='9', omie_pedido_compra_numero='9', omie_registrado_em=now()" 6; lido "2 hours"; motor ;;
+    R7) cena $A $A disparado "omie_pedido_compra_id='9', omie_pedido_compra_numero='9', omie_registrado_em=now()" 8; lido "2 hours"; motor ;;
+    R8) cena $A $A disparado "omie_pedido_compra_id='9', omie_pedido_compra_numero='9', omie_registrado_em=now()-interval '60 minutes'" 40; lido "1 minute"; motor ;;
+    R9) cena $A $A disparado "omie_pedido_compra_id='9', omie_pedido_compra_numero='9', omie_registrado_em=now()-interval '62 minutes'" 40; lido "1 minute"; motor ;;
+    R10) cena $A $A disparado "omie_pedido_compra_id='9', omie_pedido_compra_numero='9', omie_registrado_em=now()-interval '3 hours'" 40; lido "4 hours" "sku_codigo_omie='$A'"; motor ;;
+    C5) # segura a trava do motor por 5 s
+      cena $A $A falha_envio; rm -f "$TMPD/feito"
+      printf "BEGIN;\nSELECT pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:oben'));\n\\! touch %s\nSELECT pg_sleep(5);\nCOMMIT;\n" "$TMPD/feito" | P -At >"$TMPD/a.out" 2>&1 & local k=$!
+      for _ in $(seq 1 100); do [ -e "$TMPD/feito" ] && break; sleep 0.1; done
+      P -qAtc "SET lc_messages='C'; SET ROLE service_role; SELECT public.reposicao_claim_disparo(700,'x')" >"$TMPD/r.out" 2>&1 || true
+      echo "$(grep -o 'lock timeout' "$TMPD/r.out" | head -1) $(P -Atc "SELECT disparo_claim_em IS NOT NULL FROM public.pedido_compra_sugerido WHERE id=700")"; wait "$k" ;;
     B1) # pendência que já existia quando a migration entrou
       cena $A $A falha_envio "$VELHA"; aplica "$MIG" >/dev/null; encerra ;;
     C2) # a rodada do motor já leu o que está em envio e ainda não gravou; o disparo da falha sem marca chega no meio
       cena $A $A falha_envio; rm -f "$TMPD/feito"
       # shellcheck disable=SC2016  # $$ é do SQL
-      printf 'BEGIN;\nSELECT 1 FROM public.gerar_pedidos_sugeridos_ciclo($$OBEN$$, CURRENT_DATE);\n\\! touch %s\nSELECT pg_sleep(3);\nCOMMIT;\n' "$TMPD/feito" | P -At >"$TMPD/a.out" 2>&1 & local m=$!
+      printf 'BEGIN;\nSELECT 1 FROM public.gerar_pedidos_sugeridos_ciclo($$OBEN$$, (now() AT TIME ZONE $$America/Sao_Paulo$$)::date);\n\\! touch %s\nSELECT pg_sleep(3);\nCOMMIT;\n' "$TMPD/feito" | P -At >"$TMPD/a.out" 2>&1 & local m=$!
       for _ in $(seq 1 100); do [ -e "$TMPD/feito" ] && break; sleep 0.1; done
       reivindica > "$TMPD/r.out" & local q=$!; sleep 1
       local esp; esp="$(P -Atc "SELECT count(*) FROM pg_stat_activity WHERE wait_event='advisory'")"
@@ -190,7 +202,7 @@ caso() {
       echo "$(encerra) $(P -Atc "SELECT disparo_claim_em IS NOT NULL FROM public.pedido_compra_sugerido WHERE id=700")"; wait "$a" ;;
   esac
 }
-lido() { P -q -c "SET session_replication_role=replica; UPDATE public.sku_estoque_atual SET ultima_sincronizacao=now()-interval '$1'" >/dev/null; }
+lido() { P -q -c "SET session_replication_role=replica; UPDATE public.sku_estoque_atual SET ultima_sincronizacao=now()-interval '$1' WHERE ${2:-true}" >/dev/null; }
 aplica() { if P -q --single-transaction -f "$1" >"$TMPD/ap.out" 2>&1; then echo APLICOU; else grep -oE '(PRE|POS-[0-9]) FALHOU' "$TMPD/ap.out" | head -1 || echo "OUTRO $(head -c 300 "$TMPD/ap.out")"; fi; }
 
 echo "── antes: a brecha existe ──"
@@ -210,11 +222,18 @@ eq M6 "cancelado não segura" "$(caso M6)" 14
 eq M7 "com PO registrado não segura" "$(caso M7)" 14
 eq M8 "PO '0' é sem PO: segura" "$(caso M8)" 0
 eq M9 "aprovado antigo sem desfecho também segura" "$(caso M9)" 0
-eq M10 "protocolo que o motor já conta como a caminho: compra só o que falta" "$(caso M10)" 4
+eq M10 "com protocolo confirmado também segura" "$(caso M10)" 0
 eq M12 "protocolo num estado que o motor não conta: segura" "$(caso M12)" 0
 eq R1 "re-disparado fora da janela, estoque lido antes: segura" "$(caso R1)" 0
 eq R2 "estoque relido depois do disparo: volta ao normal" "$(caso R2)" 14
-eq R3 "disparo de 9 dias atrás: não segura para sempre" "$(caso R3)" 14
+eq R3 "sync parado não libera, mesmo 9 dias depois" "$(caso R3)" 0
+eq R5 "ciclo de 5 dias: a janela do motor cobre, só o que falta" "$(caso R5)" 4
+eq R6 "ciclo de 6 dias: já segura" "$(caso R6)" 0
+eq R7 "ciclo de 8 dias, fora da janela: segura" "$(caso R7)" 0
+eq R8 "estoque lido 59 min depois: ainda segura" "$(caso R8)" 0
+eq R9 "estoque lido 61 min depois: libera" "$(caso R9)" 14
+eq R10 "só OUTRO item foi relido: segura" "$(caso R10)" 0
+eq C5 "motor demora mais que 3 s: o disparo desiste sem abrir pendência" "$(caso C5)" "lock timeout f"
 eq R4 "oportunidade: idem" "$(caso R4)" 0
 eq B1 "pendência anterior à migration: 15 min contados da aplicação" "$(caso B1)" f
 eq C2 "disparo no meio da rodada do motor: espera, vê a recompra e recusa" "$(caso C2)" "1 false 14"
@@ -256,9 +275,11 @@ sabota S1 $EV "p.disparo_claim_em IS NOT NULL" "false" M1 14 M2 14
 sabota S2 $EV "p.disparo_claim_em IS NOT NULL" "true" M2 0 M1 0
 sabota S3 $EV "IN ('aprovado_aguardando_disparo', 'falha_envio')" "IN ('falha_envio')" M9 14 M1 0
 sabota S4 $EV "       AND COALESCE(NULLIF(btrim(p.omie_pedido_compra_id), ''), '0') = '0'" "" M11 0 M7 14
-sabota S5 $EV "COALESCE(p.status_envio_portal, '') IN ('sucesso_portal', 'enviado_portal')" "true" M12 14 M1 0
+sabota S5 $EV "           p.disparo_claim_em IS NOT NULL" "           p.disparo_claim_em IS NOT NULL AND p.portal_protocolo IS NULL" M12 14 M1 0
 sabota S13 $EV "p.status IN ('disparado', 'disparado_simulado')" "false" R1 14 M1 0
-sabota S14 $EV "       AND p.omie_registrado_em > now() - interval '7 days'" "" R3 0 R2 14
+sabota S14 $EV "::date - 6" "::date - 9" R7 14 R1 0
+sabota S17 $EV "e.ultima_sincronizacao - interval '1 hour' >" "e.ultima_sincronizacao >" R8 14 R1 0
+sabota S18 $EV "AND e.sku_codigo_omie = i.sku_codigo_omie::text" "" R10 14 R1 0
 sabota S15 $CL "    PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(v_empresa)));" "    NULL;" C2 "0 true 14" C3 "14 false"
 sabota S16 $CL "WHERE r.bloqueado" "WHERE false" C3 "14 true" C4 "true 0"
 ULT="     AND COALESCE(p.disparo_claim_ultimo_em, p.disparo_claim_em) < now() - interval '15 minutes'"

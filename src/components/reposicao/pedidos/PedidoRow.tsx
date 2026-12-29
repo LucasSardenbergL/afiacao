@@ -71,7 +71,7 @@ export const PedidoRow = memo(function PedidoRow({
   const recusaDefinitiva = p.status_envio_portal === 'erro_nao_retentavel';
   const podeDisparar = !somenteLeitura && !recusaDefinitiva && (p.status === 'aprovado_aguardando_disparo' || podeReDisparar);
   // Disparo sem desfecho: não cancela (o banco recusa); a edge só consulta o Omie. Recomprado também não reenvia.
-  const podeConferir = !somenteLeitura && !!onConferir && semDesfecho(p);
+  const podeConferir = !somenteLeitura && !!onConferir && semDesfecho(p) && !p.portal_protocolo;
   // Guard de concorrência: enquanto o envio ao portal está em voo (após "aprovar e
   // disparar" ou um disparo manual), trava o botão pra não abrir uma 2ª sessão no
   // Browserless e gerar PO duplicado no fornecedor.
@@ -132,7 +132,7 @@ export const PedidoRow = memo(function PedidoRow({
             <Button size="sm" variant="default" onClick={verDetalhes}>Aprovar</Button>
           )}
           {recompra && <AvisoRecomprado recompra={recompra} disparoPendente={!!p.disparo_claim_em} />}
-          {!recompra && semDesfecho(p) && <AvisoSemDesfecho />}
+          {!recompra && semDesfecho(p) && <AvisoSemDesfecho comProtocolo={!!p.portal_protocolo} />}
           {podeConferir && (
             <Button size="sm" variant="outline" onClick={() => onConferir?.(p)} disabled={disparando || enviandoPortal}>
               {disparando ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Search className="w-4 h-4 mr-1" />}Conferir no Omie

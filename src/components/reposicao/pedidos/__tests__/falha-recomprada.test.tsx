@@ -186,10 +186,11 @@ describe('na tela', () => {
     const r = particionarAtencao([{ ...base, disparo_claim_em: CLAIM }, { ...base, disparo_claim_em: null }]);
     expect([r.vermelha.length, r.abaixoMinimo.length, r.vermelha[0].disparo_claim_em]).toEqual([1, 1, CLAIM]);
   });
-  it('com protocolo do portal o aviso não aparece: o pedido já conta como a caminho', () => {
-    linha({ p: ped({ disparo_claim_em: CLAIM, portal_protocolo: '123', status_envio_portal: 'sucesso_portal' }), onConferir: vi.fn() });
-    expect(screen.queryByText('Sem resposta do Omie')).toBeNull();
+  it('com protocolo do portal: avisa, e a saída é só re-disparar', () => {
+    linha({ p: ped({ disparo_claim_em: CLAIM, portal_protocolo: '123' }), onDisparar: vi.fn(), onConferir: vi.fn() });
+    expect(screen.getByText('Sem resposta do Omie').closest('[title]')?.getAttribute('title')).toContain('O portal já tem este pedido');
     expect(screen.queryByRole('button', { name: 'Conferir no Omie' })).toBeNull();
+    expect(screen.getByRole('button', { name: /Re-disparar/ })).toBeTruthy();
   });
   it('card do mínimo, com disparo sem desfecho: Conferir no lugar de Cancelar', () => {
     const onConferir = vi.fn();
