@@ -18,7 +18,7 @@ import { edicaoExigeGate, gateCredito, MENSAGEM_CREDITO_INDISPONIVEL } from "./g
 import { gateV2Efetivo } from "./gate-v2.ts";
 import { calendarioDaParcela, parcelaEfetiva, registrarRevisao, totalCentavos } from "./revisao-credito.ts";
 import { centavosDaLinhaExata, reaisDosCentavos, somaDasLinhasEmCentavos } from "../_shared/centavos-exato.ts";
-import { contarSemCodigo, contarSemItem, puladosZerados } from "./pedidos-pulados.ts";
+import { contarItemSemCodigo, contarPuladosDaRpc, contarSemCodigo, puladosZerados } from "./pedidos-pulados.ts";
 import { contadoresVendedorZerados, registrarVendedoresDaPagina } from "./vendedor-pedido.ts";
 import { OBS_PREFIX, padroesDaConta } from "./observacao-padrao.ts";
 import { contadoresCondicaoZerados, registrarCondicoesDaPagina } from "./condicao-pedido.ts";
@@ -1194,7 +1194,7 @@ async function syncPedidos(
   // QUEM VENDEU (./vendedor-pedido.ts): sensor com denominador — lidos/atualizados/falhas por run.
   const vendedorAcc = contadoresVendedorZerados();
   const condicaoAcc = contadoresCondicaoZerados();
-  // Pulados que antes sumiam sem rastro (./pedidos-pulados.ts): sem código, e sem item válido na RPC.
+  // Pulados que antes sumiam sem rastro (./pedidos-pulados.ts). Só observa: não muda o que é importado.
   const pulados = puladosZerados();
   let leasePerdido = false;          // o banco recusou o heartbeat: outro worker tomou a janela
   let reachedEnd = false;            // true SÓ no fim real do Omie (null = "Não existem registros", ou página vazia)
@@ -1673,6 +1673,8 @@ async function syncPedidos(
         }
       }
 
+      contarItemSemCodigo(pulados, codigoPedido, detalhes.length, itensRpc.length);
+
       // G-a NO CLIENTE: identidade repetida entre linhas do MESMO pedido é PIOR que ausente —
       // ela cria a condição `G-b` da `reconciliar_pedidos_omie` (identidade duplicada no ATUAL),
       // que faz o reconciliador PULAR aquele pedido para sempre. Ausente é reversível (degrada
@@ -1738,7 +1740,7 @@ async function syncPedidos(
         // o fin_sync_log marca 'complete' mascarando perda total (achado /codex challenge).
         throw new Error(`[sync_pedidos][${account}] RPC criar_pedidos_com_itens falhou pág ${pagina}: ${rpcErr.message}`);
       }
-      contarSemItem(pulados, rpcRes, pedidosRpc);
+      contarPuladosDaRpc(pulados, rpcRes, pedidosRpc);
       if (rpcRes) {
         const r = rpcRes as { inserted?: number; repaired?: number; items?: number; skipped_complete?: number; skipped_no_items?: number; divergence?: unknown[]; failed?: unknown[] };
         totalSynced += (r.inserted || 0) + (r.repaired || 0);

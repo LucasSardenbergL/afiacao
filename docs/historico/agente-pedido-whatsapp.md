@@ -479,13 +479,30 @@ Declarados acima, por não estarem no log: o pedido pulado sem contador e o item
 
 ## Pedidos pulados sem rastro: a edge passa a contar (29/12/2026)
 
-O `sync_pedidos` pulava dois tipos de pedido sem deixar número no log: sem código de cliente ou de pedido, e novo sem item
-com código de produto (a RPC `criar_pedidos_com_itens` já devolvia `skipped_no_items`, e a edge descartava). Desde a
-`omie-vendas-sync` v1.83, os dois saem em `fin_sync_log.results` (`pedidosSemCodigo`, `pedidosSemItem`), com até 20 ids cada.
+O `sync_pedidos` pulava pedido, ou parte dele, sem gravar número em `fin_sync_log.results`. Desde a `omie-vendas-sync` v1.83
+saem quatro contadores, com até 20 ids cada:
+
+- `pedidosSemCodigo`: sem código de cliente ou de pedido.
+- `pedidosSemItem`: sem nenhum item com código de produto. A RPC `criar_pedidos_com_itens` já devolvia o número
+  (`skipped_no_items`), que só ia ao console. A amostra traz candidatos: a RPC não diz quais pulou.
+- `pedidosItemSemCodigo`: gravado sem um dos itens, porque o item veio sem código.
+- `pedidosDivergentes`: já gravado, sem itens, que a RPC não completa porque total ou cliente diverge.
+
 Resposta da RPC sem o número grava `null`, nunca zero. Nada muda no que é importado; sem migration.
 
-O relatório da Sombra exige os dois em zero para um dia ter prova. **Consequência:** execução anterior ao deploy não tem os
-campos e não prova. A F1.10 só pode começar com a v1.83 no ar. **Não sabido:** com que frequência isso acontece, porque nunca foi
-contado. Olhar os dois números antes de ligar: se forem rotina, a regra congela o período e precisa ser revista.
+O relatório da Sombra exige os quatro em zero para um dia ter prova. **Custo:** execução anterior ao deploy não tem os campos e
+não prova, então a F1.10 só pode começar com a v1.83 no ar. Hoje isso não congela nada, porque o agente nunca foi ligado.
 
-Continuam fora do log: chamada manual com o segredo do cron e datas antigas, e item acrescentado depois da importação.
+**Medido** (`psql-ro`): dos 32.996 pedidos importados do Omie, nenhum tem item sem código e nenhum está sem itens. Os que foram
+pulados inteiros nunca foram contados: olhar `pedidosSemCodigo` e `pedidosSemItem` depois do deploy e antes de ligar. Se forem
+rotina, a regra congela o período e precisa ser revista.
+
+Continuam fora: chamada manual com o segredo do cron e datas antigas; item acrescentado depois da importação; e resposta do Omie
+malformada (`pedido_venda_produto` que não é lista), lida como fim da paginação e nunca vista em produção.
+
+**Prova.** `db/test-agente-pedido-sombra.sh`: 50 controles e 56 sabotagens, em C e pt_BR. `pedidos-pulados_test.ts` no Deno.
+
+**Codex** (1 P1, 3 P2, 3 P3). Confirmou que o import não muda. Corrigidos: o divergente sem contador; o teste de ligação, que
+aceitava pular a contagem com resposta nula; a linha do relatório, que chamava contador ausente de pedido pulado; e a descrição da
+amostra e deste diário. Não mudou: a resposta malformada, declarada acima, e a contagem de um pedido repetido entre páginas, que só
+pode sair a mais.
