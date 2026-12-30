@@ -2597,7 +2597,8 @@ async function calcularDRE(
   if (mesesAnteriores.length > 0) {
     try {
       const antRes = await db.from("fin_dre_snapshots").select("mes, impostos:detalhamento->impostos")
-        .eq("company", company).eq("ano", ano).eq("regime", regime).in("mes", mesesAnteriores);
+        .eq("company", company).eq("ano", ano).eq("regime", regime).in("mes", mesesAnteriores)
+        .limit(mesesAnteriores.length); // 1 linha por mês (UNIQUE company,ano,mes,regime)
       if (antRes.error) throw antRes.error;
       anteriores = lerAnteriores(antRes.data);
     } catch (e) {
