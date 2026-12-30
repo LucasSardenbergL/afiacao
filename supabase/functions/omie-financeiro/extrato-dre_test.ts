@@ -61,6 +61,27 @@ Deno.test("sem mapa exato fica FORA (nunca heurística): 1.01.99 colacor R$ 139 
   assertEquals(triarLancamento(l, { dobra: false, classificacao: null }), "sem_mapa");
 });
 
+Deno.test("entrada sem título em linha de venda fica FORA da receita (Pix da Oben na conta da SC)", () => {
+  const l = L({ natureza: "EXTR", categoria_codigo: "1.01.02", valor: 10582.1 });
+  const c = { dobra: false, classificacao: mapeado("receita_bruta") };
+  assertEquals(triarLancamento(l, c), "receita_sem_titulo");
+  assertEquals(triarLancamento({ ...l, valor: 5 }, c), "receita_sem_titulo", "sem piso de valor");
+  assertEquals(triarLancamento(l, { ...c, dobra: true }), "dobra", "a dobra na própria empresa segue primeiro");
+  assertEquals(triarLancamento(l, { dobra: false, classificacao: mapeado("nao_resultado") }), "incluir");
+  assertEquals(triarLancamento(l, { dobra: false, classificacao: mapeado("receitas_financeiras") }), "incluir");
+});
+
+Deno.test("receita sem título: valor visível no resumo e no motivo, fora do incluído", () => {
+  const r = novoResumoExtrato();
+  for (const valor of [100, 250.5]) {
+    acumularResumoExtrato(r, "receita_sem_titulo", L({ natureza: "EXTR", categoria_codigo: "1.01.02", valor }));
+  }
+  assertEquals([r.receita_sem_titulo.qtd, r.receita_sem_titulo.valor, r.receita_sem_titulo.maiores[0].valor], [2, 350.5, 250.5]);
+  assertEquals([r.incluido.qtd, r.teto.qtd], [0, 0]);
+  const m = motivoExtratoPendente(r) ?? "";
+  if (!m.includes("2 em categoria de venda sem título, R$ 350.50")) throw new Error(m);
+});
+
 Deno.test("mapa inválido, fallback ou não-mapeado contam como sem mapa", () => {
   assertEquals(triarLancamento(L(), { dobra: false, classificacao: { linha: "irpj", mapeado: false, viaFallback: true, mapeamentoInvalido: { motivo: "x" } } }), "sem_mapa");
   assertEquals(triarLancamento(L(), { dobra: false, classificacao: { linha: "despesas_financeiras", mapeado: true, viaFallback: true, mapeamentoInvalido: null } }), "sem_mapa");

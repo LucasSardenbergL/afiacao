@@ -75,6 +75,25 @@ const lerMapeamentoInvalido: Leitor<MapeamentoInvalido> = (v, onde) => {
   return opcional(m, o, 'empresa', texto, onde);
 };
 
+const lerConferenciaImposto: Leitor<NonNullable<DetalhamentoDre['conferencia_imposto']>> = (v, onde) => {
+  const o = objeto(v, onde);
+  return {
+    imposto: campo(o, 'imposto', texto, onde),
+    periodo: campo(o, 'periodo', texto, onde),
+    esperado: campo(o, 'esperado', anulavel(numero), onde),
+    lancado: campo(o, 'lancado', anulavel(numero), onde),
+    delta_pct: campo(o, 'delta_pct', anulavel(numero), onde),
+    situacao: campo(o, 'situacao', texto, onde),
+  };
+};
+
+/** Só o balde que a tela mostra; snapshot anterior à v1.38 não o tem e segue sem ele. */
+const lerExtrato: Leitor<NonNullable<DetalhamentoDre['extrato']>> = (v, onde) =>
+  opcional({} as NonNullable<DetalhamentoDre['extrato']>, objeto(v, onde), 'receita_sem_titulo', (b, em) => {
+    const o = objeto(b, em);
+    return { qtd: campo(o, 'qtd', numero, em), valor: campo(o, 'valor', numero, em) };
+  }, onde);
+
 /** `detalhamento` por forma. Chave opcional ausente continua ausente (snapshot antigo ≠ snapshot com zero). */
 export const lerDetalhamentoDre: Leitor<DetalhamentoDre> = (v, onde) => {
   const o = objeto(v, onde);
@@ -90,6 +109,8 @@ export const lerDetalhamentoDre: Leitor<DetalhamentoDre> = (v, onde) => {
   opcional(d, o, 'confianca', lerConfianca, onde);
   opcional(d, o, 'imposto_teorico', anulavel(registro(anulavel(numero))), onde);
   opcional(d, o, 'delta_imposto_pct', anulavel(numero), onde);
+  opcional(d, o, 'conferencia_imposto', lerConferenciaImposto, onde);
+  opcional(d, o, 'extrato', lerExtrato, onde);
   opcional(d, o, 'config_tributaria_completa', booleano, onde);
   opcional(d, o, 'fora_dre', lerForaDre, onde);
   opcional(d, o, 'nao_resultado', lerNaoResultado, onde);
