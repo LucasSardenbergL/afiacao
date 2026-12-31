@@ -19,7 +19,7 @@ const mockedInvoke = vi.mocked(supabase.functions.invoke);
 const itensVistos = [
   { id: 1, sku_codigo_omie: '900001', qtde_final: '2', fator_embalagem_portal: null, preco_unitario: '10.123456789012345678' },
 ];
-const params = { pedidoId: 130, empresa: 'OBEN', usuario: 'lucas@x.com', itensVistos };
+const params = { pedidoId: 130, empresa: 'OBEN', usuario: 'lucas@x.com', itensVistos, condicaoVista: { codigo: '030', origem: 'padrao_fornecedor' } };
 
 beforeEach(() => {
   mockedRpc.mockReset();
@@ -34,10 +34,12 @@ describe('aprovarEDisparar', () => {
     const r = await aprovarEDisparar(params);
 
     // chamou o RPC com os args canônicos
-    expect(mockedRpc).toHaveBeenCalledWith('aprovar_pedido_conferido', {
+    expect(mockedRpc).toHaveBeenCalledWith('aprovar_pedido_com_condicao', {
       p_pedido_id: 130,
       p_usuario: 'lucas@x.com',
       p_itens_vistos: itensVistos,
+      p_condicao_codigo: '030',
+      p_condicao_origem: 'padrao_fornecedor',
     });
     // chamou a edge com empresa + pedido_id
     expect(mockedInvoke).toHaveBeenCalledWith('disparar-pedidos-aprovados', {

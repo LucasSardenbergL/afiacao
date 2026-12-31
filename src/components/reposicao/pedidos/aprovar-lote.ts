@@ -174,7 +174,7 @@ const INCERTO = 'A conexão falhou no meio da aprovação: o pedido pode ter sid
 
 async function aprovarUm(p: PedidoRevisado, usuario: string): Promise<Pick<ResultadoDoLote, 'desfecho' | 'mensagem'>> {
   try {
-    const r = await aprovarEDisparar({ pedidoId: p.id, empresa: p.empresa, usuario, itensVistos: p.itensVistos, condicaoVista: { codigo: p.condicaoCodigo, origem: p.condicaoOrigem } });
+    const r = await aprovarEDisparar({ pedidoId: p.id, empresa: p.empresa, usuario, itensVistos: p.itensVistos, condicaoVista: { codigo: p.condicaoCodigo, origem: p.condicaoOrigem }, lote: true });
     if (r.incerto) return { desfecho: 'incerto', mensagem: INCERTO };
     if (!r.ok) return { desfecho: 'recusado', mensagem: r.mensagem };
     return { desfecho: r.tipo === 'success' ? 'aprovado' : 'aprovado_conferir', mensagem: r.mensagem };

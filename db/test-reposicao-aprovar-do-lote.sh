@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# PROVA — 20261230214406_reposicao_aprovar_pedido_do_lote.sql: o lote só aprova o status e a condição que a pessoa viu, com o pedido travado
-# (inclusive com outra conexão mudando o pedido no meio), registra a recusa uma vez e continua delegando a conferência dos itens.
+# PROVA — 20261231160000_reposicao_aprovar_pedido_com_condicao.sql (sobre a 20261230214406): as DUAS aprovações só aprovam a condição que a
+# pessoa viu e que segue ativa no catálogo, com o pedido travado (inclusive com outra conexão mudando o pedido no meio); o lote recusa
+# guardrail e o individual não. A recusa é registrada uma vez e a conferência dos itens continua.
 # Cada sabotagem roda uma por vez, com o controle verde ao lado. Schema da prod (snapshot).
 #
 # Rodar: bash db/test-reposicao-aprovar-do-lote.sh > log 2>&1; echo $?     (HARNESS_LC=C|pt_BR.UTF-8)
@@ -18,7 +19,7 @@ MIG_RETRY="$M/20261227200000_reposicao_sayerlack_portal_fechado.sql"
 MIG_PROMO="$M/20261226233000_preco_portal_item_sem_preco.sql"
 MIG_RECOMPRADA="$M/20261226040000_reposicao_bloqueio_item_em_envio.sql"
 MIG_TRILHA="$M/20261120120000_pedido_sugerido_evento_auditoria.sql"
-TOTAL_ESPERADO=27
+TOTAL_ESPERADO=45
 MIG_SITUACAO="$M/20261227233000_preco_portal_situacao_e_condicao.sql"
 
 # shellcheck disable=SC1091  # helper versionado ao lado
@@ -76,7 +77,12 @@ P -q -c "REVOKE ALL ON FUNCTION public.sayerlack_retry_orfaos() FROM PUBLIC, ano
 P -q --single-transaction -f "$MIG_CONFERIDO" >/dev/null
 MIG="$M/20261230214406_reposicao_aprovar_pedido_do_lote.sql"
 P -q --single-transaction -f "$MIG" >/dev/null
-P -q --single-transaction -f "$MIG" >/dev/null   # de novo: idempotente
+MIG2="$M/20261231160000_reposicao_aprovar_pedido_com_condicao.sql"
+aplica2() { # "aplicou" só com a saída zero do psql; senão, o motivo da PRE ou o erro como veio
+  if P -q --single-transaction -f "$MIG2" > "$TMPD/ap.log" 2>&1; then echo aplicou
+  else grep -oE 'PRE FALHOU: [a-z_]+ mudou' "$TMPD/ap.log" | head -1 || head -c 300 "$TMPD/ap.log"; fi; }
+P -q --single-transaction -f "$MIG2" >/dev/null
+P -q --single-transaction -f "$MIG2" >/dev/null   # de novo: idempotente
 sabota() { # $1 função | $2 trecho | $3 troca — o corpo vivo, trocado só ali
   P -Atc "SELECT pg_get_functiondef(p.oid) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.proname='$1'" > "$TMPD/bom.sql"
   python3 - "$TMPD/bom.sql" "$2" "$3" > "$TMPD/ruim.sql" <<'PY'
@@ -93,6 +99,7 @@ restaura() { P -q -f "$TMPD/bom.sql" >/dev/null; }
 MASTER=00000000-0000-0000-0000-0000000000a1; COMUM=00000000-0000-0000-0000-0000000000a2
 P -q -c "SET session_replication_role=replica; INSERT INTO auth.users (id) VALUES ('$MASTER'),('$COMUM'); INSERT INTO public.user_roles (user_id, role) VALUES ('$MASTER','master'),('$COMUM','employee');" >/dev/null
 ITENS="'[{\"id\":11,\"sku_codigo_omie\":\"820002\",\"qtde_final\":\"2\",\"fator_embalagem_portal\":null,\"preco_unitario\":\"10\"}]'::jsonb"
+P -q -c "INSERT INTO public.omie_condicao_pagamento_catalogo (empresa, codigo, descricao, num_parcelas, ativo) VALUES ('OBEN','030','30 dias',1,true),('OBEN','000','A vista',1,true),('OBEN','099','Fora de uso',1,false),('COLACOR','777','So na outra',1,true);" >/dev/null
 OUTRO="'[{\"id\":11,\"sku_codigo_omie\":\"820002\",\"qtde_final\":\"2\",\"fator_embalagem_portal\":null,\"preco_unitario\":\"9\"}]'::jsonb"
 pedido() { # $1 status | $2 condição | $3 origem (SQL)
   P -q >/dev/null <<SQL
@@ -108,9 +115,9 @@ estado() { P -Atc "SELECT '$1 | '||status||' | '||(SELECT count(*) FROM public.p
 aprova() { # $1 condição | $2 origem | $3 itens | $4 usuário | $5 número → "resposta | status | recusas registradas"
   local r; r="$(P -At -v VERBOSITY=sqlstate -c "SET request.jwt.claim.sub='${4:-$MASTER}'" -c "SET ROLE authenticated" \
     -c "SELECT CASE WHEN x->>'status'='ok' THEN 'aprovou' WHEN x->>'error' ~ 'guardrail' AND x->>'error' ~ 'sozinho' THEN 'guardrail'
-          WHEN x->>'error' ~ 'pagamento mudou' THEN 'condicao' WHEN x->>'error' ~ 'conferida ausente' THEN 'sem-condicao'
+          WHEN x->>'error' ~ 'pagamento mudou' THEN 'condicao' WHEN x->>'error' ~ 'conferida ausente' THEN 'sem-condicao' WHEN x->>'error' ~ 'mais ativa' THEN 'inativa'
           WHEN x->>'error' ~ 'os itens mudaram' THEN 'itens' WHEN x->>'error' ~ 'encontrado' THEN 'sumiu' WHEN x->>'error' ~ 'no estado' THEN 'estado' ELSE x::text END
-        FROM public.aprovar_pedido_do_lote(${5:-920},'prova@teste',${3:-$ITENS},$1,$2) x" 2>&1 | grep -vE '^SET$|: +01000$' | head -1 || true)"
+        FROM public.$FN(${5:-920},'prova@teste',${3:-$ITENS},$1,$2) x" 2>&1 | grep -vE '^SET$|: +01000$' | head -1 || true)"
   case "$r" in *42501*) r=42501 ;; esac
   estado "$r"
 }
@@ -130,6 +137,7 @@ SQL
   wait "$a"
 }
 V="'030'"; O="'padrao_fornecedor'"
+FN=aprovar_pedido_do_lote
 
 echo "== o que a pessoa viu é o que vale"
 pedido; eq A1 "igual ao resumo aprova" "$(aprova "$V" "$O")" "aprovou | aprovado_aguardando_disparo | 0"
@@ -148,22 +156,47 @@ pedido; eq C4 "sem número recusa, sem registro" "$(aprova "$V" "$O" "$ITENS" "$
 echo "== permissão"
 pedido bloqueado_guardrail; eq U1 "quem não é de compras não passa, nem descobre o status" "$(aprova "$V" "$O" "$ITENS" "$COMUM")" "42501 | bloqueado_guardrail | 0"
 eq U2 "anônimo não executa" "$(P -Atc "SELECT has_function_privilege('anon','public.aprovar_pedido_do_lote(bigint,text,jsonb,text,text)','EXECUTE')")" f
+echo "== condição que saiu do catálogo (lote)"
+pedido pendente_aprovacao "'099'"; eq L1 "inativa recusa" "$(aprova "'099'" "$O")" "inativa | pendente_aprovacao | 1"
+echo "== aprovação individual"
+FN=aprovar_pedido_com_condicao
+pedido; eq I1 "igual ao que a pessoa viu aprova" "$(aprova "$V" "$O")" "aprovou | aprovado_aguardando_disparo | 0"
+pedido bloqueado_guardrail; eq I2 "guardrail continua aprovável sozinho" "$(aprova "$V" "$O")" "aprovou | aprovado_aguardando_disparo | 0"
+pedido bloqueado_guardrail "'000'"; eq I3 "guardrail com outra condição recusa" "$(aprova "$V" "$O")" "condicao | bloqueado_guardrail | 1"
+pedido pendente_aprovacao "'099'"; eq I4 "inativa recusa" "$(aprova "'099'" "$O")" "inativa | pendente_aprovacao | 1"
+pedido pendente_aprovacao "'777'"; eq I5 "ativa só em outra empresa recusa" "$(aprova "'777'" "$O")" "inativa | pendente_aprovacao | 1"
+pedido pendente_aprovacao "'555'"; eq I6 "fora do catálogo recusa" "$(aprova "'555'" "$O")" "inativa | pendente_aprovacao | 1"
+pedido disparado "'099'"; eq I7 "já disparado responde o estado, não o catálogo" "$(aprova "'099'" "$O")" "estado | disparado | 1"
+pedido; eq I8 "item que mudou recusa, registrado uma vez só" "$(aprova "$V" "$O" "$OUTRO")" "itens | pendente_aprovacao | 1"
+pedido; eq I9 "quem não é de compras não passa" "$(aprova "$V" "$O" "$ITENS" "$COMUM")" "42501 | pendente_aprovacao | 0"
+eq I10 "anônimo não executa" "$(P -Atc "SELECT has_function_privilege('anon','public.aprovar_pedido_com_condicao(bigint,text,jsonb,text,text)','EXECUTE')")" f
+eq I11 "condição trocada durante a aprovação" "$(corrida "condicao_pagamento_codigo='000'")" "condicao | pendente_aprovacao | 1"
+FN=aprovar_pedido_do_lote
 echo "== outra conexão mudando o pedido no meio"
 eq R1 "condição trocada durante a aprovação" "$(corrida "condicao_pagamento_codigo='000'")" "condicao | pendente_aprovacao | 1"
 eq R2 "guardrail entrando durante a aprovação" "$(corrida "status='bloqueado_guardrail'")" "guardrail | bloqueado_guardrail | 1"
 
 echo "== sabotagens"
-F=aprovar_pedido_do_lote
-sabota $F "WHERE id = p_pedido_id FOR UPDATE" "WHERE id = p_pedido_id"
-eq S1 "sem a trava, aprova a condição que ninguém viu" "$(corrida "condicao_pagamento_codigo='000'")" "aprovou | aprovado_aguardando_disparo | 0"
-eq S2 "sem a trava, aprova o guardrail" "$(corrida "status='bloqueado_guardrail'")" "aprovou | aprovado_aguardando_disparo | 0"; restaura
-sabota $F "IF v_status = 'bloqueado_guardrail' THEN" "IF false THEN"; pedido bloqueado_guardrail; eq S3 "sem a regra do guardrail ele passa" "$(aprova "$V" "$O")" "aprovou | aprovado_aguardando_disparo | 0"; restaura
-sabota $F "v_codigo IS DISTINCT FROM p_condicao_codigo" "v_codigo <> p_condicao_codigo"; pedido pendente_aprovacao NULL; eq S4 "comparação cega a nulo aprova sem condição" "$(aprova "$V" "$O")" "aprovou | aprovado_aguardando_disparo | 0"; restaura
-sabota $F "v_codigo IS DISTINCT FROM p_condicao_codigo OR " ""; pedido pendente_aprovacao "'000'"; eq S5 "sem comparar o código aprova outra condição" "$(aprova "$V" "$O")" "aprovou | aprovado_aguardando_disparo | 0"; restaura
-sabota $F " OR v_origem IS DISTINCT FROM p_condicao_origem" ""; pedido pendente_aprovacao "'030'" "'default_a_vista'"; eq S6 "sem comparar a origem aprova outra escolha" "$(aprova "$V" "$O")" "aprovou | aprovado_aguardando_disparo | 0"; restaura
-sabota $F "NULLIF(btrim(p_condicao_codigo), '') IS NULL" "false"; pedido pendente_aprovacao NULL; eq S7 "sem exigir a condição aprova sem nenhuma" "$(aprova NULL "$O")" "aprovou | aprovado_aguardando_disparo | 0"; restaura
-sabota $F "IF auth.uid() IS NOT NULL AND NOT private.cap_compras_ler(auth.uid()) THEN" "IF false THEN"; pedido bloqueado_guardrail; eq S8 "sem o gate, quem não é de compras descobre o status" "$(aprova "$V" "$O" "$ITENS" "$COMUM")" "guardrail | bloqueado_guardrail | 0"; restaura
-sabota $F "PERFORM private.registrar_evento_pedido_sugerido(" "PERFORM concat("; pedido bloqueado_guardrail; eq S9 "sem a trilha a recusa some" "$(aprova "$V" "$O")" "guardrail | bloqueado_guardrail | 0"; restaura
+L=aprovar_pedido_do_lote; C=aprovar_pedido_com_condicao; TRAVA="WHERE id = p_pedido_id FOR UPDATE"; GATE="IF auth.uid() IS NOT NULL AND NOT private.cap_compras_ler(auth.uid()) THEN"
+PASSOU="aprovou | aprovado_aguardando_disparo | 0"
+sabota $L "$TRAVA" "WHERE id = p_pedido_id"; eq S1 "lote sem a trava aprova o guardrail" "$(corrida "status='bloqueado_guardrail'")" "$PASSOU"; restaura
+sabota $L "v_status IS DISTINCT FROM 'bloqueado_guardrail'" "true"; pedido bloqueado_guardrail; eq S2 "sem a regra do guardrail ele passa no lote" "$(aprova "$V" "$O")" "$PASSOU"; restaura
+sabota $L "$GATE" "IF false THEN"; pedido bloqueado_guardrail; eq S3 "lote sem o gate revela o status" "$(aprova "$V" "$O" "$ITENS" "$COMUM")" "guardrail | bloqueado_guardrail | 0"; restaura
+sabota $L "PERFORM private.registrar_evento_pedido_sugerido(" "PERFORM concat("; pedido bloqueado_guardrail; eq S4 "lote sem a trilha perde a recusa" "$(aprova "$V" "$O")" "guardrail | bloqueado_guardrail | 0"; restaura
+FN=$C
+sabota $C "$TRAVA" "WHERE id = p_pedido_id"; eq S5 "sem a trava aprova a condição que ninguém viu" "$(corrida "condicao_pagamento_codigo='000'")" "$PASSOU"; restaura
+sabota $C "v_codigo IS DISTINCT FROM p_condicao_codigo OR " ""; pedido pendente_aprovacao "'000'"; eq S6 "sem comparar o código aprova outra condição" "$(aprova "$V" "$O")" "$PASSOU"; restaura
+sabota $C " OR v_origem IS DISTINCT FROM p_condicao_origem" ""; pedido pendente_aprovacao "'030'" "'default_a_vista'"; eq S7 "sem comparar a origem aprova outra escolha" "$(aprova "$V" "$O")" "$PASSOU"; restaura
+sabota $C " AND c.ativo)" ")"; pedido pendente_aprovacao "'099'"; eq S8 "sem exigir ativa aprova a que saiu de uso" "$(aprova "'099'" "$O")" "$PASSOU"; restaura
+sabota $C "c.empresa = v_empresa AND " ""; pedido pendente_aprovacao "'777'"; eq S9 "sem a empresa aprova a condição da outra" "$(aprova "'777'" "$O")" "$PASSOU"; restaura
+sabota $C "IN ('pendente_aprovacao', 'bloqueado_guardrail')" "= 'pendente_aprovacao'"; pedido bloqueado_guardrail "'000'"; eq S10 "guardrail fora da regra aprova outra condição" "$(aprova "$V" "$O")" "$PASSOU"; restaura
+sabota $C "$GATE" "IF false THEN"; pedido pendente_aprovacao "'000'"; eq S11 "sem o gate, quem não é de compras descobre a condição" "$(aprova "$V" "$O" "$ITENS" "$COMUM")" "condicao | pendente_aprovacao | 0"; restaura
+sabota $C "PERFORM private.registrar_evento_pedido_sugerido(" "PERFORM concat("; pedido pendente_aprovacao "'000'"; eq S12 "sem a trilha a recusa some" "$(aprova "$V" "$O")" "condicao | pendente_aprovacao | 0"; restaura
+echo "== a migration não apaga correção que o repositório não conhece"
+sabota $L "sozinho" "sozinho!"; eq M1 "corpo desconhecido aborta" "$(aplica2)" "PRE FALHOU: aprovar_pedido_do_lote mudou"; restaura
+sabota $C "e escolha outra" "e escolha outra!"; eq M2 "o mesmo na função nova" "$(aplica2)" "PRE FALHOU: aprovar_pedido_com_condicao mudou"; restaura
+eq M3 "corpo conhecido reaplica" "$(aplica2)" "aplicou"
+FN=$L
 echo "== controle depois de restaurar"
 pedido; eq K1 "igual ao resumo aprova" "$(aprova "$V" "$O")" "aprovou | aprovado_aguardando_disparo | 0"
 eq K2 "condição trocada durante a aprovação" "$(corrida "condicao_pagamento_codigo='000'")" "condicao | pendente_aprovacao | 1"

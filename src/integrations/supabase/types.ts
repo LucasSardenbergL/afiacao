@@ -32001,6 +32001,16 @@ export type Database = {
         }
         Returns: Json
       }
+      aprovar_pedido_com_condicao: {
+        Args: {
+          p_condicao_codigo: string
+          p_condicao_origem: string
+          p_itens_vistos: Json
+          p_pedido_id: number
+          p_usuario: string
+        }
+        Returns: Json
+      }
       aprovar_pedido_conferido: {
         Args: { p_itens_vistos: Json; p_pedido_id: number; p_usuario: string }
         Returns: Json
