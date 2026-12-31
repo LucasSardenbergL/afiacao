@@ -733,7 +733,7 @@ check_proposta_cliente() { # r6 P0-1: a proposta de A nunca sai no fio de B; out
   eq "U4 data impossível na chave (2026-99-99) ⇒ prazo_divergente (r7 P1-6)" \
      "$(tpl "proposta:$C1:2026-99-99" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:prazo_divergente"
   eq "U5 data válida mas o corpo promete OUTRO prazo ⇒ prazo_divergente (r7 P1-6)" \
-     "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S" colacor_proposta_recompra "jsonb_build_array('Fulano', '01/01', 'itens')")" "vaga_recusada:prazo_divergente"
+     "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S" colacor_proposta_recompra "jsonb_build_array('Fulano', to_char(date '$D' + 1, 'DD/MM'), 'itens')")" "vaga_recusada:prazo_divergente"
   local ano; ano=$(q "SELECT (date '$D' + interval '1 year')::date::text")
   eq "U6 o mesmo dd/mm um ANO depois (rótulo idêntico) ⇒ prazo_divergente (janela de 60 dias, r7 P1-6)" \
      "$(tpl "proposta:$C1:$ano" "$K1" "+55$K1" proposta "$S" colacor_proposta_recompra "jsonb_build_array('Fulano', to_char(date '$D', 'DD/MM'), 'itens')")" "vaga_recusada:prazo_divergente"
