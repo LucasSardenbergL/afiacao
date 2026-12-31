@@ -88,7 +88,7 @@ cenarios() {
   wbr v3 553799990001 PARAR
   eq "P2 PARAR no bruto ⇒ vetado" "$(veto "$K1" "$PROP")" "parada_sem_fato"
   prop "P3a"; reg v4 553799990001 PARAR >/dev/null
-  eq "P3 PARAR registrado ⇒ vetado" "$(veto "$K1" "$PROP")" "sem_consentimento_ofertas"
+  eq "P3 PARAR registrado ⇒ vetado" "$(veto "$K1" "$PROP")" "opt_out"
   prop "P4a"; q "UPDATE public.whatsapp_conversations SET customer_user_id = '$C1', opt_in_status = 'opt_out' WHERE phone_key = '$K3'" >/dev/null
   eq "P4 opt_out em outro telefone do cliente ⇒ vetado" "$(veto "$K1" "$PROP")" "opt_out_cliente"
   prop "P5a"; q "INSERT INTO public.whatsapp_consentimento_revogacoes (finalidade, phone_key, evento_em, origem, registrado_por, motivo, customer_user_id)
@@ -106,7 +106,11 @@ cenarios() {
   q "UPDATE public.sales_orders SET status = 'cancelado' WHERE omie_pedido_id = 901" >/dev/null
   eq "S2 o pedido deixou de estar faturado ⇒ vetado" "$(veto "$K2" "$st")" "pedido_sem_cliente"
   q "UPDATE public.sales_orders SET status = 'faturado' WHERE omie_pedido_id = 901" >/dev/null; reg v5 553799990002 PARAR >/dev/null
-  eq "S3 PARAR registrado ⇒ vetado" "$(veto "$K2" "$st")" "sem_consentimento_status"
+  eq "S3 PARAR registrado ⇒ vetado" "$(veto "$K2" "$st")" "opt_out"
+  base; st="$(stp 902)"; tpl "$st" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido >/dev/null
+  q "INSERT INTO public.whatsapp_consentimento_revogacoes (finalidade, phone_key, evento_em, origem, registrado_por, motivo)
+     VALUES ('status_pedido', '$K2', now(), 'staff', '$S', 'pediu por telefone')" >/dev/null
+  eq "S4 parada registrada pelo atendimento ⇒ vetado" "$(veto "$K2" "$st")" "sem_consentimento_status"
   base; q "INSERT INTO public.whatsapp_template_sends (conversation_id, phone_e164, dedupe_key, status, origem, body_params) VALUES ($(conv "$K1"), '+55$K1', 'm1', 'queued', 'manual', '[]')" >/dev/null
   eq "M1 manual, nada mudou ⇒ livre" "$(veto "$K1" m1)" "livre"
   reg v6 553799990001 PARAR >/dev/null
@@ -145,10 +149,16 @@ alheio "$VET" "IF p_envio IS NULL THEN
     RETURN COALESCE(public.whatsapp_reserva_gate_destino(v_chave, p_conversa, NULL, true), 'livre');" "IF p_envio IS NULL THEN
     RETURN COALESCE(public.whatsapp_reserva_gate_destino(v_chave, p_conversa, NULL, false), 'livre');"
 sabota "H2 texto livre só com a pendência, sem opt_out" "L3|L4|L9"
-alheio "$VET" "RETURN COALESCE(public.whatsapp_reserva_veto_final('ofertas', p_conversa, v_chave, v_cli, false, pg_catalog.clock_timestamp()), 'livre');" "RETURN COALESCE(public.whatsapp_reserva_gate_destino(v_chave, p_conversa, NULL, true), 'livre');"
-sabota "H3 proposta só com o gate da linha (sem aceite nem veto do cliente)" "P3|P4|P5|P6"
-alheio "$VET" "RETURN COALESCE(public.whatsapp_reserva_veto_final('status_pedido', p_conversa, v_chave, v_cli, false, pg_catalog.clock_timestamp()), 'livre');" "RETURN 'livre';"
-sabota "H4 aviso de pedido sem veto" "S3"
+alheio "$VET" "public.whatsapp_reserva_veto_final('ofertas', p_conversa, v_chave, v_cli, false, pg_catalog.clock_timestamp()), 'livre');" "'livre');"
+sabota "H3 proposta só com o gate da linha (sem aceite nem veto do cliente)" "P4|P5|P6"
+alheio "$VET" "public.whatsapp_reserva_veto_final('status_pedido', p_conversa, v_chave, v_cli, false, pg_catalog.clock_timestamp()), 'livre');" "'livre');"
+sabota "H4 aviso de pedido sem o aceite" "S4"
+alheio "$VET" "public.whatsapp_reserva_gate_destino(v_chave, p_conversa, v_cli, true),
+                    public.whatsapp_reserva_veto_final('ofertas'" "public.whatsapp_reserva_veto_final('ofertas'"
+sabota "H9 proposta: PARAR sairia como falta de aceite" "P3"
+alheio "$VET" "public.whatsapp_reserva_gate_destino(v_chave, p_conversa, v_cli, true),
+                    public.whatsapp_reserva_veto_final('status_pedido'" "public.whatsapp_reserva_veto_final('status_pedido'"
+sabota "H10 aviso: PARAR sairia como falta de aceite" "S3"
 alheio "$VET" "IF v_cli IS NULL OR v_chave IS NULL THEN RETURN 'pedido_sem_cliente'; END IF;" "IF v_cli IS NULL THEN RETURN 'livre'; END IF;"
 sabota "H5 pedido que mudou passaria" "S2"
 alheio "$VET" "AND t.conversation_id = p_conversa" ""

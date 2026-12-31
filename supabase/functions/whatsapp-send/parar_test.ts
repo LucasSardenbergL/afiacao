@@ -12,7 +12,8 @@ const VETO = "/rest/v1/rpc/whatsapp_envio_veto";
 async function enviar(cenario: { status: string; bloqueios: Response; veto?: Response; respeitaSinal?: boolean }) {
   h.limpar();
   let filtro = "";
-  h.responderForaDoGate((r) => {
+  let vetoCorpo = "";
+  h.responderForaDoGate(async (r) => {
     const { pathname, searchParams, host } = new URL(r.url);
     if (pathname === "/rest/v1/whatsapp_conversations" && r.method === "GET") {
       if (searchParams.has("phone_key")) {
@@ -22,6 +23,7 @@ async function enviar(cenario: { status: string; bloqueios: Response; veto?: Res
       return json({ phone_e164: "+5537999990000", phone_key: "37999990000", opt_in_status: cenario.status, last_inbound_at: new Date().toISOString() });
     }
     if (pathname === VETO) {
+      vetoCorpo = await r.text();
       if (cenario.respeitaSinal) r.signal.throwIfAborted();
       return cenario.veto ?? json("livre");
     }
@@ -35,7 +37,7 @@ async function enviar(cenario: { status: string; bloqueios: Response; veto?: Res
   }));
   const rotas = h.chamadasForaDoGate().map((c) => new URL(c.url).pathname);
   const aoProvedor = h.chamadasForaDoGate().filter((c) => !new URL(c.url).host.includes("supabase")).length;
-  return { status: r.status, corpo: await r.json(), aoProvedor, filtro, rotas };
+  return { status: r.status, corpo: await r.json(), aoProvedor, filtro, rotas, vetoCorpo };
 }
 const t = (name: string, fn: () => Promise<void>) => Deno.test({ name, fn, sanitizeOps: false, sanitizeResources: false });
 
@@ -84,14 +86,15 @@ for (const [nome, veto] of [
 t("o veto é a última ida ao banco antes do provedor", async () => {
   const r = await enviar({ status: "opt_in", bloqueios: json([]) });
   igual(r.rotas.slice(r.rotas.indexOf("/messages") - 1, r.rotas.indexOf("/messages") + 1).join(), `${VETO},/messages`, "ordem");
+  igual(r.vetoCorpo, '{"p_conversa":"c1"}', "a conversa conferida é a do envio");
 });
-t("banco mudo: a conferência do veto tem prazo de 5 s ⇒ 500 e nada vai ao provedor", async () => {
+t("banco mudo: a conferência do veto tem prazo de 3 s ⇒ 500 e nada vai ao provedor", async () => {
   const real = AbortSignal.timeout;
   const prazos: number[] = [];
   AbortSignal.timeout = (ms: number) => { prazos.push(ms); return AbortSignal.abort(new DOMException("Signal timed out.", "TimeoutError")); };
   try {
     const r = await enviar({ status: "opt_in", bloqueios: json([]), respeitaSinal: true });
-    igual([prazos.join(), r.status, r.corpo.error, r.aoProvedor].join(), "5000,500,falha ao conferir opt-out,0", "prazo");
+    igual([prazos.join(), r.status, r.corpo.error, r.aoProvedor].join(), "3000,500,falha ao conferir opt-out,0", "prazo");
   } finally {
     AbortSignal.timeout = real;
   }

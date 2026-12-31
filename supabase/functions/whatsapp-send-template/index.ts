@@ -209,6 +209,16 @@ Deno.serve(async (req) => {
   // transação só, idempotência pela dedupe_key + retry só de recusa PROVADA (compare-and-set em
   // 'failed' com retry_seguro) + teto diário. Antes eram 3 idas separadas, e dois retries
   // concorrentes postavam o mesmo template pago DUAS vezes. Uma reserva autoriza UM POST.
+  // Sondagem do veto ANTES de reservar: com o banco sem responder a ele (ou a migration não aplicada), cada reserva seria
+  // desfeita gastando 1 unidade do teto diário, e o motor seguiria para o próximo cliente. Só conta o "não conferido":
+  // quem veta aqui é a reserva, com o motivo dela.
+  const sondagem = await conferirVetoParar(
+    supabase.rpc("whatsapp_envio_veto", { p_conversa: conv.id }).abortSignal(AbortSignal.timeout(PRAZO_VETO_MS)),
+  );
+  if (sondagem.decisao === "nao_conferido") {
+    console.error("[whatsapp-send-template] PARAR não conferido, nada reservado", sondagem.erro);
+    return falhaAntesDaReserva("falha ao conferir PARAR");
+  }
   // Dia de SP ANTES da reserva: se virar até o POST, a proposta de ontem não sai hoje (virada.ts).
   const diaAutorizado = diaDaAutorizacao(origem);
   const { data: resv, error: resvErr } = await supabase.rpc("whatsapp_template_reservar", {
@@ -292,7 +302,7 @@ Deno.serve(async (req) => {
   };
 
   // PARAR que chegou DEPOIS da reserva: o banco reaplica a esta linha os vetos da própria reserva (opt_out, pendência do
-  // inbound, aceite). Reduz a janela, não a zera: um PARAR gravado depois desta resposta ainda cruza com o POST.
+  // inbound, aceite). Reduz a janela, não a zera: um PARAR confirmado depois da foto desta consulta ainda cruza com o POST.
   const veto = await conferirVetoParar(
     supabase.rpc("whatsapp_envio_veto", { p_conversa: conv.id, p_envio: sendId }).abortSignal(AbortSignal.timeout(PRAZO_VETO_MS)),
   );
@@ -301,8 +311,13 @@ Deno.serve(async (req) => {
     return await recusarSemPostar("parar_nao_conferido", "PARAR não conferido",
       "não deu para conferir se o cliente pediu PARAR — nada foi enviado; tente de novo em instantes");
   }
-  // sem detail: a tela já tem um texto para cada motivo da reserva
-  if (veto.decisao === "vetado") return await recusarSemPostar(veto.motivo, veto.motivo);
+  if (veto.decisao === "vetado") {
+    // A reserva tinha o aceite e ele deixou de valer agora: o texto da tela ("registre a autorização") mandaria registrar
+    // o aceite de quem pode ter acabado de pedir PARAR. Os outros motivos já têm o texto certo na tela.
+    return await recusarSemPostar(veto.motivo, veto.motivo, veto.motivo.startsWith("sem_consentimento")
+      ? "a autorização do cliente deixou de valer durante o envio — ele pode ter pedido PARAR; nada foi enviado. Confira com ele antes de registrar outra"
+      : undefined);
+  }
 
   // A reserva reconferiu o dia DENTRO da transação, mas a resposta (dela ou do veto) pode chegar depois da meia-noite
   // de SP. Conferência local, sem IO: fica por último.

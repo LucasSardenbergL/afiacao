@@ -73,7 +73,7 @@ Deno.serve(async (req) => {
 
   const to = (conv as { phone_e164: string }).phone_e164.replace(/\D/g, "");
   // Um PARAR recebido cujo registro falhou ainda não virou opt_out, mas o banco já o conhece como pendência. Fica
-  // colado no POST. O que chegar depois desta resposta ainda pode cruzar com a mensagem (janela residual).
+  // colado no POST. O que for confirmado depois da foto desta consulta ainda pode cruzar com a mensagem (janela residual).
   const veto = await conferirVetoParar(
     supabase.rpc("whatsapp_envio_veto", { p_conversa: conversationId }).abortSignal(AbortSignal.timeout(PRAZO_VETO_MS)),
   );

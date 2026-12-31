@@ -7,6 +7,7 @@
 -- whatsapp_envio_veto: a única porta das edges. Não traz regra nova, só reaplica as da reserva no snapshot de agora:
 --   sem p_envio (texto livre): whatsapp_reserva_gate_destino com opt_out — o mesmo que a origem 'manual' da reserva;
 --   com p_envio (template já reservado): o mesmo ramo da reserva para a origem da linha.
+-- STABLE: vale a foto do INÍCIO da consulta. Um PARAR confirmado depois dela não é visto (janela residual).
 -- Devolve 'livre' (evidência positiva: NULL ou erro nunca autorizam) ou o motivo. Só lê; não trava nem grava nada.
 -- Não recria nenhuma função existente. Ordem: esta migration ANTES das duas edges (sem ela, elas não enviam nada).
 -- Prova: db/test-whatsapp-envio-veto.sh (PG17, C e pt_BR, com falsificação).
@@ -22,7 +23,7 @@ BEGIN
     IF to_regprocedure(f) IS NULL THEN RAISE EXCEPTION 'PRE FALHOU: % ausente', f; END IF;
   END LOOP;
   SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.whatsapp_envio_veto(uuid,uuid)');
-  IF v_md5 IS NOT NULL AND v_md5 <> '2fcc0a7b0e1ebc7c7bd79f12bf633808' THEN
+  IF v_md5 IS NOT NULL AND v_md5 <> 'ae846f1c7df6b2520065d2df374f1b5a' THEN
     RAISE EXCEPTION 'PRE FALHOU: corpo alheio em public.whatsapp_envio_veto (md5 %) — conciliar antes', v_md5;
   END IF;
 END
@@ -51,12 +52,15 @@ BEGIN
     -- o cliente é o da dedupe, que a reserva validou contra a conversa: se a conversa mudou de cliente, é conversa_divergente
     v_cli := pg_catalog.substring(v_envio.dedupe_key, '^proposta:([0-9a-f-]{36}):')::uuid;
     IF v_cli IS NULL OR v_chave IS NULL THEN RETURN 'conversa_sem_cliente'; END IF;
-    -- p_motor = false: chave, janela e tier do motor foram decididos na reserva; aqui só o que o cliente pode ter mudado
-    RETURN COALESCE(public.whatsapp_reserva_veto_final('ofertas', p_conversa, v_chave, v_cli, false, pg_catalog.clock_timestamp()), 'livre');
+    -- o gate vem na frente só pela ORDEM do motivo: no veto final a falta de aceite precede o opt_out, e a tela mandaria
+    -- registrar a autorização de quem acabou de pedir PARAR. p_motor = false: chave, janela e tier do motor foram decididos na reserva; aqui só o que o cliente pode ter mudado
+    RETURN COALESCE(public.whatsapp_reserva_gate_destino(v_chave, p_conversa, v_cli, true),
+                    public.whatsapp_reserva_veto_final('ofertas', p_conversa, v_chave, v_cli, false, pg_catalog.clock_timestamp()), 'livre');
   ELSIF v_envio.origem = 'status_pedido' THEN
     v_cli := public.whatsapp_reserva_pedido_cliente(v_envio.dedupe_key, v_envio.body_params);
     IF v_cli IS NULL OR v_chave IS NULL THEN RETURN 'pedido_sem_cliente'; END IF;
-    RETURN COALESCE(public.whatsapp_reserva_veto_final('status_pedido', p_conversa, v_chave, v_cli, false, pg_catalog.clock_timestamp()), 'livre');
+    RETURN COALESCE(public.whatsapp_reserva_gate_destino(v_chave, p_conversa, v_cli, true),
+                    public.whatsapp_reserva_veto_final('status_pedido', p_conversa, v_chave, v_cli, false, pg_catalog.clock_timestamp()), 'livre');
   END IF;
   RETURN COALESCE(public.whatsapp_reserva_gate_destino(v_chave, p_conversa, NULL, true), 'livre');
 END
@@ -70,7 +74,7 @@ DO $pos$
 DECLARE v oid := to_regprocedure('public.whatsapp_envio_veto(uuid,uuid)');
 BEGIN
   IF (SELECT md5(p.prosrc) || '|' || p.prosecdef::text || '|' || p.provolatile::text FROM pg_catalog.pg_proc p WHERE p.oid = v)
-     IS DISTINCT FROM '2fcc0a7b0e1ebc7c7bd79f12bf633808|true|s' THEN
+     IS DISTINCT FROM 'ae846f1c7df6b2520065d2df374f1b5a|true|s' THEN
     RAISE EXCEPTION 'PÓS FALHOU: corpo/SECURITY/volatilidade de whatsapp_envio_veto';
   END IF;
   IF has_function_privilege('anon', v, 'EXECUTE') OR has_function_privilege('authenticated', v, 'EXECUTE')

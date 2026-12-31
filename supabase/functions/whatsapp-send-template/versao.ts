@@ -38,8 +38,9 @@ export const respostaSonda = criarRespostaSonda("whatsapp-send-template");
 // 404; reserva presa só é declarada depois de reler a linha.
 // v1.11 (2026-12-24, revisão do Fable) — o POST ao provedor tem limite de 15 s; vencido, é send_incerto (nunca reenvia).
 // v1.12 (2026-12-31, revisão retroativa do Codex) — o PARAR é reconferido no banco colado no POST (whatsapp_envio_veto,
-// migration 20261231220000): vetado ou não conferido (5 s) ⇒ nada sai, a reserva volta com retry_seguro e a resposta é
-// 409 vaga_recusada com o motivo. Sem a migration, a edge não envia nada.
+// migration 20261231220000): vetado ou não conferido (3 s) ⇒ nada sai, a reserva volta com retry_seguro e a resposta é
+// 409 vaga_recusada com o motivo. Sondado também antes da reserva: veto fora do
+// ar (ou migration não aplicada) ⇒ 500 nada_reservado, sem gastar o teto diário.
 export const VERSAO = "v1.12-parar-colado-no-post";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
