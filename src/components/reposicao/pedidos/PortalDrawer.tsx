@@ -159,7 +159,7 @@ export function PortalDrawer({
 
   if (!pedido) return null;
   const status = (pedido.status_envio_portal ?? 'nao_aplicavel') as StatusEnvioPortal;
-  const acao = decidirAcaoPortal(status);
+  const acao = decidirAcaoPortal(status, !!pedido.portal_protocolo && !!pedido.disparo_claim_em);
   // Saída do pedido recusado em DEFINITIVO: cancelar + o ciclo regrava (ver `podeCancelarPorRecusaDefinitiva`).
   // Sem gate de admin de propósito — quem fica sem caminho é o COMPRADOR, e "Forçar reenvio" (o único botão
   // que existia aqui) repete a mesma recusa. Convive com o reenvio: nos motivos de CADASTRO

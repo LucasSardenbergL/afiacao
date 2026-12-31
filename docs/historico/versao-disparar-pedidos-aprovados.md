@@ -136,3 +136,12 @@ reenvio automático; quem dispara na segunda é o founder. Também somado em `na
 `falha_envio` com `disparo_claim_em`: o Omie tem o PO ⇒ registra; nega ⇒ encerra a pendência (`disparo_encerrado_sem_po`); sem
 veredito ⇒ nada muda (`disparo_sem_desfecho`). Nunca chama `IncluirPedCompra`.
 ```
+
+Ainda na v1.29, da 3ª revisão do Codex (2026-12-30), antes do deploy:
+
+- **A conferência apagava o aviso ao fornecedor.** Gravava `resposta_canal` só pelo id. Um re-disparo concorrente que já tivesse registrado
+  o PO e avisado o fornecedor perdia essa prova, e a tela mandava avisar de novo. Agora grava só se `disparo_claim_em` ainda é o que ela leu;
+  zero linhas com o mesmo PO na releitura conta como registrado.
+- **"Re-disparar não duplica" era falso com o portal divergente.** Protocolo + disparo pendente + `erro_retentavel` (ex.: depois de "Forçar
+  reenvio") abria outro envio à fábrica. O protocolo prova que ela já tem o pedido: a edge fecha o estado (`sucesso_portal`, condicional ao
+  estado lido), porque sem isso o reenvio automático mandaria mais tarde, e segue só para o Omie. O drawer não oferece "Forçar reenvio" nesse caso.

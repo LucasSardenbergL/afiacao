@@ -635,11 +635,13 @@ async function iniciarEnvioPortalSayerlack(
   pedidoId: number,
 ): Promise<PortalDispatchResult> {
   // Já enviado em execução anterior?
-  const { data: pre } = await db
+  const { data: pre, error: preErr } = await db
     .from("pedido_compra_sugerido")
-    .select("status_envio_portal, portal_protocolo, portal_erro")
+    .select("status_envio_portal, portal_protocolo, portal_erro, disparo_claim_em")
     .eq("id", pedidoId)
     .maybeSingle();
+  // Sem a linha não se sabe se a fábrica já tem o pedido: não envia.
+  if (preErr || !pre) throw new Error(`não reli o pedido antes do portal (${preErr?.message ?? "linha ausente"})`);
   const statusPortalAtual: string = pre?.status_envio_portal ?? "";
   if (
     (statusPortalAtual === "enviado_portal" || statusPortalAtual === "sucesso_portal") &&
@@ -677,6 +679,26 @@ async function iniciarEnvioPortalSayerlack(
   if (statusPortalAtual === "enviando_portal") {
     console.warn(`[disparar-pedidos] Pedido ${pedidoId}: já enviando_portal — não re-enfileirado`);
     return { state: "em_voo" };
+  }
+
+  // Protocolo + disparo ao Omie sem desfecho: a fábrica JÁ tem o pedido (o disparo ao Omie só começa depois do protocolo). O
+  // estado divergiu depois (ex.: "Forçar reenvio"), e enviar de novo seria outra encomenda. Fecha o estado do portal, senão o
+  // reenvio automático mandaria mais tarde, e segue só para o Omie. Condicional: se outro mexeu no meio, não envia nem registra.
+  if (pre.portal_protocolo && pre.disparo_claim_em) {
+    const fecho = db.from("pedido_compra_sugerido")
+      .update({ status_envio_portal: "sucesso_portal", portal_erro: null, portal_proximo_retry_em: null })
+      .eq("id", pedidoId)
+      .eq("portal_protocolo", pre.portal_protocolo);
+    const { data: fechou, error: fechoErr } = await (pre.status_envio_portal == null
+      ? fecho.is("status_envio_portal", null)
+      : fecho.eq("status_envio_portal", pre.status_envio_portal)
+    ).select("id");
+    if (fechoErr || (fechou?.length ?? 0) === 0) {
+      console.warn(`[disparar-pedidos] Pedido ${pedidoId}: protocolo ${pre.portal_protocolo} com estado '${statusPortalAtual}' não fechado (${fechoErr?.message ?? "a linha mudou"}) — nada enviado`);
+      return { state: "nao_reservado" };
+    }
+    console.warn(`[disparar-pedidos] Pedido ${pedidoId}: estado '${statusPortalAtual}' com protocolo ${pre.portal_protocolo} e disparo pendente — não reenviado à fábrica, só registro no Omie`);
+    return { state: "already_sent", protocolo: String(pre.portal_protocolo) };
   }
 
   // Portal fora do ar (sábado 12h → segunda 6h, SP): não toca na linha — nem pré-claim, nem
@@ -1067,6 +1089,9 @@ async function conciliarCanceladoNoPortalPorConsulta(
       atualizado_em: new Date().toISOString(),
     },
     existente.id,
+    // Só sobre a pendência LIDA: enquanto a consulta andava, um re-disparo pode ter registrado este mesmo PO e avisado o
+    // fornecedor. Gravar por cima apagaria a prova do aviso, e a tela mandaria avisar outra vez.
+    pendenteDesde,
   );
   result.omie_id = existente.id;
   result.omie_numero = existente.numero;
@@ -1105,7 +1130,8 @@ async function conciliarCanceladoNoPortalPorConsulta(
  *    que gravaria `falha_envio` por cima de uma compra que existe. Este helper NUNCA lança: ele
  *    releva a dúvida relendo a linha e devolve o veredito para o chamador decidir.
  *
- * O `WHERE` é só `id` (incondicional), e isso é desenho: os identificadores do Omie são fato
+ * O `WHERE` de quem CRIOU o PO é só `id` (incondicional), e isso é desenho (quem só consultou passa `soSeClaimFor`: zero linhas
+ * com o mesmo PO já gravado conta como registrado, sem tocar no que o outro gravou): os identificadores do Omie são fato
  * consumado e têm de entrar mesmo que algo tenha mudado. O claim é limpo aqui — e SÓ aqui — porque
  * é este o ponto em que a compra passa a estar registrada e o próprio `status` já veta cancelamento.
  */
@@ -1114,14 +1140,12 @@ async function persistirDesfechoDoOmie(
   pedidoId: number,
   campos: Record<string, unknown>,
   omieId: string,
+  soSeClaimFor: string | null = null,
 ): Promise<{ persistido: boolean; detalhe: string }> {
   const patch = { ...campos, disparo_claim_em: null, disparo_claim_por: null };
   try {
-    const { data, error } = await db
-      .from("pedido_compra_sugerido")
-      .update(patch)
-      .eq("id", pedidoId)
-      .select("id");
+    const gravacao = db.from("pedido_compra_sugerido").update(patch).eq("id", pedidoId);
+    const { data, error } = await (soSeClaimFor === null ? gravacao : gravacao.eq("disparo_claim_em", soSeClaimFor)).select("id");
     if (!error && (data?.length ?? 0) > 0) return { persistido: true, detalhe: "ok" };
 
     const motivo = error
