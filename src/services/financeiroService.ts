@@ -130,6 +130,10 @@ export interface FinDRE {
     confianca?: { nivel: 'alta' | 'media' | 'baixa'; motivos: string[]; pct_mapeado_valor: number; fallback_pct: number };
     imposto_teorico?: Record<string, number | null> | null;
     delta_imposto_pct?: number | null;
+    /** v1.38 — lançado × esperado do período que a guia PAGA (presumido: trimestre anterior; Simples: mês anterior). */
+    conferencia_imposto?: { imposto: string; periodo: string; esperado: number | null; lancado: number | null; delta_pct: number | null; situacao: string };
+    /** v1.38 — entradas do extrato em categoria de venda sem título: FORA da receita, origem a confirmar. */
+    extrato?: { receita_sem_titulo?: { qtd: number; valor: number } };
     config_tributaria_completa?: boolean;
     // DRE fase 2
     fora_dre?: { saidas: number; entradas: number; por_codigo: Record<string, { saidas: number; entradas: number }>; composicao_pendente: boolean; motivo: string | null };
