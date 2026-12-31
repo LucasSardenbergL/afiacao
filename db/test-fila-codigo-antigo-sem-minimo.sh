@@ -24,7 +24,7 @@ MIG_TRAVAS="$M/20261223210000_oportunidade_travas_embalagem_e_prazo.sql"
 MIG_RETRY="$M/20261224235500_reposicao_falha_recomprada_saidas.sql"
 MIG_PILOTO="$M/20261206180000_tint_politica_wp_pre_piloto.sql"
 MOT=gerar_pedidos_sugeridos_ciclo
-TOTAL_ESPERADO=19
+TOTAL_ESPERADO=22
 
 # shellcheck disable=SC1091  # helper versionado ao lado
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -133,6 +133,10 @@ subst() { # pares antigo:novo:status
 teto() { # $1 demanda diária do 830006 ('' = sem teto)
   P -q -c "UPDATE public.sku_parametros SET classe_forcada = CASE WHEN '$1' <> '' THEN 'C' END, demanda_media_diaria = NULLIF('$1','')::numeric WHERE sku_codigo_omie=830006" >/dev/null
 }
+rastro() { # qtde_final/qtde_sem_teto/teto aplicado do que foi sugerido, e o log de teto desse ciclo
+  P -Atc "SELECT trim_scale(qtde_final)||'/'||trim_scale(qtde_sem_teto)||'/'||teto_cobertura_aplicado FROM public.pedido_compra_item WHERE pedido_id<>700" | tr '\n' ' '
+  P -Atc "SELECT COALESCE((SELECT trim_scale(qtde_sem_teto)||'>'||trim_scale(qtde_final) FROM public.reposicao_teto_cobertura_log WHERE run_id=(SELECT run_id FROM public.reposicao_motor_run ORDER BY criado_em DESC LIMIT 1)),'-')"
+}
 AP=aprovado_aguardando_disparo; S1=830005:830006:aplicada
 caso() {
   case "$1" in
@@ -197,6 +201,8 @@ eq D1 "falta 12, 6 na fila: compra 6" "$(caso C5)" "6x6"
 eq D2 "a fila cobre a falta: não compra" "$(caso N1)" "nada"
 eq D3 "teto 12, 2 em estoque e 6 na fila: compra 4" "$(caso T1)" "6x4"
 eq D4 "teto abaixo do ponto: repõe só até o ponto, contando a fila" "$(caso T3)" "6x2"
+eq D5 "o rastro do teto mede só o corte do teto: 4 de 6" "$(caso T1 >/dev/null; rastro)" "4/6/true 6>4"
+eq D6 "sem teto a fila não vira corte de teto" "$(caso C5 >/dev/null; rastro)" "6/6/false -"
 eq I1 "com mínimo, grupo, WP, despachado, vendido, sem fila e teto sem fila: nada muda" "$(lista "$IGUAIS")" "$ANTES"
 eq I2 "e a lista mede valores de verdade" "$(caso F1) $(caso N2) $(caso N3) $(caso N4) $(caso N5) $(caso T2) $(caso T4)" "1x4 6x12 6x12 6x12 6x12 6x10 6x8"
 
@@ -223,6 +229,8 @@ sabota "b0.demanda_diaria_linha - b0.estoque_efetivo - b0.fila_codigo_antigo)" "
 eq S4 "teto sem a fila" "$(caso T1) $(caso C5)" "6x6 6x6"
 sabota "ceil(b0.ponto_pedido - b0.estoque_efetivo - b0.fila_codigo_antigo)" "ceil(b0.ponto_pedido - b0.estoque_efetivo)"
 eq S5 "piso de serviço sem a fila" "$(caso T3) $(caso C5)" "6x6 6x6"
+sabota "ELSE ceil(b.falta_com_minimo / COALESCE(b.conv_ancora, 1))" "ELSE ceil((b.estoque_maximo - b.estoque_efetivo) / COALESCE(b.conv_ancora, 1))"
+eq S7 "o rastro sem a fila vira corte de teto falso" "$(caso C5 >/dev/null; rastro)" "6/12/true 12>6"
 so_funcao "$MIG" "$MOT" > "$TMPD/f.sql"; P -q -f "$TMPD/f.sql" >/dev/null
 eq S6 "controle: restaurado" "$(caso C5) $(caso N1) $(caso T1) $(caso T3)" "6x6 nada 6x4 6x2"
 P -q -c "GRANT EXECUTE ON FUNCTION public.$MOT(text,date) TO anon" >/dev/null

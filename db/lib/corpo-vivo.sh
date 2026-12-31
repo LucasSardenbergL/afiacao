@@ -247,7 +247,7 @@ CV_PREDECESSORAS=(
 #   · 20261228030000 (reposição · o mínimo forçado desconta a fila) recria a MESMA função; a PRE exige o corpo da
 #     20261227200000 (md5 de2e4a5b…), que está FORA (acima). Prova: db/test-minimo-forcado-fila.sh, 50 asserts.
 #   · 20261231210000 (reposição · a fila do código antigo abate também sem mínimo) recria a MESMA função; a PRE exige o corpo
-#     da 20261228030000 (md5 e5a69d08…), que está FORA (acima). Prova: db/test-fila-codigo-antigo-sem-minimo.sh, 19 asserts.
+#     da 20261228030000 (md5 e5a69d08…), que está FORA (acima). Prova: db/test-fila-codigo-antigo-sem-minimo.sh, 22 asserts.
 CV_FORA=(
   "20261111100000_radar_acompanhamento_pacote_g.sql"
   "20261111134000_radar_posse_pacote_l.sql"

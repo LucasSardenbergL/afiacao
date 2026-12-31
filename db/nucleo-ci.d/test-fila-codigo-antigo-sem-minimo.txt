@@ -1,2 +1,2 @@
 # A fila feita pelo código substituído abate também do item sem mínimo forçado: motor real, a brecha antes e as sabotagens.
-db/test-fila-codigo-antigo-sem-minimo.sh 19
+db/test-fila-codigo-antigo-sem-minimo.sh 22
