@@ -32005,6 +32005,16 @@ export type Database = {
         Args: { p_itens_vistos: Json; p_pedido_id: number; p_usuario: string }
         Returns: Json
       }
+      aprovar_pedido_do_lote: {
+        Args: {
+          p_condicao_codigo: string
+          p_condicao_origem: string
+          p_itens_vistos: Json
+          p_pedido_id: number
+          p_usuario: string
+        }
+        Returns: Json
+      }
       aprovar_pedido_sugerido:
         | { Args: { p_pedido_id: number; p_usuario: string }; Returns: Json }
         | {

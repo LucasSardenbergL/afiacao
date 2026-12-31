@@ -131,6 +131,11 @@ export const AUTHZ_FUNCOES_FECHADAS: Record<string, FuncaoFechada> = {
     permitido: PORTA_GATE,
     motivo: 'confere os itens vistos na tela e aprova o pedido de compra; gate private.cap_compras_ler',
   },
+  'public.aprovar_pedido_do_lote': {
+    fechadaPor: '20261230214406_reposicao_aprovar_pedido_do_lote.sql',
+    permitido: PORTA_GATE,
+    motivo: 'confere status e condição com o pedido travado e delega a aprovar_pedido_conferido; gate private.cap_compras_ler',
+  },
   // 2026-09-06 — as 2 primitivas do SELO DE APROVAÇÃO do pedido Sayerlack (M1, #2187).
   // `authenticated` alcança DE PROPÓSITO: quem aprova é o comprador logado, e o gate no corpo é
   // `private.cap_compras_ler`. O que esta Parte E protege aqui é o `anon` — a migration nasce

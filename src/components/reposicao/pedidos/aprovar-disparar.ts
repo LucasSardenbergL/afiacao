@@ -6,7 +6,7 @@
 // e ESPERAVAM o cron de corte (o operador achava que tinha disparado; o pedido ficava parado).
 //
 // Sequência:
-//   1. RPC aprovar_pedido_conferido (compara os itens vistos com os do pedido, flip de status + carimbo de quem aprovou).
+//   1. RPC aprovar_pedido_conferido, ou aprovar_pedido_do_lote quando vem do lote (compara os itens vistos com os do pedido, flip de status + carimbo de quem aprovou).
 //   2. Se a aprovação falha (erro de transporte OU { error } no jsonb de retorno) → curto-circuito,
 //      NÃO dispara, retorna erro.
 //   3. Invoca a edge disparar-pedidos-aprovados { empresa, pedido_id }.
@@ -29,6 +29,8 @@ export interface AprovarDispararParams {
   usuario: string;
   /** O que a pessoa viu na tela, já com os ajustes dela. O servidor recusa se o pedido mudou. */
   itensVistos: ItemVisto[];
+  /** Só o lote: a condição do resumo. Com ela o servidor também recusa se a condição mudou ou o pedido caiu em guardrail. */
+  condicaoVista?: { codigo: string | null; origem: string | null };
 }
 
 export type ItemVisto = {
@@ -99,15 +101,18 @@ export function mensagemRecusaAprovacao(erro: string): string {
 const ERRO_DO_BANCO = /^([0-9A-Z]{5}|PGRST\d+)$/;
 
 export async function aprovarEDisparar(
-  { pedidoId, empresa, usuario, itensVistos }: AprovarDispararParams,
+  { pedidoId, empresa, usuario, itensVistos, condicaoVista }: AprovarDispararParams,
   client: AprovarDispararClient = defaultClient,
 ): Promise<AprovarDispararResult> {
   // 1. Aprovação (flip de status). Falha aqui = não dispara.
-  const { data: rpcData, error: rpcError } = await client.rpc('aprovar_pedido_conferido', {
-    p_pedido_id: pedidoId,
-    p_usuario: usuario,
-    p_itens_vistos: itensVistos,
-  });
+  const base = { p_pedido_id: pedidoId, p_usuario: usuario, p_itens_vistos: itensVistos };
+  const { data: rpcData, error: rpcError } = condicaoVista
+    ? await client.rpc('aprovar_pedido_do_lote', {
+        ...base,
+        p_condicao_codigo: condicaoVista.codigo ?? '', // vazio = ausente: o servidor recusa
+        p_condicao_origem: condicaoVista.origem as string, // o tipo gerado não aceita nulo; a função aceita e compara
+      })
+    : await client.rpc('aprovar_pedido_conferido', base);
   if (rpcError) {
     logger.error('Erro ao aprovar pedido (RPC)', { error: rpcError, pedidoId });
     // SQLSTATE ou PGRST* = o banco respondeu e desfez a transação. Outro `code` (gateway) ou nenhum: a resposta se perdeu.

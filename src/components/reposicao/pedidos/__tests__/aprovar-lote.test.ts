@@ -1,27 +1,7 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
-const banco = vi.hoisted(() => ({ releitura: new Map<number, unknown>() }));
-vi.mock('@/integrations/supabase/client', () => ({
-  supabase: {
-    rpc: vi.fn(),
-    functions: { invoke: vi.fn() },
-    from: () => {
-      let id = 0;
-      const c = {
-        select: () => c,
-        eq: (_: string, v: number) => {
-          id = v;
-          return c;
-        },
-        maybeSingle: () => {
-          const r = banco.releitura.get(id);
-          return r instanceof Error ? Promise.resolve({ data: null, error: r }) : Promise.resolve({ data: r ?? null, error: null });
-        },
-      };
-      return c;
-    },
-  },
-}));
+// Sem `from`: aprovar não relê nada, quem confere é o servidor.
+vi.mock('@/integrations/supabase/client', () => ({ supabase: { rpc: vi.fn(), functions: { invoke: vi.fn() } } }));
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
 
 import { supabase } from '@/integrations/supabase/client';
@@ -51,7 +31,6 @@ const aprovados = () => rpc.mock.calls.map((c) => (c[1] as { p_pedido_id: number
 beforeEach(() => {
   rpc.mockReset().mockResolvedValue({ data: { status: 'ok' }, error: null });
   invoke.mockReset().mockResolvedValue({ data: { disparados: 1 }, error: null });
-  banco.releitura = new Map([1, 2, 3].map((n) => [n, pedido(n)]));
 });
 const opcoes = { usuario: 'a@b.c', continuar: () => true };
 
@@ -133,31 +112,23 @@ describe('aprovarLote', () => {
     expect(r.map((x) => x.desfecho)).toEqual(['aprovado_conferir', 'aprovado_conferir', 'aprovado_conferir']);
   });
 
-  it('id que sumiu entre o resumo e a aprovação: recusado sem chamar o servidor', async () => {
-    banco.releitura.delete(2);
-    const r = await aprovarLote(tresPedidos(), opcoes);
-    expect(r[1]).toMatchObject({ desfecho: 'recusado', mensagem: expect.stringMatching(/não existe mais/) });
-    expect(aprovados()).toEqual([1, 3]);
+  it('manda ao servidor a condição e a origem do resumo, pela função do lote', async () => {
+    const semOrigem = revisar({ pedidos: [pedido(1, { condicao_origem: null })] });
+    await aprovarLote([...tresPedidos().slice(1, 2), semOrigem], opcoes);
+    expect(rpc.mock.calls.map((c) => c[0])).toEqual(['aprovar_pedido_do_lote', 'aprovar_pedido_do_lote']);
+    expect(rpc.mock.calls[0][1]).toMatchObject({ p_pedido_id: 2, p_usuario: 'a@b.c', p_condicao_codigo: '030', p_condicao_origem: 'padrao_fornecedor' });
+    expect(rpc.mock.calls[1][1]).toMatchObject({ p_pedido_id: 1, p_condicao_origem: null });
   });
 
   it.each([
-    ['virou guardrail (o servidor aceitaria)', { status: 'bloqueado_guardrail' }, /guardrail/],
-    ['trocou a condição', { condicao_pagamento_codigo: '000' }, /condição de pagamento mudou/],
-    ['trocou quem escolheu', { condicao_origem: 'default_a_vista' }, /condição de pagamento mudou/],
-  ])('%s depois do resumo: recusado', async (_n, over, motivo) => {
-    banco.releitura.set(1, pedido(1, over));
+    ['sumiu', 'pedido não encontrado', /não existe mais/],
+    ['virou guardrail', 'pedido bloqueado por guardrail: abra e aprove este pedido sozinho', /guardrail: abra e aprove este pedido sozinho/],
+    ['trocou a condição', 'a condição de pagamento mudou depois do resumo: revise de novo', /condição de pagamento mudou/],
+  ])('%s depois do resumo: recusado, com o motivo, sem disparar', async (_n, error, motivo) => {
+    rpc.mockResolvedValueOnce({ data: { error }, error: null });
     const r = await aprovarLote(tresPedidos().slice(0, 1), opcoes);
-    expect(r[0].desfecho).toBe('recusado');
-    expect(r[0].mensagem).toMatch(motivo);
-    expect(rpc).not.toHaveBeenCalled();
-  });
-
-  it('releitura com erro: não aprova', async () => {
-    banco.releitura.set(1, new Error('rede'));
-    const r = await aprovarLote(tresPedidos().slice(0, 1), opcoes);
-    expect(r[0].desfecho).toBe('recusado');
-    expect(r[0].mensagem).toMatch(/Não consegui reler/);
-    expect(rpc).not.toHaveBeenCalled();
+    expect(r[0]).toMatchObject({ desfecho: 'recusado', mensagem: expect.stringMatching(motivo) });
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it('resposta perdida é "incerto"; erro com código do banco é recusa certa', async () => {
