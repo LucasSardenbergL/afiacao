@@ -185,13 +185,13 @@ Deno.test("o veto é conferido DEPOIS da reserva e é a última ida ao banco ant
 for (const origem of ["proposta", "status_pedido", "manual", "rota"]) {
   for (const motivo of ["opt_out", "opt_out_cliente", "parada_sem_fato", "parada_sem_telefone", "sem_consentimento_ofertas"]) {
     Deno.test(`${origem}: ${motivo} entre a reserva e o POST ⇒ nada sai e a reserva volta com retry_seguro`, async () => {
-      const r = await rodar({ origem, rotas: { [VETO]: () => ({ corpo: motivo }) } });
+      const r = await rodar({ origem, rotas: { [VETO]: (n) => ({ corpo: n === 1 ? "livre" : motivo }) } });
       igual([r.status, r.corpo.error, r.corpo.motivo, r.corpo.reserva_liberada, r.corpo.nada_reservado],
-        [409, "vaga_recusada", motivo, true, undefined], "resposta");
+        [409, motivo === "opt_out" ? "opt_out" : "vaga_recusada", motivo, true, undefined], "resposta");
       if (motivo.startsWith("sem_consentimento")) {
         // o texto da tela para este motivo manda registrar a autorização: errado para quem pode ter acabado de pedir PARAR
         igual(/pode ter pedido PARAR/.test(r.corpo.detail), true, `detail: ${r.corpo.detail}`);
-      } else igual(r.corpo.detail, undefined, "sem detail: a tela usa o texto dela para o motivo");
+      } else if (motivo !== "opt_out") igual(r.corpo.detail, undefined, "sem detail: a tela usa o texto dela para o motivo");
       igual(r.de(PROVEDOR).length, 0, "nenhum POST ao provedor");
       const fim = r.de(FINALIZA);
       igual(fim.map((s) => s.corpo), [{ status: "failed", retry_seguro: true, erro: `nao_enviado: ${motivo} entre a reserva e o POST` }], "finalização");
@@ -212,15 +212,30 @@ for (const [nome, resposta] of [
 ] as Array<[string, Resposta]>) {
   Deno.test(`veto não conferido (${nome}) ⇒ nada sai, reserva liberada, com log`, async () => {
     const r = await rodar({ rotas: { [VETO]: (n) => n === 1 ? { corpo: "livre" } : resposta } });
-    igual([r.status, r.corpo.error, r.corpo.motivo, r.corpo.reserva_liberada], [409, "vaga_recusada", "parar_nao_conferido", true], "resposta");
-    igual(/nada foi enviado/.test(r.corpo.detail), true, `detail: ${r.corpo.detail}`);
+    igual([r.status, r.corpo.error, r.corpo.motivo, r.corpo.reserva_liberada], [500, "falha ao conferir PARAR", undefined, undefined], "resposta");
+    igual(r.corpo.nada_reservado, true, "reserva desfeita: o motor conta a falha e o aviso tenta de novo");
     igual([r.de(PROVEDOR).length, r.de(FINALIZA).length], [0, 1], "sem POST, liberada");
     igual(r.logs.some((l) => l.includes("PARAR não conferido")), true, `log: ${JSON.stringify(r.logs)}`);
   });
 }
 
+Deno.test("não conferido e a reserva NÃO confirmada como desfeita ⇒ nunca afirma nada_reservado", async () => {
+  for (const linha of [
+    { status: "queued", retry_seguro: false, tentativa_id: TOKEN }, // presa
+    { status: "sent", retry_seguro: false, tentativa_id: OPERADOR }, // outra tentativa reivindicou e já enviou
+  ]) {
+    const r = await rodar({ rotas: { [VETO]: (n) => n === 1 ? { corpo: "livre" } : FALHA, [FINALIZA]: () => ({ corpo: [] }), [LINHA_ENVIO]: () => ({ corpo: [linha] }) } });
+    igual([r.status, r.corpo.error, r.corpo.motivo, r.corpo.nada_reservado, r.de(PROVEDOR).length], [409, "vaga_recusada", "parar_nao_conferido", undefined, 0], JSON.stringify(linha));
+  }
+});
+
+Deno.test("PARAR visto na sondagem ⇒ 409 opt_out sem reservar (a reserva diria 'falta de aceite')", async () => {
+  const r = await rodar({ rotas: { [VETO]: () => ({ corpo: "opt_out" }) } });
+  igual([r.status, r.corpo.error, r.de(RESERVA).length, r.de(PROVEDOR).length], [409, "opt_out", 0, 0], "resposta");
+});
+
 Deno.test("veto com a liberação falhando sempre ⇒ recusa, e a resposta DIZ que a reserva ficou presa", async () => {
-  const r = await rodar({ rotas: { [VETO]: () => ({ corpo: "opt_out" }), [FINALIZA]: () => FALHA } });
+  const r = await rodar({ rotas: { [VETO]: (n) => ({ corpo: n === 1 ? "livre" : "opt_out" }), [FINALIZA]: () => FALHA } });
   igual([r.status, r.corpo.motivo, r.corpo.reserva_liberada, r.de(FINALIZA).length, r.de(PROVEDOR).length], [409, "opt_out", false, 2, 0], "resposta");
   igual(/reserva ficou presa/.test(r.corpo.detail), true, `detail: ${r.corpo.detail}`);
   igual(r.logs.some((l) => l.includes("reserva presa") && l.includes(SEND)), true, "log com o id da linha");
@@ -249,7 +264,7 @@ Deno.test("banco mudo no veto DEPOIS da reserva: vence o prazo e a reserva é li
   AbortSignal.timeout = (ms: number) => ++n === 2 ? AbortSignal.abort(new DOMException("Signal timed out.", "TimeoutError")) : real.call(AbortSignal, ms);
   try {
     const r = await rodar({ respeitaSinal: true, sinalEm: VETO });
-    igual([r.status, r.corpo.motivo, r.corpo.reserva_liberada, r.de(RESERVA).length, r.de(PROVEDOR).length], [409, "parar_nao_conferido", true, 1, 0], "resposta");
+    igual([r.status, r.corpo.nada_reservado, r.de(FINALIZA).length, r.de(RESERVA).length, r.de(PROVEDOR).length], [500, true, 1, 1, 0], "resposta");
   } finally { AbortSignal.timeout = real; }
 });
 
