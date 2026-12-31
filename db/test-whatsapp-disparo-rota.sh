@@ -303,7 +303,7 @@ P -q -1 -f "$MIG_CALENDARIO" > "$SAB/cal.log" 2>&1 || { bad "A0g migration do ca
 ok "A0g migration do calendário no 1-toque aplica sobre a do rótulo (TRAVA + PRE + corpo + PÓS)"
 if P -q -1 -f "$MIG_CALENDARIO" > "$SAB/cal2.log" 2>&1; then ok "A0h re-aplicação da migration do calendário idempotente"
 else bad "A0h re-aplicação do calendário falhou: $(head -c 600 "$SAB/cal2.log")"; fi
-eq "A0i ACL: só service_role executa a reserva" \
+eq "A0i ACL: service_role executa a reserva; anon e authenticated não" \
    "$(q "SELECT string_agg(r || '=' || has_function_privilege(r, 'public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', 'EXECUTE'), ',') FROM unnest(ARRAY['anon','authenticated','service_role']) r")" \
    "anon=false,authenticated=false,service_role=true"
 
@@ -1490,6 +1490,9 @@ check_calendario_manual() { # a MESMA regra de semEntregaAmanha (route-schedule.
   eq "CAL9 sábado com rota semanal INATIVA ⇒ sem_entrega" "$(tplp "$sab")" "vaga_recusada:sem_entrega"
   base; agenda_prod; q "INSERT INTO public.route_schedule (weekday, city) VALUES (6, 'FORMIGA')" >/dev/null; feriado "$sab"
   eq "CAL10 sábado com rota ativa, mas cancelado ⇒ sem_entrega" "$(tplp "$sab")" "vaga_recusada:sem_entrega"
+  # o rótulo que a tela manda de verdade (formatarPrazoEntrega): 'amanhã (dd/mm)'; o controle sem feriado é o AM3
+  base; feriado "$D"
+  eq "CAL16 rótulo 'amanhã (dd/mm)' em feriado ⇒ sem_entrega" "$(tpla "$D")/$(sends)" "vaga_recusada:sem_entrega/0"
 }
 check_calendario_reenvio() { # reenvio de recusa provada: o calendário vale também no retry, e a recusa desfaz o claim
   local qua linha; qua=$(prox 3)
@@ -1501,6 +1504,8 @@ check_calendario_reenvio() { # reenvio de recusa provada: o calendário vale tam
      "$(tplp "$qua")/$(q "$linha")/$(teto_hoje)" "vaga_recusada:sem_entrega/failed|true|recusa meta/1"
   q "DELETE FROM public.route_calendar_override" >/dev/null
   eq "CAL12 controle: sem o feriado, o MESMO reenvio passa na mesma linha" "$(tplp "$qua")/$(sends)/$(q "$linha")" "reservado/1/queued|false|-"
+  base; agenda_prod; feriado "$qua"
+  eq "CAL17 controle: o PRIMEIRO envio em feriado recusa (a SB98 só pode derrubar o reenvio)" "$(tplp "$qua")/$(sends)" "vaga_recusada:sem_entrega/0"
 }
 check_calendario_motor() { # o ramo do motor não muda: os motivos dele, não o novo
   base; resv "$C1" >/dev/null
@@ -2052,7 +2057,7 @@ PY
   derruba
   P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1
 }
-# EXIGE=<rótulo>: o assert nomeado TEM de estar entre os vermelhos (senão o check caiu por outro motivo)
+# EXIGE=<rótulo>: o assert nomeado (rótulo INTEIRO: CAL1 não casa CAL10) TEM de estar entre os vermelhos
 sabota() { # rótulo check velho novo [velho2 novo2] — o 2º par é para camada que só cai com as DUAS peças
   local rot="$1" chk="$2"
   espelho "$3" "$4"
@@ -2071,7 +2076,7 @@ PY
   local f0=$FAIL p0=$PASS; VERMELHOS=""; QUIETO=1; "$chk"; QUIETO=0
   if [ "$FAIL" -gt "$f0" ]; then
     case "$VERMELHOS|" in
-      *"|${EXIGE:-}"*) echo "  ✅ $rot: $chk ficou VERMELHO em ${VERMELHOS#|}"; FAIL=$f0; PASS=$p0; SABS=$((SABS+1));;
+      *"|${EXIGE:+$EXIGE|}"*) echo "  ✅ $rot: $chk ficou VERMELHO em ${VERMELHOS#|}"; FAIL=$f0; PASS=$p0; SABS=$((SABS+1));;
       *) echo "  ❌ $rot: vermelho em ${VERMELHOS#|}, mas não em $EXIGE"; FAIL=$((f0+1)); PASS=$p0;;
     esac
   else echo "  ❌ $rot: $chk continuou VERDE (camada redundante ou inalcançada)"; FAIL=$((f0+1)); PASS=$p0; fi
@@ -2685,11 +2690,14 @@ EXIGE=CAL8 sabota "SB97 sábado recusa mesmo com rota ativa" check_calendario_ma
 " "                                  AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM public.route_schedule WHERE false) s
 "
 EXIGE=CAL11 sabota "SB98 reenvio sem o calendário" check_calendario_reenvio "               CASE WHEN NOT v_motor
-                         AND (EXISTS" "               CASE WHEN NOT v_motor AND NOT EXISTS (SELECT 1 FROM public.whatsapp_template_sends z WHERE z.id = v_id AND z.reservado_em IS NOT NULL)
+                         AND (EXISTS" "               CASE WHEN NOT v_motor AND NOT EXISTS (SELECT 1 FROM public.whatsapp_template_sends z WHERE z.id = v_id AND z.created_at < pg_catalog.now())
                          AND (EXISTS"
 EXIGE=CAL15 sabota "SB99 calendário lido ANTES das travas" check_calendario_espera "          -- Codex r7 P1-4 / r10 P1-6: trava telefone → cliente; o atendimento pode" "          SELECT count(*) INTO v_n FROM public.route_calendar_override o WHERE o.data = v_data AND o.cancela_rota;
           -- Codex r7 P1-4 / r10 P1-6: trava telefone → cliente; o atendimento pode" "(EXISTS (SELECT 1 FROM public.route_calendar_override o
                                        WHERE o.data = v_data AND o.cancela_rota IS TRUE)" "(v_n > 0"
+EXIGE=CAL16 sabota "SB101 calendário dispensado para o rótulo 'amanhã'" check_calendario_manual "               CASE WHEN NOT v_motor
+                         AND (EXISTS" "               CASE WHEN NOT v_motor AND p_body_params ->> 1 NOT LIKE 'amanh%'
+                         AND (EXISTS"
 EXIGE=CAL13 sabota "SB100 motor recusado por 'sem_entrega' em todo dia" check_calendario_motor "               CASE WHEN NOT v_motor
                          AND (EXISTS" "               CASE WHEN v_motor OR NOT v_motor
                          AND (EXISTS"

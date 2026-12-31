@@ -490,7 +490,7 @@ $function$;
 REVOKE ALL ON FUNCTION public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid) TO service_role;
 
--- PÓS: corpo novo vivo, SECURITY DEFINER com o search_path fechado e ACL fechado (só service_role executa)
+-- PÓS: corpo novo vivo, SECURITY DEFINER com o search_path fechado e ACL fechado (PUBLIC, anon e authenticated sem EXECUTE; service_role com)
 DO $pos$
 DECLARE v_oid regprocedure := to_regprocedure('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)');
 BEGIN
