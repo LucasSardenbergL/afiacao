@@ -637,11 +637,15 @@ async function iniciarEnvioPortalSayerlack(
   // Já enviado em execução anterior?
   const { data: pre, error: preErr } = await db
     .from("pedido_compra_sugerido")
-    .select("status_envio_portal, portal_protocolo, portal_erro, disparo_claim_em")
+    .select("status_envio_portal, portal_protocolo, portal_erro")
     .eq("id", pedidoId)
     .maybeSingle();
   // Sem a linha não se sabe se a fábrica já tem o pedido: não envia.
-  if (preErr || !pre) throw new Error(`não reli o pedido antes do portal (${preErr?.message ?? "linha ausente"})`);
+  // E não lança: o tratamento de falha gravaria a linha e renovaria `atualizado_em`, o relógio do watchdog.
+  if (preErr || !pre) {
+    console.warn(`[disparar-pedidos] Pedido ${pedidoId}: não reli antes do portal (${preErr?.message ?? "linha ausente"}) — nada enviado`);
+    return { state: "nao_reservado" };
+  }
   const statusPortalAtual: string = pre?.status_envio_portal ?? "";
   if (
     (statusPortalAtual === "enviado_portal" || statusPortalAtual === "sucesso_portal") &&
@@ -681,10 +685,11 @@ async function iniciarEnvioPortalSayerlack(
     return { state: "em_voo" };
   }
 
-  // Protocolo + disparo ao Omie sem desfecho: a fábrica JÁ tem o pedido (o disparo ao Omie só começa depois do protocolo). O
-  // estado divergiu depois (ex.: "Forçar reenvio"), e enviar de novo seria outra encomenda. Fecha o estado do portal, senão o
-  // reenvio automático mandaria mais tarde, e segue só para o Omie. Condicional: se outro mexeu no meio, não envia nem registra.
-  if (pre.portal_protocolo && pre.disparo_claim_em) {
+  // Protocolo preenchido: a fábrica JÁ tem o pedido, com qualquer estado do portal (ele diverge, ex.: "Forçar reenvio"), e enviar de
+  // novo seria outra encomenda. NÃO depende de `disparo_claim_em`: a conferência no Omie limpa essa marca no meio de um re-disparo.
+  // Fecha o estado, senão o reenvio automático mandaria mais tarde, e segue só para o Omie, onde o claim recusa o já disparado e o
+  // cancelado no portal. Condicional: se outro mexeu no meio, não envia nem registra.
+  if (pre.portal_protocolo) {
     const fecho = db.from("pedido_compra_sugerido")
       .update({ status_envio_portal: "sucesso_portal", portal_erro: null, portal_proximo_retry_em: null })
       .eq("id", pedidoId)
@@ -697,7 +702,7 @@ async function iniciarEnvioPortalSayerlack(
       console.warn(`[disparar-pedidos] Pedido ${pedidoId}: protocolo ${pre.portal_protocolo} com estado '${statusPortalAtual}' não fechado (${fechoErr?.message ?? "a linha mudou"}) — nada enviado`);
       return { state: "nao_reservado" };
     }
-    console.warn(`[disparar-pedidos] Pedido ${pedidoId}: estado '${statusPortalAtual}' com protocolo ${pre.portal_protocolo} e disparo pendente — não reenviado à fábrica, só registro no Omie`);
+    console.warn(`[disparar-pedidos] Pedido ${pedidoId}: estado '${statusPortalAtual}' com protocolo ${pre.portal_protocolo} — não reenviado à fábrica, só registro no Omie`);
     return { state: "already_sent", protocolo: String(pre.portal_protocolo) };
   }
 
@@ -1102,6 +1107,7 @@ async function conciliarCanceladoNoPortalPorConsulta(
     return result;
   }
   result.status_final = "disparado";
+  result.disparo_sem_desfecho = false;
   result.erro = causa === "recomprado"
     ? `ATENÇÃO: o PO ${existente.numero || existente.id} já existia no Omie e foi registrado agora, mas os itens também estão ` +
       `no pedido ${listarPedidos(result.pedidos_novos ?? [])} — os dois juntos são compra em dobro: cancele ou ajuste um deles.`
@@ -1286,6 +1292,8 @@ async function processarPedido(
 
   // Protocolo cuja trava de PO manual já rodou neste processamento (a.0b) — a d.2 não relê o mesmo.
   let protocoloJaConferido: string | null = null;
+  /** A pendência que ESTE run reivindicou: a reconciliação por duplicata só grava se ela ainda for a mesma. */
+  let pendenteDesde: string | null = null;
   try {
     // a.0 Onda 5A: cancelado no portal + pendência de disparo aberta ⇒ conciliação SÓ por consulta, ANTES das
     // validações de CRIAÇÃO (produto desativado, itens, pagamento) — elas valem para criar compra, não para descobrir
@@ -1615,6 +1623,7 @@ async function processarPedido(
     // ainda dá para desistir de graça, porque a chamada abaixo cria compra REAL (inclusive em
     // dry_run, que só troca cObs/cObsInt e grava `disparado_simulado`).
     const claim = await reivindicarDisparo(db, pedido.id, origemRun);
+    pendenteDesde = claim.desde;
     if (!claim.claimed) {
       if ((claim.bloqueio === "cancelado_no_portal" || claim.bloqueio === "alterado_no_portal") && claim.pendente_desde) {
         console.warn(`[disparar-pedidos] Pedido ${pedido.id}: ${claim.motivo} — pendência aberta: conciliação SÓ por consulta.`);
@@ -1755,6 +1764,8 @@ async function processarPedido(
             atualizado_em: new Date().toISOString(),
           },
           existente.id,
+          // Quem criou o PO pode já ter registrado e avisado o fornecedor: gravar por cima apagaria essa prova.
+          pendenteDesde,
         );
         result.omie_id = existente.id;
         result.omie_numero = existente.numero;

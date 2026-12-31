@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 vi.mock('@/integrations/supabase/client', () => ({ supabase: { rpc: vi.fn(), from: vi.fn() } }));
 
 import { supabase } from '@/integrations/supabase/client';
-import { lerRecompradas, textoRecomprado } from '../falha-recomprada';
+import { aprovadoSemDesfecho, lerRecompradas, textoRecomprado } from '../falha-recomprada';
 import { acaoLinhaAtencao, interpretarRespostaDisparo, particionarAtencao } from '../shared';
 import { rejeitarPedidos } from '../rejeitar-pedido';
 import { PedidoRow } from '../PedidoRow';
@@ -185,6 +185,12 @@ describe('na tela', () => {
     const base = { status: 'falha_envio', status_envio_portal: null, resposta_canal: { gate: 'minimo_faturamento' } };
     const r = particionarAtencao([{ ...base, disparo_claim_em: CLAIM }, { ...base, disparo_claim_em: null }]);
     expect([r.vermelha.length, r.abaixoMinimo.length, r.vermelha[0].disparo_claim_em]).toEqual([1, 1, CLAIM]);
+  });
+  it('aprovado com disparo aberto há mais de 15 min é interrompido; há pouco, é run em andamento', () => {
+    const agora = Date.parse('2026-12-30T12:00:00Z');
+    const p = (min: number, status = 'aprovado_aguardando_disparo') => ({ status, disparo_claim_em: new Date(agora - min * 60_000).toISOString() });
+    expect([p(16), p(14), p(16, 'disparado')].map((x) => aprovadoSemDesfecho(x, agora))).toEqual([true, false, false]);
+    expect(aprovadoSemDesfecho({ status: 'aprovado_aguardando_disparo', disparo_claim_em: null }, agora)).toBe(false);
   });
   it('com protocolo do portal: avisa, e a saída é só re-disparar', () => {
     linha({ p: ped({ disparo_claim_em: CLAIM, portal_protocolo: '123' }), onDisparar: vi.fn(), onConferir: vi.fn() });

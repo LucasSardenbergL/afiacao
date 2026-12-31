@@ -45,6 +45,9 @@ Deno.test("abre envio novo: nao_aplicavel, pendente, erro_retentavel, null", () 
 Deno.test("NÃO abre envio novo: protocolo em mãos, conciliação, em voo", () => {
   eq(abririaEnvioNovoAoPortal("sucesso_portal", "123"), false, "sucesso com protocolo");
   eq(abririaEnvioNovoAoPortal("enviado_portal", "123"), false, "enviado com protocolo");
+  for (const st of ["erro_retentavel", "falha_envio_portal", "pendente_envio_portal", null]) {
+    eq(abririaEnvioNovoAoPortal(st, "123"), false, `${st} com protocolo: a fábrica já tem`);
+  }
   eq(abririaEnvioNovoAoPortal("aceito_portal_sem_protocolo", null), false, "aceito sem protocolo");
   eq(abririaEnvioNovoAoPortal("indeterminado_requer_conciliacao", null), false, "indeterminado");
   eq(abririaEnvioNovoAoPortal("enviando_portal", null), false, "em voo");

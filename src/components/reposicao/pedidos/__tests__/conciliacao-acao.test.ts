@@ -20,7 +20,7 @@ describe('decidirAcaoPortal (Fase 3 · 3b)', () => {
     expect(decidirAcaoPortal('erro_nao_retentavel').kind).toBe('reenviar');
   });
 
-  it('fábrica já tem o pedido (protocolo + disparo pendente) → não oferece reenvio; conciliar segue', () => {
+  it('fábrica já tem o pedido (protocolo) → não oferece reenvio; conciliar segue', () => {
     for (const s of ['erro_retentavel', 'falha_envio_portal', 'erro_nao_retentavel'] as const) {
       expect(decidirAcaoPortal(s, true).kind).toBe('nenhuma');
     }

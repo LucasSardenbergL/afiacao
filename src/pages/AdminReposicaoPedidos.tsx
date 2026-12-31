@@ -50,8 +50,8 @@ import { CancelarModal } from '@/components/reposicao/pedidos/CancelarModal';
 import { PortalDrawer } from '@/components/reposicao/pedidos/PortalDrawer';
 import { CiclosAnteriores } from '@/components/reposicao/pedidos/CiclosAnteriores';
 import { OverrideMinimoButton } from '@/components/reposicao/pedidos/OverrideMinimoButton';
-import { acaoLinhaAtencao, particionarAtencao } from '@/components/reposicao/pedidos/shared';
-import { semDesfecho, useFalhasRecompradas } from '@/components/reposicao/pedidos/falha-recomprada';
+import { acaoLinhaAtencao, particionarAtencao, pedidoPrecisaAtencao } from '@/components/reposicao/pedidos/shared';
+import { aprovadoSemDesfecho, semDesfecho, useFalhasRecompradas } from '@/components/reposicao/pedidos/falha-recomprada';
 import { AvisoRecomprado, AvisoSemDesfecho } from '@/components/reposicao/pedidos/AvisoRecomprado';
 import { AvisarFornecedorCard } from '@/components/reposicao/pedidos/AvisarFornecedorCard';
 import { AbaixoMinimoCard } from '@/components/reposicao/pedidos/AbaixoMinimoCard';
@@ -325,7 +325,7 @@ export default function AdminReposicaoPedidos() {
             .select('*')
             .eq('empresa', EMPRESA)
             .or(
-              'status.eq.falha_envio,status_envio_portal.in.(aceito_portal_sem_protocolo,indeterminado_requer_conciliacao,falha_envio_portal,erro_nao_retentavel)',
+              'status.eq.falha_envio,and(status.eq.aprovado_aguardando_disparo,disparo_claim_em.not.is.null),status_envio_portal.in.(aceito_portal_sem_protocolo,indeterminado_requer_conciliacao,falha_envio_portal,erro_nao_retentavel)',
             )
             .order('data_ciclo', { ascending: false })
             .order('fornecedor_nome', { ascending: true })
@@ -336,7 +336,10 @@ export default function AdminReposicaoPedidos() {
       // Defesa em profundidade: re-filtra cancelados (caso um caia num estado de
       // portal de atenção residual depois de cancelado).
       return (data as PedidoSugerido[]).filter(
-        (p) => p.status !== 'cancelado' && p.status !== 'cancelado_humano',
+        (p) =>
+          p.status !== 'cancelado' && p.status !== 'cancelado_humano' &&
+          // Aprovado com disparo aberto há pouco é run em andamento, não problema (a menos que o portal também peça atenção).
+          (pedidoPrecisaAtencao(p) || aprovadoSemDesfecho(p)),
       ) as PedidoSugerido[];
     },
     refetchInterval: intervaloDeContingencia(realtimeConectado, 30_000),
@@ -1125,6 +1128,7 @@ export default function AdminReposicaoPedidos() {
                             <Eye className="w-4 h-4 mr-1" />Detalhes
                           </Button>
                           {recompradas[p.id] && <AvisoRecomprado recompra={recompradas[p.id]} disparoPendente={!!p.disparo_claim_em} />}
+                          {!recompradas[p.id] && aprovadoSemDesfecho(p) && <AvisoSemDesfecho aprovado />}
                           {!recompradas[p.id] && semDesfecho(p) && (
                             <>
                               <AvisoSemDesfecho comProtocolo={!!p.portal_protocolo} />

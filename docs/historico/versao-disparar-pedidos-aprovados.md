@@ -142,6 +142,14 @@ Ainda na v1.29, da 3ª revisão do Codex (2026-12-30), antes do deploy:
 - **A conferência apagava o aviso ao fornecedor.** Gravava `resposta_canal` só pelo id. Um re-disparo concorrente que já tivesse registrado
   o PO e avisado o fornecedor perdia essa prova, e a tela mandava avisar de novo. Agora grava só se `disparo_claim_em` ainda é o que ela leu;
   zero linhas com o mesmo PO na releitura conta como registrado.
-- **"Re-disparar não duplica" era falso com o portal divergente.** Protocolo + disparo pendente + `erro_retentavel` (ex.: depois de "Forçar
-  reenvio") abria outro envio à fábrica. O protocolo prova que ela já tem o pedido: a edge fecha o estado (`sucesso_portal`, condicional ao
-  estado lido), porque sem isso o reenvio automático mandaria mais tarde, e segue só para o Omie. O drawer não oferece "Forçar reenvio" nesse caso.
+- **"Re-disparar não duplica" era falso com o portal divergente.** Protocolo + `erro_retentavel` (ex.: depois de "Forçar reenvio") abria outro
+  envio à fábrica. Protocolo preenchido prova que ela já tem o pedido: a edge fecha o estado (`sucesso_portal`, condicional ao lido) e segue
+  só para o Omie. O drawer não oferece "Forçar reenvio" com protocolo.
+
+Da 4ª revisão, ainda antes do deploy:
+
+- **A guarda não pode depender de `disparo_claim_em`.** A primeira versão exigia protocolo E marca; a conferência limpa a marca no meio de um
+  re-disparo, e a porta reabria. Regra: a prova é o fato permanente (o protocolo), nunca a marca temporária que outro fluxo apaga.
+- **Releitura que falha não lança:** o tratamento de falha gravaria a linha e renovaria `atualizado_em`, o relógio do watchdog.
+- **A reconciliação por duplicata** tinha o mesmo defeito da conferência (apagava o aviso ao fornecedor) e ganhou a mesma condição.
+- **Aprovado com disparo interrompido** segurava os itens sem aparecer na fila de atenção. Agora aparece depois de 15 min.

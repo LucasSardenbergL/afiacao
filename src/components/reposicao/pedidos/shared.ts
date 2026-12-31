@@ -345,7 +345,7 @@ const STATUS_REENVIO_SEGURO_FRONT: ReadonlySet<StatusEnvioPortal> = new Set<Stat
 // Decide a ação disponível no PortalDrawer p/ um status de envio ao portal.
 // indeterminado_requer_conciliacao → conciliar com AVISO (risco de duplicar).
 // aceito_portal_sem_protocolo → conciliar sem aviso (PO quase-certamente já existe).
-// jaNaFabrica (protocolo + disparo ao Omie sem desfecho): a fábrica já tem o pedido; reenviar seria outra encomenda.
+// jaNaFabrica (tem protocolo): a fábrica já tem o pedido; reenviar seria outra encomenda.
 export function decidirAcaoPortal(status: StatusEnvioPortal | null | undefined, jaNaFabrica = false): AcaoPortal {
   const s = (status ?? 'nao_aplicavel') as StatusEnvioPortal;
   if (STATUS_CONCILIAVEIS_FRONT.has(s)) {
