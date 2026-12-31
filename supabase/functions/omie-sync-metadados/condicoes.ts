@@ -7,6 +7,7 @@
 // O ListarParcelas documenta só código, descrição e número de parcelas: condição que saiu de uso só
 // aparece como AUSÊNCIA. Mesma regra de ausentes.ts: só inativa quem faltar em DUAS leituras completas
 // de dias seguidos, abaixo do teto. Qualquer dúvida ⇒ não inativa nada.
+import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { avaliarPagina, proximoTotalPaginas } from "../_shared/omie-paginacao.ts";
 import { abrirVarredura, type ConjuntoAnterior, MAX_IDADE_ANTERIOR_MS, MIN_IDADE_ANTERIOR_MS } from "./ausentes.ts";
 
@@ -185,7 +186,7 @@ export async function sincronizarCondicoes(io: IoCondicoes): Promise<
     });
     return { status, gravadas, ausentes: plano.ausentes, inativadas, erro: plano.erro };
   } catch (e) {
-    const erro = e instanceof Error ? e.message : String(e);
+    const erro = mensagemDeErro(e) ?? "erro sem mensagem utilizável";
     try {
       await io.registrar({ status: "error", erro, gravadas, metadata: { codigos: null, run_at: null, inativadas } });
     } catch (e2) {
