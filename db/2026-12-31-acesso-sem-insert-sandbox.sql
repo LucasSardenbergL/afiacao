@@ -11,7 +11,8 @@
 --   · profiles: is_employee=true em quem ainda não tem perfil nem papel faz o gatilho conceder `employee`. Já fechada em
 --     produção em 2026-12-31, por outra migration do mesmo dia; aqui o REVOKE não muda nada e a PÓS confere;
 --   · funcionario_desligamentos e registrar_ban_desligamento: não dão acesso; falsificam a auditoria do
---     desligamento, e uma linha forjada impede o usuário de editar o próprio perfil.
+--     desligamento, e uma linha forjada impede o usuário de editar o próprio perfil. A função também
+--     já foi fechada em produção no mesmo dia, por outra migration.
 --
 -- O que muda: SÓ o INSERT destes dois papéis nas 4 tabelas e o EXECUTE deles na função. O SELECT deles fica; o ACL dos
 -- demais é comparado antes × depois na própria transação.
@@ -22,8 +23,7 @@
 -- montado, comentário no meio do comando, nem função que só chama outra que grava. Pode acusar à toa uma view que só LÊ
 -- a tabela num filtro, ou uma função que só a cita em comentário: aborta, não abre.
 -- Durabilidade: PUBLIC ou um GRANT de fora do repo reabrem → re-medir.
--- Reverter: GRANT INSERT ON public.<tabela> TO <papel>; (menos profiles, que não foi esta que fechou)
---   GRANT EXECUTE ON FUNCTION public.registrar_ban_desligamento(uuid,boolean,text) TO sandbox_exec_fzvklzpomgnyikkfkzai;
+-- Reverter: GRANT INSERT ON public.<tabela> TO <papel>; (menos profiles e a função, que não foi esta que fechou)
 -- ============================================================
 SET LOCAL lock_timeout = '5s';
 
