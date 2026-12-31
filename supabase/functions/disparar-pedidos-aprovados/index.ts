@@ -606,6 +606,7 @@ async function dividirPedidosGrandesSayerlack(
     }
 
     const filhoIds = ((filhos ?? []) as Array<{ filho_id: number }>).map((f) => Number(f.filho_id));
+    const total = Number(((filhos ?? []) as Array<{ total?: number }>)[0]?.total);
     if (filhoIds.length === 0) {
       barrar(pedido, "a divisão em lotes não devolveu nenhum lote. Atualize a tela e confira antes de disparar de novo.");
       continue;
@@ -618,8 +619,8 @@ async function dividirPedidosGrandesSayerlack(
       .order("split_lote", { ascending: true });
 
     // Lote que não veio na leitura não pode sumir calado: ou todos seguem, ou nenhum.
-    if (fetchErr || (filhoRows?.length ?? 0) !== filhoIds.length) {
-      barrar(pedido, `foi dividido em lotes, mas não consegui carregá-los (${fetchErr?.message ?? `vieram ${filhoRows?.length ?? 0} de ${filhoIds.length}`}). Atualize a tela e dispare os lotes.`);
+    if (fetchErr || filhoIds.length !== total || (filhoRows?.length ?? 0) !== total) {
+      barrar(pedido, `foi dividido em lotes, mas não consegui carregá-los (${fetchErr?.message ?? `vieram ${filhoRows?.length ?? 0} de ${total}`}). Atualize a tela e dispare os lotes.`);
       continue;
     }
 

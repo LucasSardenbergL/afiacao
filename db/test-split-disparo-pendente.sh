@@ -20,7 +20,7 @@ MIG="$M/20261231190000_reposicao_split_recusa_disparo_pendente.sql"
 MIG_LOTE8="$M/20261222233000_seg_scanner_lote8.sql"
 MIG_CLAIM="$M/20261229170000_reposicao_disparo_sem_desfecho_segura_compra.sql"
 MIG_RECOMPRA="$M/20261226040000_reposicao_bloqueio_item_em_envio.sql"
-TOTAL_ESPERADO=65
+TOTAL_ESPERADO=70
 
 # shellcheck disable=SC1091  # helper versionado ao lado
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -106,6 +106,14 @@ NOVO_SQL="INSERT INTO public.pedido_compra_sugerido (id, empresa, fornecedor_nom
  VALUES (800,'OBEN','RENNER SAYERLACK S/A',DATE '2026-12-29','pendente_aprovacao','normal',10,1,'nao_aplicavel');
 INSERT INTO public.pedido_compra_item (pedido_id, sku_codigo_omie, qtde_sugerida, qtde_final, preco_unitario) VALUES (800,'840001',1,1,10);"
 recomprado() { cena "data_ciclo=DATE '2026-12-29' - $1${2:+, $2}"; printf 'SET session_replication_role=replica;\n%s\n' "$NOVO_SQL" | P -q >/dev/null; }
+lote() { P -q >/dev/null <<SQL
+SET session_replication_role=replica;
+INSERT INTO public.pedido_compra_sugerido (id, empresa, fornecedor_nome, data_ciclo, status, tipo_ciclo, valor_total, num_skus, status_envio_portal, split_parent_id)
+ SELECT 801, empresa, fornecedor_nome, data_ciclo, 'aprovado_aguardando_disparo', 'normal', 10, 1, 'nao_aplicavel', 700 FROM public.pedido_compra_sugerido WHERE id=700;
+INSERT INTO public.pedido_compra_item (pedido_id, sku_codigo_omie, qtde_sugerida, qtde_final, preco_unitario) VALUES (801,'840001',1,1,10);
+UPDATE public.pedido_compra_sugerido SET ${1:-num_skus=1} WHERE id=801;
+SQL
+  P -qAtc "SELECT bloqueado || ' ' || array_to_string(pedidos_novos, ',') FROM public.reposicao_falha_recomprada(ARRAY[801])"; }
 travado() { P -qAtc "SELECT bloqueado || ' ' || array_to_string(pedidos_novos, ',') FROM public.reposicao_falha_recomprada(ARRAY[700])"; }
 # Disparo parado há 2 dias, e a negativa do Omie já consultada
 PARADO="disparo_claim_em=now()-interval '2 days', atualizado_em=now()-interval '2 days'"
@@ -118,6 +126,10 @@ caso() {
     R4) recomprado 0 "status='falha_envio'"; travado ;;
     R5) recomprado 0 "status_envio_portal='erro_nao_retentavel'"; travado ;;
     R6) recomprado 8 "portal_protocolo='55501'"; travado ;;
+    # lote 801 do 700, dividido ANTES desta migration, com o 800 já comprado. L1 = 8 dias; L2 = 7; L3 = lote em falha, dentro da janela
+    L1) recomprado 8; lote; ;;
+    L2) recomprado 7; lote; ;;
+    L3) recomprado 2; lote "status='falha_envio'" ;;
     C4) # quem concilia grava o protocolo sem pegar a trava dos geradores: só a linha presa segura
       cena; segura "UPDATE public.pedido_compra_sugerido SET portal_protocolo='55501' WHERE id=700;"
       divide > "$TMPD/d.out" & local q=$!; wait "$SEG"; wait "$q"; echo "$(cat "$TMPD/d.out") $(foto)" ;;
@@ -197,6 +209,9 @@ eq R3 "encerrar o disparo parado não libera a segunda compra" "$(caso R3)" "t S
 eq R4 "falha de envio: trava como antes, em qualquer dia" "$(caso R4)" "true 800"
 eq R5 "recusado pelo portal: trava como antes, em qualquer dia" "$(caso R5)" "true 800"
 eq R6 "com protocolo a compra já existe: não trava" "$(caso R6)" "false "
+eq L1 "lote já dividido, de pedido parado e recomprado: trava" "$(caso L1)" "true 800"
+eq L2 "lote dentro da janela: o novo é complemento, não trava" "$(caso L2)" "false "
+eq L3 "lote em falha, pedido do meio dentro da janela: não trava" "$(caso L3)" "false "
 eq C4 "protocolo gravado no meio: a divisão espera a linha e recusa" "$(caso C4)" "SA012 $INTACTO"
 eq C3 "recompra no meio: a divisão espera o gerador e recusa" "$(caso C3)" "SA013 $INTACTO"
 
@@ -228,6 +243,7 @@ sabota S9 "p.status IN ('falha_envio', 'aprovado_aguardando_disparo')" "true" E7
 sabota S10 "WHERE r.bloqueado) THEN" "WHERE false) THEN" R1 "true 800 $F" N1 "SA011 $INTACTO"
 sabota S11 "f.data_ciclo < n.data_ciclo - 7" "f.data_ciclo <= n.data_ciclo - 7" R2 "true 800 SA013 $INTACTO" R1 "true 800 SA013 $INTACTO"
 sabota S12 "f.data_ciclo < n.data_ciclo - 7" "false" R3 "t $F" R4 "true 800"
+sabota S14 "COALESCE(f.split_parent_id, f.id)" "f.id" L1 "false " R1 "true 800 SA013 $INTACTO"
 sabota S13 "PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(p.empresa)))" "PERFORM 1" C3 "$F" R1 "true 800 SA013 $INTACTO"
 
 echo "── a migration recusa o que não conhece ──"

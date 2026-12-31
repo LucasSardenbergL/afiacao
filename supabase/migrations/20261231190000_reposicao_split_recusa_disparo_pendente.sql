@@ -39,7 +39,7 @@ BEGIN
     RAISE EXCEPTION 'PRE FALHOU: reposicao_encerrar_disparo_sem_po viva (md5 %) não é a revisada nem esta — reconcilie antes de aplicar', v;
   END IF;
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.reposicao_falha_recomprada(bigint[])'));
-  IF v IS NULL OR v NOT IN ('99dc6ffb18048a6f1aff04074521d3a1', '7c1c485aa7b50a4dafe29b6149530ddb') THEN
+  IF v IS NULL OR v NOT IN ('99dc6ffb18048a6f1aff04074521d3a1', '311a63a66fb0e78da11ccbc6fc7ddb18') THEN
     RAISE EXCEPTION 'PRE FALHOU: reposicao_falha_recomprada viva (md5 %) não é a revisada nem esta — reconcilie antes de aplicar', v;
   END IF;
   -- Lote de pedido já dividido com disparo pendente no pai: esta migration não o alcança, e disparar o lote compraria em dobro.
@@ -246,7 +246,6 @@ AS $function$
            WHERE meu.empresa = lower(f.empresa) AND meu.ativo AND meu.sku_codigo_omie = c.sku)
     JOIN public.pedido_compra_sugerido n ON n.id = ni.pedido_id
     WHERE fi.pedido_id = f.id
-      AND n.id > f.id
       AND n.empresa = f.empresa
       AND n.status IN ('pendente_aprovacao', 'bloqueado_guardrail', 'aprovado_aguardando_disparo', 'falha_envio',
                        'disparado', 'disparado_simulado', 'concluido_recebido')
@@ -254,7 +253,9 @@ AS $function$
       AND COALESCE(ni.qtde_final, ni.qtde_sugerida) > 0
       -- Aprovado parado: enquanto o motor o contava como a caminho, o pedido mais novo é só o que faltava. Passados os 7 dias
       -- da janela do motor (gerar_pedidos_sugeridos_ciclo), o mais novo nasceu sem contá-lo e já comprou os mesmos itens.
-      AND (f.status = 'falha_envio' OR f.status_envio_portal = 'erro_nao_retentavel' OR f.data_ciclo < n.data_ciclo - 7)
+      -- O lote é comparado pelo pedido de origem: ele nasce depois, e o pedido mais novo pode ter id menor que o do lote.
+      AND ((n.id > f.id AND (f.status = 'falha_envio' OR f.status_envio_portal = 'erro_nao_retentavel'))
+           OR (n.id > COALESCE(f.split_parent_id, f.id) AND f.data_ciclo < n.data_ciclo - 7))
   ) r ON (f.status = 'falha_envio'
           -- aprovado: recusado em definitivo pelo portal, ou fora da janela em que o motor o contava (condição acima)
           OR f.status = 'aprovado_aguardando_disparo')
@@ -323,6 +324,6 @@ BEGIN
     RAISE EXCEPTION 'POS-5 FALHOU: só service_role executa reposicao_encerrar_disparo_sem_po';
   END IF;
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.reposicao_falha_recomprada(bigint[])'));
-  IF v IS DISTINCT FROM '7c1c485aa7b50a4dafe29b6149530ddb' THEN RAISE EXCEPTION 'POS-6 FALHOU: reposicao_falha_recomprada ficou com md5 %', v; END IF;
+  IF v IS DISTINCT FROM '311a63a66fb0e78da11ccbc6fc7ddb18' THEN RAISE EXCEPTION 'POS-6 FALHOU: reposicao_falha_recomprada ficou com md5 %', v; END IF;
 END
 $pos$;

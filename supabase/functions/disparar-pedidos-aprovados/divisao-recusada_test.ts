@@ -176,8 +176,10 @@ teste("já recomprado em pedido mais novo ⇒ não divide nem envia, e aponta o 
 
 teste("dividiu e não carregou TODOS os lotes ⇒ nenhum sai, e avisa", async () => {
   for (const vieram of [[], [{ id: 701, empresa: "OBEN", fornecedor_nome: "RENNER SAYERLACK S/A", split_parent_id: 700 }]]) {
-    parado(await disparar({ split: () => json([{ filho_id: 701 }, { filho_id: 702 }]), filhos: () => json(vieram) }), `vieram ${vieram.length} de 2`);
+    parado(await disparar({ split: () => json([{ filho_id: 701, total: 2 }, { filho_id: 702, total: 2 }]), filhos: () => json(vieram) }), `vieram ${vieram.length} de 2`);
   }
+  const um = { id: 701, empresa: "OBEN", fornecedor_nome: "RENNER SAYERLACK S/A", split_parent_id: 700 };
+  parado(await disparar({ split: () => json([{ filho_id: 701, total: 2 }]), filhos: () => json([um]) }), "vieram 1 de 2");
   parado(await disparar({ split: () => json([{ filho_id: 701 }]), filhos: () => json({ message: "caiu" }, 500) }), "foi dividido em lotes");
 });
 
@@ -187,7 +189,7 @@ teste("controle: portal já tocado, falha de envio, pedido pequeno e divisão ac
     [{ split: recusa("SA009") }, 1, "eq.700"],
     [{ pedido: { status: "falha_envio" } }, 0, "eq.700"],
     [{ contagem: () => json(null, 200, { "content-range": "0-19/20" }) }, 0, "eq.700"],
-    [{ split: () => json([{ filho_id: 701 }]), filhos: () => json([filho]) }, 1, "eq.701"],
+    [{ split: () => json([{ filho_id: 701, total: 1 }]), filhos: () => json([filho]) }, 1, "eq.701"],
   ] as [Cena, number, string][]) {
     const s = await disparar(cena);
     igual([s.divisoes, s.processou[0]], [divisoes, processado], "chegou aos itens");
