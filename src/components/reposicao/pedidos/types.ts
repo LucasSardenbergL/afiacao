@@ -78,6 +78,7 @@ export interface PedidoSugerido {
   // unitário 0)..."). Antes só era visível no banco — não aparecia na UI.
   resposta_canal: { erro?: string; [key: string]: unknown } | null;
   criado_em?: string | null;
+  atualizado_em?: string | null;
   cancelado_em?: string | null;
   cancelado_por?: string | null;
   justificativa_cancelamento?: string | null;
