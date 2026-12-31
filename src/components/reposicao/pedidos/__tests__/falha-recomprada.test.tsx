@@ -5,8 +5,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 vi.mock('@/integrations/supabase/client', () => ({ supabase: { rpc: vi.fn(), from: vi.fn() } }));
 
 import { supabase } from '@/integrations/supabase/client';
-import { lerRecompradas, textoRecomprado } from '../falha-recomprada';
-import { acaoLinhaAtencao, interpretarRespostaDisparo } from '../shared';
+import { aprovadoSemDesfecho, lerRecompradas, textoRecomprado } from '../falha-recomprada';
+import { acaoLinhaAtencao, interpretarRespostaDisparo, particionarAtencao } from '../shared';
 import { rejeitarPedidos } from '../rejeitar-pedido';
 import { PedidoRow } from '../PedidoRow';
 import { AbaixoMinimoCard } from '../AbaixoMinimoCard';
@@ -100,6 +100,14 @@ describe('ação e resposta do disparo', () => {
     const sumiu = interpretarRespostaDisparo({ consulta_sem_recompra: 1 }, 501);
     expect(sumiu).toMatchObject({ tone: 'info', message: expect.stringContaining('Nada foi enviado') });
   });
+  it('v1.29: falha sem recompra, os quatro desfechos da conferência', () => {
+    const lido = (r: Parameters<typeof interpretarRespostaDisparo>[0]) => interpretarRespostaDisparo(r, 501);
+    expect(lido({ disparo_encerrado_sem_po: 1 })).toMatchObject({ tone: 'success', message: expect.stringContaining('Pode re-disparar') });
+    expect(lido({ disparo_sem_desfecho: 1, nao_disparados: 1 })).toMatchObject({ tone: 'warning', message: expect.stringContaining('Procure AFI-501') });
+    expect(lido({ disparo_sem_desfecho: 1, recompra_aguarda_prazo: 1, nao_disparados: 1 })).toMatchObject({ tone: 'info', message: expect.stringContaining('15 minutos') });
+    expect(lido({ disparo_sem_desfecho: 1, recompra_liberacao_falhou: 1, nao_disparados: 1 })).toMatchObject({ tone: 'error', message: expect.stringContaining('liberar a compra') });
+    expect(lido({ disparo_sem_desfecho: 1, disparados: 1 })).toMatchObject({ tone: 'success', message: expect.stringContaining('registrado no Omie') });
+  });
   it('v1.24: erro ao liberar é erro, e não diz que o Omie deixou de responder', () => {
     const erro = interpretarRespostaDisparo({ recompra_com_disparo_pendente: 1, recompra_liberacao_falhou: 1, nao_disparados: 1 }, 501);
     expect(erro).toMatchObject({ tone: 'error', message: expect.stringContaining('deu erro ao liberar o cancelamento') });
@@ -161,6 +169,36 @@ describe('na tela', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Conferir no Omie' }));
     expect(onConferir).toHaveBeenCalledTimes(1);
     expect(onDisparar).not.toHaveBeenCalled();
+  });
+  it('sem resposta do Omie e sem recompra: avisa e oferece Conferir e Re-disparar', () => {
+    const onDisparar = vi.fn();
+    const onConferir = vi.fn();
+    linha({ p: ped({ disparo_claim_em: CLAIM }), onDisparar, onConferir });
+    expect(screen.getByText('Sem resposta do Omie')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Conferir no Omie' }));
+    expect(onConferir).toHaveBeenCalledTimes(1);
+    expect(onDisparar).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Re-disparar/ }));
+    expect(onDisparar).toHaveBeenCalledTimes(1);
+  });
+  it('barrado pelo mínimo mas com disparo sem resposta: fica na fila de atenção, não na lista recolhida', () => {
+    const base = { status: 'falha_envio', status_envio_portal: null, resposta_canal: { gate: 'minimo_faturamento' } };
+    const r = particionarAtencao([{ ...base, disparo_claim_em: CLAIM }, { ...base, disparo_claim_em: null }]);
+    expect([r.vermelha.length, r.abaixoMinimo.length, r.vermelha[0].disparo_claim_em]).toEqual([1, 1, CLAIM]);
+  });
+  it('aprovado com disparo aberto há mais de 15 min é interrompido; há pouco, é run em andamento', () => {
+    const agora = Date.parse('2026-12-30T12:00:00Z');
+    const p = (min: number, status = 'aprovado_aguardando_disparo') => ({ status, disparo_claim_em: new Date(agora - min * 60_000).toISOString() });
+    expect([p(16), p(14), p(16, 'disparado')].map((x) => aprovadoSemDesfecho(x, agora))).toEqual([true, false, false]);
+    expect(aprovadoSemDesfecho({ status: 'aprovado_aguardando_disparo', disparo_claim_em: null }, agora)).toBe(false);
+    // retomada agora há pouco de uma pendência antiga: vale a última tentativa
+    expect(aprovadoSemDesfecho({ ...p(600), disparo_claim_ultimo_em: p(1).disparo_claim_em }, agora)).toBe(false);
+  });
+  it('com protocolo do portal: avisa, e a saída é só re-disparar', () => {
+    linha({ p: ped({ disparo_claim_em: CLAIM, portal_protocolo: '123' }), onDisparar: vi.fn(), onConferir: vi.fn() });
+    expect(screen.getByText('Sem resposta do Omie').closest('[title]')?.getAttribute('title')).toContain('O portal já tem este pedido');
+    expect(screen.queryByRole('button', { name: 'Conferir no Omie' })).toBeNull();
+    expect(screen.getByRole('button', { name: /Re-disparar/ })).toBeTruthy();
   });
   it('card do mínimo, com disparo sem desfecho: Conferir no lugar de Cancelar', () => {
     const onConferir = vi.fn();

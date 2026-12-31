@@ -74,6 +74,9 @@ export interface RespostaDisparo {
   consulta_sem_recompra?: number | null;
   // Edge v1.24+: o Omie negou, mas a liberação do cancelamento deu erro.
   recompra_liberacao_falhou?: number | null;
+  // Edge v1.29+: "Conferir no Omie" de falha que não foi recomprada: pendência aberta, ou encerrada porque o Omie negou.
+  disparo_sem_desfecho?: number | null;
+  disparo_encerrado_sem_po?: number | null;
 }
 
 // Traduz a resposta da edge disparar-pedidos-aprovados num toast.
@@ -100,6 +103,21 @@ export function interpretarRespostaDisparo(
       tone: 'info',
       message: `Pedido #${pedidoId}: os itens não estão mais em outro pedido. Nada foi enviado. Atualize a tela para ver a ação certa`,
     };
+  }
+  if ((data?.disparo_encerrado_sem_po ?? 0) > 0) {
+    return {
+      tone: 'success',
+      message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido. Nada foi enviado. Pode re-disparar; se não, o item volta a entrar na próxima sugestão de compra`,
+    };
+  }
+  if ((data?.disparo_sem_desfecho ?? 0) > 0 && ok === 0) {
+    if ((data?.recompra_liberacao_falhou ?? 0) > 0) {
+      return { tone: 'error', message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas deu erro ao liberar a compra do item. Nada foi enviado. Confira de novo em alguns minutos` };
+    }
+    if ((data?.recompra_aguarda_prazo ?? 0) > 0) {
+      return { tone: 'info', message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas houve movimento há menos de 15 minutos ou o pedido mudou. Confira de novo em 15 minutos` };
+    }
+    return { tone: 'warning', message: `Pedido #${pedidoId}: a consulta ao Omie não confirmou nem negou o pedido de compra. Nada foi enviado, e o item segue sem compra nova. Procure AFI-${pedidoId} no Omie ou confira de novo mais tarde` };
   }
   if ((data?.recompra_liberacao_falhou ?? 0) > 0) {
     return {
@@ -327,12 +345,13 @@ const STATUS_REENVIO_SEGURO_FRONT: ReadonlySet<StatusEnvioPortal> = new Set<Stat
 // Decide a ação disponível no PortalDrawer p/ um status de envio ao portal.
 // indeterminado_requer_conciliacao → conciliar com AVISO (risco de duplicar).
 // aceito_portal_sem_protocolo → conciliar sem aviso (PO quase-certamente já existe).
-export function decidirAcaoPortal(status: StatusEnvioPortal | null | undefined): AcaoPortal {
+// jaNaFabrica (tem protocolo): a fábrica já tem o pedido; reenviar seria outra encomenda.
+export function decidirAcaoPortal(status: StatusEnvioPortal | null | undefined, jaNaFabrica = false): AcaoPortal {
   const s = (status ?? 'nao_aplicavel') as StatusEnvioPortal;
   if (STATUS_CONCILIAVEIS_FRONT.has(s)) {
     return { kind: 'conciliar', warn: s === 'indeterminado_requer_conciliacao' };
   }
-  if (STATUS_REENVIO_SEGURO_FRONT.has(s)) {
+  if (STATUS_REENVIO_SEGURO_FRONT.has(s) && !jaNaFabrica) {
     return { kind: 'reenviar' };
   }
   return { kind: 'nenhuma' };
@@ -473,9 +492,12 @@ export function ehAbaixoMinimoBenigno(p: {
   status: string;
   status_envio_portal: StatusEnvioPortal | null | undefined;
   resposta_canal: { gate?: unknown; [key: string]: unknown } | null | undefined;
+  disparo_claim_em?: string | null;
 }): boolean {
   return (
     ehGateMinimoFaturamento(p) &&
+    // Disparo sem resposta do Omie segura a compra do item até alguém conferir: nunca é benigno.
+    !p.disparo_claim_em &&
     !STATUS_PORTAL_PRECISA_ATENCAO.has((p.status_envio_portal ?? 'nao_aplicavel') as StatusEnvioPortal)
   );
 }
@@ -488,6 +510,7 @@ export function particionarAtencao<T extends {
   status: string;
   status_envio_portal: StatusEnvioPortal | null | undefined;
   resposta_canal: { gate?: unknown; [key: string]: unknown } | null | undefined;
+  disparo_claim_em?: string | null;
 }>(lista: readonly T[]): { vermelha: T[]; abaixoMinimo: T[] } {
   const vermelha: T[] = [];
   const abaixoMinimo: T[] = [];

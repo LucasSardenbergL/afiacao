@@ -511,6 +511,42 @@
       "efeito": "SO_CITA",
       "motivo": "Leva 11: a migration não toca esta sobrecarga de 9 args; o casamento por âncora pega o prefixo do nome/assinatura do guard da de 8 args. Corpo segue o da 20261127120100.",
       "desde": "2026-12-02"
+    },
+    {
+      "funcao": "gerar_pedidos_sugeridos_ciclo",
+      "identidade": "text,date",
+      "classe": "PATCH",
+      "patch": "20261228030000_reposicao_minimo_forcado_desconta_fila.sql",
+      "efeito": "SO_CITA",
+      "motivo": "Mínimo forçado × fila: o corpo novo vem do CREATE OR REPLACE da própria migration; as citações são a trava, a PRE e as postcondições. Conferido em prod em 2026-12-29 (md5 do prosrc e5a69d08…).",
+      "desde": "2026-12-29"
+    },
+    {
+      "funcao": "reposicao_skus_em_envio",
+      "identidade": "text",
+      "classe": "PATCH",
+      "patch": "20261228030000_reposicao_minimo_forcado_desconta_fila.sql",
+      "efeito": "SO_CITA",
+      "motivo": "Mínimo forçado × fila: recriada idêntica pelo CREATE OR REPLACE da própria migration; as citações são a PRE e as postcondições. Conferido em prod em 2026-12-29 (md5 do prosrc 769236e9…).",
+      "desde": "2026-12-29"
+    },
+    {
+      "funcao": "tint_politica_wp_decisao_em",
+      "identidade": "text,timestamp with time zone",
+      "classe": "PATCH",
+      "patch": "20261228030000_reposicao_minimo_forcado_desconta_fila.sql",
+      "efeito": "SO_CITA",
+      "motivo": "Mínimo forçado × fila: a migration só a chama; o corpo segue o da 20261205160000. Conferido em prod em 2026-12-29 (md5 do prosrc 3096a008…).",
+      "desde": "2026-12-29"
+    },
+    {
+      "funcao": "reposicao_portal_fechado_para",
+      "identidade": "text,text,timestamp with time zone",
+      "classe": "PATCH",
+      "patch": "20261228030000_reposicao_minimo_forcado_desconta_fila.sql",
+      "efeito": "SO_CITA",
+      "motivo": "Mínimo forçado × fila: a migration só a chama; o corpo segue o da 20261228000000. Conferido em prod em 2026-12-29 (md5 do prosrc b5831d3c…).",
+      "desde": "2026-12-29"
     }
   ]
 }

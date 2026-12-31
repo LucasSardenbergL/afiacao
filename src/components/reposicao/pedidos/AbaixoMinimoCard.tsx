@@ -6,8 +6,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatBRL } from './shared';
 import { OverrideMinimoButton } from './OverrideMinimoButton';
-import { AvisoRecomprado } from './AvisoRecomprado';
-import type { Recompra } from './falha-recomprada';
+import { AvisoRecomprado, AvisoSemDesfecho } from './AvisoRecomprado';
+import { semDesfecho, type Recompra } from './falha-recomprada';
 import type { PedidoSugerido } from './types';
 
 // Seção NEUTRA (recolhida) da fila de atenção: pedidos barrados pelo gate de
@@ -39,7 +39,7 @@ export function AbaixoMinimoCard({
   recompradas?: Record<number, Recompra>;
   /** Ausente = quem vê não escreve em compras. */
   onCancelar?: (p: PedidoSugerido) => void;
-  /** Recomprado com disparo sem desfecho: o mesmo disparo, que aí só consulta o Omie. */
+  /** Disparo sem desfecho, recomprado ou não: o mesmo disparo, que aí só consulta o Omie. */
   onConferir?: (p: PedidoSugerido) => void;
 }) {
   const [aberto, setAberto] = useState(false);
@@ -97,7 +97,8 @@ export function AbaixoMinimoCard({
                         <Eye className="w-4 h-4 mr-1" />Detalhes
                       </Button>
                       {recompradas[p.id] && <AvisoRecomprado recompra={recompradas[p.id]} disparoPendente={!!p.disparo_claim_em} />}
-                      {recompradas[p.id] && p.disparo_claim_em && onConferir && (
+                      {!recompradas[p.id] && semDesfecho(p) && <AvisoSemDesfecho comProtocolo={!!p.portal_protocolo} />}
+                      {semDesfecho(p) && !p.portal_protocolo && onConferir && (
                         <Button size="sm" variant="outline" onClick={() => onConferir(p)} disabled={disparandoLinha(p.id)}>
                           <Search className="w-4 h-4 mr-1" />Conferir no Omie
                         </Button>

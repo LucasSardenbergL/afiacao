@@ -11,8 +11,8 @@ import { OverrideMinimoButton } from './OverrideMinimoButton';
 import { podeCancelarPeloHumano } from './rejeitar-pedido';
 import { ItensPreviewLinha } from './ItensPreviewLinha';
 import { RecebeEmCalendario } from './RecebeEmCalendario';
-import { AvisoRecomprado } from './AvisoRecomprado';
-import type { Recompra } from './falha-recomprada';
+import { AvisoRecomprado, AvisoSemDesfecho } from './AvisoRecomprado';
+import { semDesfecho, type Recompra } from './falha-recomprada';
 import { motivoNaoMarcavel } from './aprovar-lote';
 
 // memo (plano v4, lote 10 — C8): abrir a prévia de itens de UMA linha, ou o histórico, re-renderizava
@@ -77,8 +77,8 @@ export const PedidoRow = memo(function PedidoRow({
   // ciclo seguinte já recomprou. Saída = Cancelar (aqui) ou "Forçar reenvio" no drawer (admin).
   const recusaDefinitiva = p.status_envio_portal === 'erro_nao_retentavel';
   const podeDisparar = !somenteLeitura && !recusaDefinitiva && (p.status === 'aprovado_aguardando_disparo' || podeReDisparar);
-  // Recomprado com disparo sem desfecho: não cancela (o banco recusa) nem reenvia; a edge só consulta o Omie.
-  const podeConferir = !somenteLeitura && !!onConferir && !!recompra && !!p.disparo_claim_em;
+  // Disparo sem desfecho: não cancela (o banco recusa); a edge só consulta o Omie. Recomprado também não reenvia.
+  const podeConferir = !somenteLeitura && !!onConferir && semDesfecho(p) && !p.portal_protocolo;
   // Guard de concorrência: enquanto o envio ao portal está em voo (após "aprovar e
   // disparar" ou um disparo manual), trava o botão pra não abrir uma 2ª sessão no
   // Browserless e gerar PO duplicado no fornecedor.
@@ -149,6 +149,7 @@ export const PedidoRow = memo(function PedidoRow({
             <Button size="sm" variant="default" onClick={verDetalhes}>Aprovar</Button>
           )}
           {recompra && <AvisoRecomprado recompra={recompra} disparoPendente={!!p.disparo_claim_em} />}
+          {!recompra && semDesfecho(p) && <AvisoSemDesfecho comProtocolo={!!p.portal_protocolo} />}
           {podeConferir && (
             <Button size="sm" variant="outline" onClick={() => onConferir?.(p)} disabled={disparando || enviandoPortal}>
               {disparando ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Search className="w-4 h-4 mr-1" />}Conferir no Omie

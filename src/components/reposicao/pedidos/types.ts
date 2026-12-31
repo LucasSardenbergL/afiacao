@@ -36,6 +36,8 @@ export interface PedidoSugerido {
   status: Status;
   /** Disparo que não chegou ao desfecho: o Omie pode ter este PO. Com ele, o banco recusa o cancelamento. */
   disparo_claim_em?: string | null;
+  /** Última tentativa de disparo; `disparo_claim_em` guarda a primeira. */
+  disparo_claim_ultimo_em?: string | null;
   mensagem_bloqueio: string | null;
   omie_pedido_compra_numero: string | null;
   aprovado_em: string | null;

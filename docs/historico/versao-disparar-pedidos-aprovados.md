@@ -130,4 +130,27 @@ A resposta ganhou `motivos_nao_disparados`, para a tela dizer por que não saiu,
 `v1.28-fim-de-semana-so-sayerlack` (2026-12-27, pedido do founder): fora a Sayerlack, nenhum fornecedor atende no fim de semana. Pedido
 da OBEN de outro fornecedor não sai de sábado 0h a segunda 6h: `fim_de_semana`, sem gravar nada, em qualquer modo (o dry_run também cria PO real). Não há
 reenvio automático; quem dispara na segunda é o founder. Também somado em `nao_disparados`, para a tela anterior avisar.
+
+`v1.29-conferir-sem-recompra` (2026-12-29): o banco passou a segurar a compra do item enquanto o disparo está sem desfecho
+(`20261229170000`), então a falha deixou de ser recomprada e "Conferir no Omie" precisava valer sem recompra. `so_consulta` em
+`falha_envio` com `disparo_claim_em`: o Omie tem o PO ⇒ registra; nega ⇒ encerra a pendência (`disparo_encerrado_sem_po`); sem
+veredito ⇒ nada muda (`disparo_sem_desfecho`). Nunca chama `IncluirPedCompra`.
 ```
+
+Ainda na v1.29, da 3ª revisão do Codex (2026-12-30), antes do deploy:
+
+- **A conferência apagava o aviso ao fornecedor.** Gravava `resposta_canal` só pelo id. Um re-disparo concorrente que já tivesse registrado
+  o PO e avisado o fornecedor perdia essa prova, e a tela mandava avisar de novo. Agora grava só se `disparo_claim_em` ainda é o que ela leu;
+  zero linhas com o mesmo PO na releitura conta como registrado.
+- **"Re-disparar não duplica" era falso com o portal divergente.** Protocolo + `erro_retentavel` (ex.: depois de "Forçar reenvio") abria outro
+  envio à fábrica. Protocolo preenchido prova que ela já tem o pedido: a edge fecha o estado (`sucesso_portal`, condicional ao lido) e segue
+  só para o Omie. O drawer não oferece "Forçar reenvio" com protocolo.
+
+Da 4ª revisão, ainda antes do deploy:
+
+- **A guarda não pode depender de `disparo_claim_em`.** A primeira versão exigia protocolo E marca; a conferência limpa a marca no meio de um
+  re-disparo, e a porta reabria. Regra: a prova é o fato permanente (o protocolo), nunca a marca temporária que outro fluxo apaga.
+- **Releitura que falha não lança:** o tratamento de falha gravaria a linha e renovaria `atualizado_em`, o relógio do watchdog.
+- **A reconciliação por duplicata** tinha o mesmo defeito da conferência (apagava o aviso ao fornecedor) e ganhou a mesma condição. Só vale depois do claim deste run (5ª
+  revisão): erro anterior com "já cadastrado" no texto gravaria sem condição.
+- **Aprovado com disparo interrompido** segurava os itens sem aparecer na fila de atenção. Agora aparece depois de 15 min.

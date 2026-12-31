@@ -47,7 +47,7 @@ export function abririaEnvioNovoAoPortal(
   portalProtocolo: string | null | undefined,
 ): boolean {
   const st = statusEnvioPortal ?? "";
-  if ((st === "enviado_portal" || st === "sucesso_portal") && portalProtocolo) return false;
+  if (portalProtocolo) return false; // a fábrica já tem: segue só para o Omie
   if (st === "aceito_portal_sem_protocolo" || st === "indeterminado_requer_conciliacao") return false;
   if (st === "enviando_portal") return false;
   if (ehRecusaDefinitivaPortal(st)) return false;

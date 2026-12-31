@@ -19,6 +19,8 @@ interface Saida { corpo: Record<string, unknown>; status: number; leuItens: bool
 async function clicar(rpc: () => Response, pedido: Record<string, unknown> = {}, extra: Record<string, unknown> = {}, omieResponde: () => Response = () => json({ faultstring: "ERROR: Pedido não cadastrado" }, 500)): Promise<Saida> {
   h.limpar();
   encerrou = [];
+  patches = [];
+  claims = 0;
   portal = 0;
   const escritas: string[] = [];
   let log: Record<string, unknown> = {};
@@ -49,12 +51,18 @@ async function clicar(rpc: () => Response, pedido: Record<string, unknown> = {},
     }
     if (r.method !== "GET") escritas.push(`${r.method} ${rota}`);
     if (rota === "pedido_compra_sugerido" && r.method === "PATCH") {
-      patch = await r.json();
+      igual(u.searchParams.get("id"), "eq.501", "toda gravação é na linha do pedido clicado");
+      const corpo = await r.json();
+      const filtros = Object.fromEntries(u.searchParams);
+      patches.push({ corpo, filtros });
+      if (!aGravacaoCasa(filtros, corpo)) return json([]);
+      patch = corpo;
       return json([{ id: 501, ...patch }]);
     }
     if (rota === "pedido_compra_sugerido" && r.method === "GET") {
       if (u.searchParams.get("select") === "disparo_claim_em" && relerFalha) return json({ message: "caiu" }, 500);
-      const linha = { ...PEDIDO, ...pedido, ...(u.searchParams.get("select") === "status_envio_portal" ? naReleitura : {}) };
+      if ((u.searchParams.get("select") ?? "").startsWith("status_envio_portal,portal_protocolo") && preFalha) return json({ message: "caiu" }, 500);
+      const linha = { ...PEDIDO, ...pedido, ...((u.searchParams.get("select") ?? "").startsWith("omie_pedido_compra_id,") ? naConfirmacao : {}), ...((u.searchParams.get("select") ?? "").startsWith("status_envio_portal,portal_protocolo") ? noPreEnvio : {}), ...(u.searchParams.get("select") === "status_envio_portal" ? naReleitura : {}) };
       return json((r.headers.get("accept") ?? "").includes("vnd.pgrst.object") ? linha : [linha]);
     }
     if (rota === "empresa_configuracao_custos") return json([{ modo_disparo_pedidos: modoCfg, email_notificacoes: "" }]);
@@ -66,6 +74,7 @@ async function clicar(rpc: () => Response, pedido: Record<string, unknown> = {},
       portal++;
       if (fluxo[rota]) return json(fluxo[rota], 202); // o status real do modo async
     }
+    if (rota === "rpc/reposicao_claim_disparo") claims++;
     const resposta = fluxo[rota];
     if (resposta !== undefined) return json((r.headers.get("accept") ?? "").includes("vnd.pgrst.object") ? (resposta as unknown[])[0] : resposta);
     return json([]);
@@ -78,6 +87,15 @@ async function clicar(rpc: () => Response, pedido: Record<string, unknown> = {},
   return { corpo: await r.json(), status: r.status, leuItens, escritas, log, perguntas, omie, patch };
 }
 let relerFalha = false;
+let preFalha = false;
+let claims = 0;
+/** O que a releitura colada no envio ao portal encontra, quando outro run mudou a linha depois da seleção. */
+let noPreEnvio: Record<string, unknown> = {};
+let patches: { corpo: Record<string, unknown>; filtros: Record<string, string> }[] = [];
+/** O que o WHERE da gravação encontra no banco: false = zero linhas, como quando outro mudou a linha antes. */
+let aGravacaoCasa: (filtros: Record<string, string>, corpo: Record<string, unknown>) => boolean = () => true;
+/** A linha que a edge relê quando a gravação do desfecho não casou. */
+let naConfirmacao: Record<string, unknown> = {};
 /** O que o banco responde quando a edge relê só o estado do portal, depois de não conseguir a reserva. */
 let naReleitura: Record<string, unknown> = {};
 /** Respostas do banco que levam o run até o portal e o IncluirPedCompra; vazio = o pedido para nos itens. */
@@ -217,9 +235,43 @@ teste("resposta do Omie que não nega ESTE pedido ⇒ não encerra", async () =>
 });
 
 teste("só consulta: a recompra sumiu entre a tela e o clique ⇒ não vira disparo", async () => {
-  for (const pedido of [CLAIM, {}, { status: "aprovado_aguardando_disparo" }]) {
+  for (const pedido of [{}, { status: "aprovado_aguardando_disparo" }]) {
     const s = await clicar(livre, pedido, { so_consulta: true });
     igual([s.leuItens, s.omie, s.escritas, s.corpo.consulta_sem_recompra, s.corpo.nao_disparados], [false, [], [], 1, 0], "nada enviado");
+  }
+});
+
+teste("v1.29: falha sem desfecho e SEM recompra: o Omie nega ⇒ encerra, sem disparar", async () => {
+  encerrarResponde = () => json(true);
+  const s = await clicar(livre, CLAIM, { so_consulta: true }, negou);
+  igual([s.omie, encerrou.length, encerrou[0]?.p_pendente_desde], [["ConsultarPedCompra AFI-501"], 1, CLAIM.disparo_claim_em], "consultou e encerrou a pendência lida");
+  igual([s.leuItens, s.escritas, s.corpo.disparo_encerrado_sem_po, s.corpo.disparo_sem_desfecho, s.corpo.nao_disparados, s.corpo.recomprado_em_outro_pedido], [false, [], 1, 0, 0, 0], "resposta");
+});
+
+teste("v1.29: sem recompra e o Omie tem o PO ⇒ registra, sem alarme de compra em dobro", async () => {
+  const s = await clicar(livre, CLAIM, { so_consulta: true }, () => json({ cabecalho_consulta: { nCodPed: 9001, cNumero: "123" } }));
+  igual([s.omie, s.patch.status, s.patch.omie_pedido_compra_numero, s.corpo.disparados, s.leuItens], [["ConsultarPedCompra AFI-501"], "disparado", "123", 1, false], "vínculo gravado");
+  igual(String(s.patch.omie_pedido_compra_id), "9001", "id gravado");
+  // um a um: dentro de um array, o igual() lê campo ausente como null
+  igual([s.patch.disparo_claim_em === null, s.patch.disparo_claim_por === null], [true, true], "pendência limpa");
+  igual(resultado(s).erro, undefined, "não há problema a relatar");
+});
+
+teste("v1.29: sem recompra e sem veredito, prazo ou erro ⇒ nada muda, e nunca cria", async () => {
+  const mudo = await clicar(livre, CLAIM, { so_consulta: true }, () => new Response("fora do ar", { status: 502 }));
+  igual([encerrou, mudo.corpo.disparo_sem_desfecho, mudo.corpo.nao_disparados, mudo.escritas], [[], 1, 1, []], "sem prova");
+  for (const [resp, prazo, erro] of [[() => json(false), 1, 0], [() => json({ message: "boom" }, 500), 0, 1]] as const) {
+    encerrarResponde = resp;
+    const s = await clicar(livre, CLAIM, { so_consulta: true }, negou);
+    igual([s.corpo.disparo_sem_desfecho, s.corpo.recompra_aguarda_prazo, s.corpo.recompra_liberacao_falhou, s.leuItens], [1, prazo, erro, false], "pendência aberta");
+  }
+  encerrarResponde = () => json(true);
+  relerFalha = true;
+  try {
+    const s = await clicar(livre, CLAIM, { so_consulta: true }, negou);
+    igual([s.omie, encerrou, s.leuItens, s.corpo.nao_disparados], [[], [], false, 1], "releitura falhou: não consulta nem encerra");
+  } finally {
+    relerFalha = false;
   }
 });
 
@@ -252,10 +304,11 @@ const mudaNa = (n: number, depois: () => Response) => {
   let i = 0;
   return () => (++i >= n ? depois() : livre());
 };
+const CONDICAO = { condicao_pagamento_codigo: "000", condicao_pagamento_descricao: "A vista", num_parcelas: 1, dias_parcelas: [0] };
 async function ateOFim(rpc: () => Response, pedido: Record<string, unknown> = {}) {
   fluxo = ATE_O_FIM;
   try {
-    return await clicar(rpc, { condicao_pagamento_codigo: "000", condicao_pagamento_descricao: "A vista", num_parcelas: 1, dias_parcelas: [0], ...pedido }, {}, () => json({ nCodPed: 9001, cNumero: "123" }));
+    return await clicar(rpc, { ...CONDICAO, ...pedido }, {}, () => json({ nCodPed: 9001, cNumero: "123" }));
   } finally {
     fluxo = {};
   }
@@ -400,4 +453,119 @@ teste("v1.25: PO achado na consulta guarda quem liberou o mínimo", async () => 
   const canal = s.patch.resposta_canal as Record<string, unknown>;
   igual([canal.override_minimo, canal.override_minimo_por], [true, "chefe"], "marca preservada");
   igual("override_minimo" in ((await clicar(travado, CLAIM, {}, achou)).patch.resposta_canal as object), false, "sem liberação, sem marca");
+});
+
+const temPo = () => json({ cabecalho_consulta: { nCodPed: 9001, cNumero: "123" } });
+
+teste("v1.29: um re-disparo registrou o PO e avisou o fornecedor durante a consulta ⇒ a conferência não grava por cima", async () => {
+  aGravacaoCasa = (f) => !("disparo_claim_em" in f); // a pendência lida não existe mais: só um WHERE sem ela casaria
+  try {
+    for (const rpc of [livre, travado]) {
+      naConfirmacao = { omie_pedido_compra_id: "9001", status: "disparado", disparo_claim_em: null };
+      const s = await clicar(rpc, CLAIM, { so_consulta: true }, temPo);
+      igual(patches.map((p) => p.filtros.disparo_claim_em), [`eq.${CLAIM.disparo_claim_em}`], "uma tentativa, presa à pendência lida");
+      igual([s.patch, s.corpo.disparados, resultado(s).status_final], [{}, 1, "disparado"], "nada sobrescrito; o PO já está registrado");
+      igual(s.corpo.disparo_sem_desfecho, 0, "resolvido não sai como pendente");
+      naConfirmacao = { omie_pedido_compra_id: "7777", status: "disparado", disparo_claim_em: null };
+      const outro = await clicar(rpc, CLAIM, { so_consulta: true }, temPo);
+      igual([outro.patch, resultado(outro).status_final], [{}, "disparado_sem_registro"], "outro PO na linha: divergência dita, sem gravar");
+    }
+  } finally {
+    aGravacaoCasa = () => true;
+    naConfirmacao = {};
+  }
+});
+
+/** Pedido que a fábrica já aceitou (protocolo) e cujo disparo ao Omie ficou sem desfecho, com o estado do portal divergente. */
+const NA_FABRICA = { ...SAYERLACK, ...CLAIM, portal_protocolo: "55501" };
+
+teste("v1.29: protocolo + disparo pendente com o portal em erro ⇒ fecha o estado e registra no Omie, sem voltar à fábrica", async () => {
+  for (const st of ["erro_retentavel", "falha_envio_portal", "pendente_envio_portal", null]) {
+    const s = await ateOFim(livre, { ...NA_FABRICA, status_envio_portal: st });
+    igual(portal, 0, `${st}: nada enviado à fábrica`);
+    const fecho = patches.find((p) => p.corpo.status_envio_portal === "sucesso_portal");
+    igual([fecho?.filtros.status_envio_portal, fecho?.filtros.portal_protocolo], [st === null ? "is.null" : `eq.${st}`, "eq.55501"], "fechou só o estado que leu");
+    igual([s.omie.filter((c) => c.startsWith("IncluirPedCompra")).length, s.corpo.disparados], [1, 1], "PO registrado");
+  }
+});
+
+teste("v1.29: o estado do portal mudou no meio ⇒ nem fábrica nem Omie", async () => {
+  aGravacaoCasa = (_f, corpo) => corpo.status_envio_portal !== "sucesso_portal";
+  try {
+    const s = await ateOFim(livre, { ...NA_FABRICA, status_envio_portal: "erro_retentavel" });
+    igual([portal, s.omie, s.corpo.nao_disparados, s.corpo.falhas], [0, [], 1, 0], "nada enviado");
+  } finally {
+    aGravacaoCasa = () => true;
+  }
+});
+
+teste("v1.29: em voo, em conciliação ou recusado, o protocolo não libera nada", async () => {
+  for (const st of ["enviando_portal", "indeterminado_requer_conciliacao", "erro_nao_retentavel"]) {
+    const s = await ateOFim(livre, { ...NA_FABRICA, status_envio_portal: st });
+    igual([portal, s.omie], [0, []], st);
+  }
+});
+
+teste("v1.29: não releu a linha antes do portal ⇒ não envia nem escreve (o relógio do watchdog fica)", async () => {
+  preFalha = true;
+  try {
+    const s = await ateOFim(livre, SAYERLACK);
+    igual([portal, s.omie, patches, s.corpo.falhas, s.corpo.nao_disparados], [0, [], [], 0, 1], "fail-closed, sem PATCH");
+  } finally {
+    preFalha = false;
+  }
+});
+
+teste("v1.29: a conferência limpou a marca no meio do re-disparo ⇒ o protocolo sozinho impede a volta à fábrica", async () => {
+  noPreEnvio = { status: "disparado", disparo_claim_em: null };
+  fluxo = { ...ATE_O_FIM, "rpc/reposicao_claim_disparo": { claimed: false, motivo: "status disparado" } };
+  try {
+    const s = await clicar(livre, { ...CONDICAO, ...NA_FABRICA, status_envio_portal: "erro_retentavel" });
+    igual([portal, s.omie.filter((c) => c.startsWith("Incluir"))], [0, []], "nem fábrica nem outro PO");
+    igual([claims, s.corpo.nao_disparados, s.corpo.falhas], [1, 1, 0], "quem barrou foi o claim, não outro erro");
+    igual(patches.filter((p) => p.corpo.status === "falha_envio").length, 0, "não grava falha por cima do disparado");
+  } finally {
+    noPreEnvio = {};
+    fluxo = {};
+  }
+});
+
+teste("v1.29: domingo, com o portal fechado, o protocolo segue para o Omie", async () => {
+  const antes = ATE_O_FIM.sync_state;
+  ATE_O_FIM.sync_state = [{ status: "complete", last_sync_at: DOMINGO }]; // a guarda de produto ativo exige catálogo fresco
+  try {
+    const s = await ateOFim(livre, { ...NA_FABRICA, status_envio_portal: "erro_retentavel" });
+    igual([portal, s.corpo.portal_fechado ?? 0, s.corpo.disparados], [0, 0, 1], "não precisa do portal");
+  } finally {
+    ATE_O_FIM.sync_state = antes;
+  }
+}, DOMINGO);
+
+teste("v1.29: duplicata no Omie e outro run já registrou e avisou ⇒ a reconciliação não grava por cima", async () => {
+  aGravacaoCasa = (f) => !("disparo_claim_em" in f);
+  naConfirmacao = { omie_pedido_compra_id: "9001", status: "disparado", disparo_claim_em: null };
+  fluxo = ATE_O_FIM;
+  let n = 0;
+  try {
+    const s = await clicar(livre, CONDICAO, {},
+      () => n++ === 0 ? json({ faultstring: "ERROR: Pedido já cadastrado para o Código de Integração [AFI-501] !" }, 500) : temPo());
+    const rec = patches.filter((p) => (p.corpo.resposta_canal as { reconciliado?: boolean } | undefined)?.reconciliado);
+    igual(rec.map((p) => p.filtros.disparo_claim_em), [`eq.${QUARTA}`], "presa à pendência que este run reivindicou");
+    igual([s.patch, resultado(s).status_final], [{}, "disparado"], "nada sobrescrito");
+  } finally {
+    aGravacaoCasa = () => true;
+    naConfirmacao = {};
+    fluxo = {};
+  }
+});
+
+teste("v1.29: erro ANTES do claim com 'já cadastrado' no texto ⇒ não reconcilia nem apaga o que outro run gravou", async () => {
+  fluxo = { ...ATE_O_FIM, pedido_compra_item: [{ ...(ATE_O_FIM.pedido_compra_item as Record<string, unknown>[])[0], qtde_final: 0, sku_descricao: "PEDIDO JÁ CADASTRADO" }] };
+  try {
+    const s = await clicar(livre, CONDICAO, {}, temPo);
+    igual([claims, s.corpo.falhas], [0, 1], "parou antes do claim, com o erro que é");
+    igual(patches.filter((p) => "omie_pedido_compra_id" in p.corpo).length, 0, "nenhum desfecho gravado");
+  } finally {
+    fluxo = {};
+  }
 });
