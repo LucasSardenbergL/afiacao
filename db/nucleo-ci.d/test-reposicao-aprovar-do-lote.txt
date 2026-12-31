@@ -1,0 +1,2 @@
+# O lote só aprova o status e a condição vistos no resumo, com o pedido travado (duas conexões), e 9 sabotagens (20261230214406).
+db/test-reposicao-aprovar-do-lote.sh 27

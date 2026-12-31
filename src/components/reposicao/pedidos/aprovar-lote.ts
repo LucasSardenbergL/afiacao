@@ -2,8 +2,8 @@
  * Aprovar pedidos de compra em LOTE. A regra é a do individual (motivoBloqueioAprovacao + aprovarEDisparar), repetida
  * pedido a pedido: o que muda é só o resumo antes e o desfecho por pedido depois.
  *
- * O resumo LÊ do banco na hora de abrir, e é essa leitura que vira o token `itensVistos`. O token cobre os ITENS; a
- * condição de pagamento e o status ficam fora dele, por isso são relidos logo antes de cada aprovação.
+ * O resumo LÊ do banco na hora de abrir, e é essa leitura que vira o token `itensVistos`. O token cobre os ITENS; o
+ * status e a condição de pagamento do resumo vão junto, e quem os compara é o servidor, com o pedido travado.
  */
 import { supabase as defaultClient } from '@/integrations/supabase/client';
 import { logger } from '@/lib/logger';
@@ -170,34 +170,11 @@ export async function lerLote(ids: readonly number[], empresa: string): Promise<
 export type Desfecho = 'aprovado' | 'aprovado_conferir' | 'recusado' | 'incerto' | 'nao_processado';
 export type ResultadoDoLote = { id: number; fornecedor: string; desfecho: Desfecho; mensagem: string };
 
-async function motivoMudou(p: PedidoRevisado): Promise<string | null> {
-  const { data, error } = await defaultClient
-    .from('pedido_compra_sugerido')
-    .select('id, status, condicao_pagamento_codigo, condicao_origem')
-    .eq('id', p.id)
-    .maybeSingle();
-  if (error) return 'Não consegui reler o pedido antes de aprovar. Nada foi aprovado';
-  if (!data) return `${MOTIVO_SUMIU}. Nada foi aprovado`;
-  const foraDoLote = motivoNaoMarcavel(data.status);
-  if (foraDoLote) return `${foraDoLote}. O lote não mexeu nele`;
-  if (data.condicao_pagamento_codigo !== p.condicaoCodigo || data.condicao_origem !== p.condicaoOrigem) {
-    return 'A condição de pagamento mudou depois do resumo. Nada foi aprovado: revise de novo';
-  }
-  return null;
-}
-
 const INCERTO = 'A conexão falhou no meio da aprovação: o pedido pode ter sido aprovado. Confira na lista antes de tentar de novo';
 
 async function aprovarUm(p: PedidoRevisado, usuario: string): Promise<Pick<ResultadoDoLote, 'desfecho' | 'mensagem'>> {
   try {
-    const mudou = await motivoMudou(p);
-    if (mudou) return { desfecho: 'recusado', mensagem: mudou };
-  } catch (e) {
-    logger.error('Lote: releitura do pedido falhou', { error: e, pedidoId: p.id });
-    return { desfecho: 'recusado', mensagem: 'Não consegui reler o pedido antes de aprovar. Nada foi aprovado' };
-  }
-  try {
-    const r = await aprovarEDisparar({ pedidoId: p.id, empresa: p.empresa, usuario, itensVistos: p.itensVistos });
+    const r = await aprovarEDisparar({ pedidoId: p.id, empresa: p.empresa, usuario, itensVistos: p.itensVistos, condicaoVista: { codigo: p.condicaoCodigo, origem: p.condicaoOrigem } });
     if (r.incerto) return { desfecho: 'incerto', mensagem: INCERTO };
     if (!r.ok) return { desfecho: 'recusado', mensagem: r.mensagem };
     return { desfecho: r.tipo === 'success' ? 'aprovado' : 'aprovado_conferir', mensagem: r.mensagem };

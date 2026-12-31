@@ -308,6 +308,11 @@ export const AUTHZ_MANIFEST: Record<string, AuthzEntry> = {
     requiredGate: { anyOf: [{ call: 'cap_compras_ler' }] },
     motivo: 'confere os itens vistos na tela e aprova o pedido de compra (money-path); gate private.cap_compras_ler',
   },
+  'public.aprovar_pedido_do_lote': {
+    sensitive: true,
+    requiredGate: { anyOf: [{ call: 'cap_compras_ler' }] },
+    motivo: 'confere status e condição com o pedido travado e delega a aprovar_pedido_conferido (money-path); gate private.cap_compras_ler',
+  },
   // 2026-09-06 — as duas primitivas do SELO DE APROVAÇÃO do pedido Sayerlack
   // (migration 20260906170000, spec docs/superpowers/specs/2026-09-05-selo-aprovacao-…).
   // SECDEF por DESENHO, não por conveniência: como INVOKER, um aprovador sem SELECT em

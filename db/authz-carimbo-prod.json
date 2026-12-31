@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-28T20:00:35.324Z",
-  "sourceHead": "408a2843fd4ecca785062fca4d9dea290ceb330a",
+  "medidoEm": "2026-12-31T01:03:36.604Z",
+  "sourceHead": "2a271fd8a7ebb5e03e5f37543f26cb36b475d6cc",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -12,9 +12,9 @@
     "funcoes": {
       "script": "authz:funcoes:prod",
       "exit": 0,
-      "resumo": "✅ o EXECUTE de prod bate com o contrato nas 133 função(ões) da allowlist. ⚠️ 2 delas têm o fecho FORA do repo (fechadaPor=null) e portanto NÃO são vigiadas pelo CI: public.consolidar_demanda_sku, public.aplicar_sql.",
-      "denominador": "🔎 authz:funcoes:prod — 135 definição(ões) lida(s) para 133 chave(s) da allowlist.",
-      "contratoFingerprint": "549f35f8af192b6e3919930c23e5d3dc0f3d6cffc6c776be7182efea0a233922",
+      "resumo": "✅ o EXECUTE de prod bate com o contrato nas 134 função(ões) da allowlist. ⚠️ 2 delas têm o fecho FORA do repo (fechadaPor=null) e portanto NÃO são vigiadas pelo CI: public.consolidar_demanda_sku, public.aplicar_sql.",
+      "denominador": "🔎 authz:funcoes:prod — 136 definição(ões) lida(s) para 134 chave(s) da allowlist.",
+      "contratoFingerprint": "a67f55eb1d35f345b9f888e6f6a88cd0592c40c69854cc247058d264c235306f",
       "auditorFingerprint": "8971003ee5ae2343ff6129fe9569b7afb3b5cfd5bab5abed86c6e27520c8358f",
       "achados": []
     },
@@ -30,9 +30,9 @@
     "audit": {
       "script": "authz:audit:prod",
       "exit": 0,
-      "resumo": "✅ gate do manifest vale no corpo VIVO das 44 funções, e as 0 reescritas baselinadas batem no md5 de prod.",
-      "denominador": "🔎 authz:audit:prod — 45 definição(ões) lida(s) para 44 chave(s) do manifest.",
-      "contratoFingerprint": "9d90ae6132f87e65dbed840f8b573a824bbb7bc6aaa54677163d6fd2ce5dc6e1",
+      "resumo": "✅ gate do manifest vale no corpo VIVO das 45 funções, e as 0 reescritas baselinadas batem no md5 de prod.",
+      "denominador": "🔎 authz:audit:prod — 46 definição(ões) lida(s) para 45 chave(s) do manifest.",
+      "contratoFingerprint": "2e99f6319afb207fee30ced12b7e6da43deeb1f0043bdd0d41d629371cfa4735",
       "auditorFingerprint": "8243bb07ec22b02ca36694989777a7859c086994435fe38f9e48b649907e8909",
       "achados": []
     },
@@ -57,16 +57,46 @@
     "corpo": {
       "script": "deriva:corpo:prod",
       "exit": 1,
-      "resumo": "deriva-corpo — 1 divergência(s) em prod (1 SEM_PAR) — ver as linhas ❌",
-      "denominador": "🔎 deriva-corpo — 843 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@755030b98 (fetch ok) · prod 2026-12-28 20:01:10.00935Z",
+      "resumo": "deriva-corpo — 6 divergência(s) em prod (4 PATCH_NAO_CONCILIADO, 2 SEM_PAR) — ver as linhas ❌",
+      "denominador": "🔎 deriva-corpo — 843 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@53e5c36c5 (fetch ok) · prod 2026-12-31 01:04:09.721618Z",
       "contratoFingerprint": "bcc45f8609da8d2e88d5c0e5afdce2c848a8d43e016a54d6e71ed657c6508ff5",
       "auditorFingerprint": "97a4c7b0b831b8171f3e55868b5368c48fd3fdb5174a054402537b73b977ea50",
       "achados": [
         {
-          "id": "2021f7353ac34cf8",
-          "linha": "❌ [SEM_PAR] gerar_pedidos_sugeridos_ciclo(text,date): corpo que nenhuma das 44 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261227200000_reposicao_sayerlack_portal_fechado.sql (xmin 20931243)",
-          "primeiraVez": "2026-12-28",
-          "ultimaVez": "2026-12-28"
+          "id": "03fc7fed8053bc04",
+          "linha": "❌ [PATCH_NAO_CONCILIADO] gerar_pedidos_sugeridos_ciclo(text,date): patch(es) por âncora posterior(es) ao último CREATE (20261228030000_reposicao_minimo_forcado_desconta_fila.sql) sem conciliação na baseline: 20261228030000_reposicao_minimo_forcado_desconta_fila.sql — confira se ALTERA (aceite o md5 de prod) ou SO_CITA (xmin 20931243)",
+          "primeiraVez": "2026-12-31",
+          "ultimaVez": "2026-12-31"
+        },
+        {
+          "id": "415c6042364c85ac",
+          "linha": "❌ [SEM_PAR] reposicao_claim_disparo(bigint,text): corpo que nenhuma das 4 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261116130000_sayerlack_cancelado_antes_do_pedido.sql (xmin 21110740)",
+          "primeiraVez": "2026-12-31",
+          "ultimaVez": "2026-12-31"
+        },
+        {
+          "id": "78a4f5edc2b9712d",
+          "linha": "❌ [PATCH_NAO_CONCILIADO] tint_politica_wp_decisao_em(text,timestamp with time zone): patch(es) por âncora posterior(es) ao último CREATE (20261205160000_tint_politica_wp_motor.sql) sem conciliação na baseline: 20261228030000_reposicao_minimo_forcado_desconta_fila.sql — confira se ALTERA (aceite o md5 de prod) ou SO_CITA (xmin 17731210)",
+          "primeiraVez": "2026-12-31",
+          "ultimaVez": "2026-12-31"
+        },
+        {
+          "id": "f7ca57dd6a411133",
+          "linha": "❌ [SEM_PAR] reposicao_encerrar_disparo_sem_po(bigint,timestamp with time zone,text): corpo que nenhuma das 1 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261224235500_reposicao_falha_recomprada_saidas.sql (xmin 21110740)",
+          "primeiraVez": "2026-12-31",
+          "ultimaVez": "2026-12-31"
+        },
+        {
+          "id": "228a4b32d7287b42",
+          "linha": "❌ [PATCH_NAO_CONCILIADO] reposicao_skus_em_envio(text): patch(es) por âncora posterior(es) ao último CREATE (20261228030000_reposicao_minimo_forcado_desconta_fila.sql) sem conciliação na baseline: 20261228030000_reposicao_minimo_forcado_desconta_fila.sql — confira se ALTERA (aceite o md5 de prod) ou SO_CITA (xmin 21110740)",
+          "primeiraVez": "2026-12-31",
+          "ultimaVez": "2026-12-31"
+        },
+        {
+          "id": "ea75540499262b39",
+          "linha": "❌ [PATCH_NAO_CONCILIADO] reposicao_portal_fechado_para(text,text,timestamp with time zone): patch(es) por âncora posterior(es) ao último CREATE (20261228000000_reposicao_sabado_inteiro_so_sayerlack.sql) sem conciliação na baseline: 20261228030000_reposicao_minimo_forcado_desconta_fila.sql — confira se ALTERA (aceite o md5 de prod) ou SO_CITA (xmin 20812730)",
+          "primeiraVez": "2026-12-31",
+          "ultimaVez": "2026-12-31"
         }
       ]
     }
