@@ -206,7 +206,7 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - O motor não muda: segue com `rota_cancelada` / `rota_inativa` da leitura da vaga.
 - A edge já repassa qualquer `vaga_recusada:<motivo>`; só a tela ganhou texto. Sem o Publish, a recusa aparece com o texto genérico e o código.
 - Prova: `db/test-whatsapp-disparo-rota.sh`, CAL1–CAL17 e sabotagens SB89–SB101.
-- *Codex (2026-12-31): aprovar com ajustes*, nenhum defeito na função. Corrigido na prova: faltava o rótulo `amanhã (dd/mm)`, que é o da tela; a SB98 desligava o calendário também no 1º envio; `EXIGE` casava prefixo (CAL1 aceitava CAL10). Limite aceito: feriado cadastrado depois da leitura final, nos instantes até o POST, não é visto.
+- *Codex (2026-12-31): aprovar com ajustes*, nenhum defeito na função. Corrigido na prova: faltava o rótulo `amanhã (dd/mm)`, que é o da tela; a SB98 desligava o calendário também no 1º envio; `EXIGE` casava prefixo (CAL1 aceitava CAL10). *2ª rodada, esforço máximo:* função de novo sem defeito; os asserts novos saíram do preparo compartilhado (quebravam o placar fixo do F1 do agente de pedido), a corrida do CAL15 espera a sessão de verdade em vez de dormir 1,2 s, e o texto da tela não atribui mais a causa. Limite aceito: feriado cadastrado depois da leitura final, nos instantes até o POST, não é visto.
 
 **Revisão do Fable sobre #4794 e #4797: o que sobrou do #4804 (edge do motor v1.9, 2026-12-24).** Veredito dos dois: aprovar com ajustes, nada grave.
 - *Envio sem confirmação fica na tela:* o aviso era um toast de segundos e o botão voltava. Agora o texto permanece e o botão trava; depois de recarregar, ou para outra vendedora, a cotação lê o envio desta rota e trava de novo.

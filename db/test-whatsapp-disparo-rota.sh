@@ -248,6 +248,10 @@ comorole() { Pq -c "SET ROLE $1;" -c "SELECT public.t_trym(\$q\$$2\$q\$);" | tai
 ate_travado() { local i; for i in $(seq 1 200); do
   [ "$(q "SELECT count(*) FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()")" -gt 0 ] && return 0
   sleep 0.05; done; echo "  ⚠️  ate_travado: a sessão concorrente não travou em 10 s"; }
+# ate_na_espera: espera (até 10 s) a RESERVA de outra sessão chegar ao ciclo de espera pelas travas (pg_sleep dentro dela)
+ate_na_espera() { local i; for i in $(seq 1 200); do
+  [ "$(q "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE wait_event = 'PgSleep' AND query LIKE '%whatsapp_template_reservar%' AND pid <> pg_backend_pid()")" -gt 0 ] && return 0
+  sleep 0.05; done; bad "ate_na_espera: a reserva concorrente não chegou à espera em 10 s"; }
 # data da rota RELATIVA ao relógio do banco: hoje+1 em SP — a ÚNICA que a reserva final aceita (route-schedule.ts)
 D=$(q "SELECT ((now() AT TIME ZONE 'America/Sao_Paulo')::date + 1)::text")
 # o corpo que a edge manda: o 2º parâmetro é o rótulo do prazo (formatarPrazoEntrega) — r7 P1-6
@@ -300,13 +304,6 @@ ok "A0e migration do rótulo 'amanhã' aplica sobre a da virada (PRE + corpo + P
 if P -q -1 -f "$MIG_AMANHA" > "$SAB/am2.log" 2>&1; then ok "A0f re-aplicação da migration do rótulo idempotente"
 else bad "A0f re-aplicação do rótulo falhou: $(head -c 600 "$SAB/am2.log")"; fi
 P -q -1 -f "$MIG_CALENDARIO" > "$SAB/cal.log" 2>&1 || { bad "A0g migration do calendário falhou: $(grep -m3 -E 'ERROR|FALHOU' "$SAB/cal.log")"; exit 1; }
-ok "A0g migration do calendário no 1-toque aplica sobre a do rótulo (TRAVA + PRE + corpo + PÓS)"
-if P -q -1 -f "$MIG_CALENDARIO" > "$SAB/cal2.log" 2>&1; then ok "A0h re-aplicação da migration do calendário idempotente"
-else bad "A0h re-aplicação do calendário falhou: $(head -c 600 "$SAB/cal2.log")"; fi
-eq "A0i ACL: service_role executa a reserva; anon e authenticated não" \
-   "$(q "SELECT string_agg(r || '=' || has_function_privilege(r, 'public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', 'EXECUTE'), ',') FROM unnest(ARRAY['anon','authenticated','service_role']) r")" \
-   "anon=false,authenticated=false,service_role=true"
-
 # ══════════════════════════════════════════════════════════════════
 # ZONA 3 — SEEDS (base limpa por check)
 # ══════════════════════════════════════════════════════════════════
@@ -377,6 +374,13 @@ motor_final() {
 # ══════════════════════════════════════════════════════════════════
 # ZONA 4 — ASSERTS
 # ══════════════════════════════════════════════════════════════════
+# aqui, e não no preparo: outras provas importam o arquivo até esta ZONA e têm placar fixo (F1 do agente de pedido)
+ok "A0g migration do calendário no 1-toque aplica sobre a do rótulo (TRAVA + PRE + corpo + PÓS)"
+if P -q -1 -f "$MIG_CALENDARIO" > "$SAB/cal2.log" 2>&1; then ok "A0h re-aplicação da migration do calendário idempotente"
+else bad "A0h re-aplicação do calendário falhou: $(head -c 600 "$SAB/cal2.log")"; fi
+eq "A0i ACL: service_role executa a reserva; anon e authenticated não" \
+   "$(q "SELECT string_agg(r || '=' || has_function_privilege(r, 'public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', 'EXECUTE'), ',') FROM unnest(ARRAY['anon','authenticated','service_role']) r")" \
+   "anon=false,authenticated=false,service_role=true"
 check_feliz() {
   base
   eq "R1 chave ligada + piloto + folga ⇒ reservado" "$(resv "$C1")" "reservado"
@@ -1520,7 +1524,7 @@ check_calendario_espera() { # o feriado cadastrado DURANTE a espera pela trava d
        -c "SELECT pg_sleep(4)" -c "COMMIT" >/dev/null 2>&1 ) & pa=$!
   ate_travado
   ( tplp "$qua" > "$out" 2>&1 ) & pb=$!
-  sleep 1.2; feriado "$qua"
+  ate_na_espera; feriado "$qua"
   wait "$pa" || true; wait "$pb" || true
   eq "CAL15 feriado cadastrado durante a espera pelas travas ⇒ sem_entrega" "$(cat "$out")" "vaga_recusada:sem_entrega"
 }
@@ -2058,6 +2062,7 @@ PY
   P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1
 }
 # EXIGE=<rótulo>: o assert nomeado (rótulo INTEIRO: CAL1 não casa CAL10) TEM de estar entre os vermelhos
+# VERDE=<rótulo>: o controle que a sabotagem NÃO pode derrubar (senão ela é mais larga do que diz)
 sabota() { # rótulo check velho novo [velho2 novo2] — o 2º par é para camada que só cai com as DUAS peças
   local rot="$1" chk="$2"
   espelho "$3" "$4"
@@ -2076,6 +2081,7 @@ PY
   local f0=$FAIL p0=$PASS; VERMELHOS=""; QUIETO=1; "$chk"; QUIETO=0
   if [ "$FAIL" -gt "$f0" ]; then
     case "$VERMELHOS|" in
+      *"|${VERDE:-nenhum}|"*) echo "  ❌ $rot: derrubou também o controle $VERDE (${VERMELHOS#|})"; FAIL=$((f0+1)); PASS=$p0;;
       *"|${EXIGE:+$EXIGE|}"*) echo "  ✅ $rot: $chk ficou VERMELHO em ${VERMELHOS#|}"; FAIL=$f0; PASS=$p0; SABS=$((SABS+1));;
       *) echo "  ❌ $rot: vermelho em ${VERMELHOS#|}, mas não em $EXIGE"; FAIL=$((f0+1)); PASS=$p0;;
     esac
@@ -2689,7 +2695,7 @@ EXIGE=CAL9 sabota "SB96 rota inativa conta como rota" check_calendario_manual " 
 EXIGE=CAL8 sabota "SB97 sábado recusa mesmo com rota ativa" check_calendario_manual "                                  AND NOT EXISTS (SELECT 1 FROM public.route_schedule s
 " "                                  AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM public.route_schedule WHERE false) s
 "
-EXIGE=CAL11 sabota "SB98 reenvio sem o calendário" check_calendario_reenvio "               CASE WHEN NOT v_motor
+EXIGE=CAL11 VERDE=CAL17 sabota "SB98 reenvio sem o calendário" check_calendario_reenvio "               CASE WHEN NOT v_motor
                          AND (EXISTS" "               CASE WHEN NOT v_motor AND NOT EXISTS (SELECT 1 FROM public.whatsapp_template_sends z WHERE z.id = v_id AND z.created_at < pg_catalog.now())
                          AND (EXISTS"
 EXIGE=CAL15 sabota "SB99 calendário lido ANTES das travas" check_calendario_espera "          -- Codex r7 P1-4 / r10 P1-6: trava telefone → cliente; o atendimento pode" "          SELECT count(*) INTO v_n FROM public.route_calendar_override o WHERE o.data = v_data AND o.cancela_rota;
