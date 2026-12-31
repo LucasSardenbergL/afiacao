@@ -2698,7 +2698,7 @@ EXIGE=CAL8 sabota "SB97 sábado recusa mesmo com rota ativa" check_calendario_ma
 EXIGE=CAL11 VERDE=CAL17 sabota "SB98 reenvio sem o calendário" check_calendario_reenvio "               CASE WHEN NOT v_motor
                          AND (EXISTS" "               CASE WHEN NOT v_motor AND NOT EXISTS (SELECT 1 FROM public.whatsapp_template_sends z WHERE z.id = v_id AND z.created_at < pg_catalog.now())
                          AND (EXISTS"
-EXIGE=CAL15 sabota "SB99 calendário lido ANTES das travas" check_calendario_espera "          -- Codex r7 P1-4 / r10 P1-6: trava telefone → cliente; o atendimento pode" "          SELECT count(*) INTO v_n FROM public.route_calendar_override o WHERE o.data = v_data AND o.cancela_rota;
+EXIGE=CAL15 VERDE=ate_na_espera: sabota "SB99 calendário lido ANTES das travas" check_calendario_espera "          -- Codex r7 P1-4 / r10 P1-6: trava telefone → cliente; o atendimento pode" "          SELECT count(*) INTO v_n FROM public.route_calendar_override o WHERE o.data = v_data AND o.cancela_rota;
           -- Codex r7 P1-4 / r10 P1-6: trava telefone → cliente; o atendimento pode" "(EXISTS (SELECT 1 FROM public.route_calendar_override o
                                        WHERE o.data = v_data AND o.cancela_rota IS TRUE)" "(v_n > 0"
 EXIGE=CAL16 sabota "SB101 calendário dispensado para o rótulo 'amanhã'" check_calendario_manual "               CASE WHEN NOT v_motor
