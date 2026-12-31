@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-31T01:20:15.834Z",
-  "sourceHead": "3a7a5f530196b136e1ea9db78f14765b1b26b7e5",
+  "medidoEm": "2026-12-31T17:40:26.688Z",
+  "sourceHead": "643fa0a1292e19faac710a7dda2ca2dfd7bcf468",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -12,9 +12,9 @@
     "funcoes": {
       "script": "authz:funcoes:prod",
       "exit": 0,
-      "resumo": "✅ o EXECUTE de prod bate com o contrato nas 134 função(ões) da allowlist. ⚠️ 2 delas têm o fecho FORA do repo (fechadaPor=null) e portanto NÃO são vigiadas pelo CI: public.consolidar_demanda_sku, public.aplicar_sql.",
-      "denominador": "🔎 authz:funcoes:prod — 136 definição(ões) lida(s) para 134 chave(s) da allowlist.",
-      "contratoFingerprint": "a67f55eb1d35f345b9f888e6f6a88cd0592c40c69854cc247058d264c235306f",
+      "resumo": "✅ o EXECUTE de prod bate com o contrato nas 135 função(ões) da allowlist. ⚠️ 2 delas têm o fecho FORA do repo (fechadaPor=null) e portanto NÃO são vigiadas pelo CI: public.consolidar_demanda_sku, public.aplicar_sql.",
+      "denominador": "🔎 authz:funcoes:prod — 137 definição(ões) lida(s) para 135 chave(s) da allowlist.",
+      "contratoFingerprint": "55510ebcc38c8653e1203d422a359a49a81b844684210a6269da6c9c61b5dec7",
       "auditorFingerprint": "8971003ee5ae2343ff6129fe9569b7afb3b5cfd5bab5abed86c6e27520c8358f",
       "achados": []
     },
@@ -30,9 +30,9 @@
     "audit": {
       "script": "authz:audit:prod",
       "exit": 0,
-      "resumo": "✅ gate do manifest vale no corpo VIVO das 45 funções, e as 0 reescritas baselinadas batem no md5 de prod.",
-      "denominador": "🔎 authz:audit:prod — 46 definição(ões) lida(s) para 45 chave(s) do manifest.",
-      "contratoFingerprint": "2e99f6319afb207fee30ced12b7e6da43deeb1f0043bdd0d41d629371cfa4735",
+      "resumo": "✅ gate do manifest vale no corpo VIVO das 46 funções, e as 0 reescritas baselinadas batem no md5 de prod.",
+      "denominador": "🔎 authz:audit:prod — 47 definição(ões) lida(s) para 46 chave(s) do manifest.",
+      "contratoFingerprint": "aa8f6c41cc2ce9515184af7a02b94399b88c6f8ea73d59fe5b61731ddc3de13d",
       "auditorFingerprint": "8243bb07ec22b02ca36694989777a7859c086994435fe38f9e48b649907e8909",
       "achados": []
     },
@@ -57,26 +57,20 @@
     "corpo": {
       "script": "deriva:corpo:prod",
       "exit": 1,
-      "resumo": "deriva-corpo — 3 divergência(s) em prod (3 SEM_PAR) — ver as linhas ❌",
-      "denominador": "🔎 deriva-corpo — 844 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@62f24041c (fetch ok) · prod 2026-12-31 01:20:45.885206Z",
+      "resumo": "deriva-corpo — 2 divergência(s) em prod (2 SEM_PAR) — ver as linhas ❌",
+      "denominador": "🔎 deriva-corpo — 844 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@abd3a1acc (fetch ok) · prod 2026-12-31 17:41:02.441874Z",
       "contratoFingerprint": "21ef9e31ad0bef6181e3c0fc398cf606bad8002d7830a5b07729fd1b28d42c20",
       "auditorFingerprint": "f04e230b0c3d223bb5e90f154b7be4603f6ac60b675b92f43ef80269c401a29f",
       "achados": [
         {
-          "id": "415c6042364c85ac",
-          "linha": "❌ [SEM_PAR] reposicao_claim_disparo(bigint,text): corpo que nenhuma das 4 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261116130000_sayerlack_cancelado_antes_do_pedido.sql (xmin 21110740)",
+          "id": "c2a5d62bbf9612fc",
+          "linha": "❌ [SEM_PAR] _data_health_compute(): corpo que nenhuma das 43 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261117090000_data_health_sayerlack_carencia_do_envio.sql (xmin 21342893)",
           "primeiraVez": "2026-12-31",
           "ultimaVez": "2026-12-31"
         },
         {
-          "id": "f7ca57dd6a411133",
-          "linha": "❌ [SEM_PAR] reposicao_encerrar_disparo_sem_po(bigint,timestamp with time zone,text): corpo que nenhuma das 1 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261224235500_reposicao_falha_recomprada_saidas.sql (xmin 21110740)",
-          "primeiraVez": "2026-12-31",
-          "ultimaVez": "2026-12-31"
-        },
-        {
-          "id": "cc7ef80335a69862",
-          "linha": "❌ [SEM_PAR] reposicao_skus_em_envio(text): corpo que nenhuma das 3 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261228030000_reposicao_minimo_forcado_desconta_fila.sql (xmin 21110740)",
+          "id": "cc1df3fdb717f622",
+          "linha": "❌ [SEM_PAR] aprovar_pedido_do_lote(bigint,text,jsonb,text,text): corpo que nenhuma das 1 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261230214406_reposicao_aprovar_pedido_do_lote.sql (xmin 21352402)",
           "primeiraVez": "2026-12-31",
           "ultimaVez": "2026-12-31"
         }
