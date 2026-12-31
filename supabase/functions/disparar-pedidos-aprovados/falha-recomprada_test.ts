@@ -69,6 +69,8 @@ async function clicar(rpc: () => Response, pedido: Record<string, unknown> = {},
     if (rota === "company_config") {
       return json([{ key: "reposicao_alerta_pedido_valor_minimo", value: "3000" }, { key: "reposicao_alerta_pedido_fornecedor_ilike", value: "%SAYERLACK%" }]);
     }
+    // Contagem dos itens (a divisão em lotes): sem o cabeçalho, a edge não sabe o tamanho e não envia.
+    if (rota === "pedido_compra_item" && r.method === "HEAD") return new Response(null, { status: 200, headers: { "content-range": "0-0/1" } });
     if (rota === "pedido_compra_item") leuItens = true;
     if (rota.endsWith("/enviar-pedido-portal-sayerlack")) {
       portal++;
