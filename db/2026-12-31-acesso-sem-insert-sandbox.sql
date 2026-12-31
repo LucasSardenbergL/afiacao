@@ -170,7 +170,7 @@ BEGIN
     END IF;
 
     -- authenticated lê profiles por COLUNA.
-    IF (v_tab <> c_audit AND has_table_privilege('service_role', v_tab, 'INSERT') IS NOT TRUE)
+    IF (v_tab IS DISTINCT FROM c_audit AND has_table_privilege('service_role', v_tab, 'INSERT') IS NOT TRUE)
        OR has_any_column_privilege('authenticated', v_tab, 'SELECT') IS NOT TRUE THEN
       RAISE EXCEPTION 'POS FALHOU [app]: service_role sem INSERT ou authenticated sem SELECT em %', v_tab;
     END IF;
