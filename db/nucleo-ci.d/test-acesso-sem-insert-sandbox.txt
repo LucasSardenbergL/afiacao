@@ -1,3 +1,3 @@
 # Autorização: INSERT de sandbox_exec* (LOGIN+BYPASSRLS) em fin_permissoes, commercial_roles, profiles e na auditoria do
 # desligamento dava financeiro, super_admin e employee. Login real antes/depois, app preservado, sabotagens INLINE com controle.
-db/test-acesso-sem-insert-sandbox.sh 108
+db/test-acesso-sem-insert-sandbox.sh 109

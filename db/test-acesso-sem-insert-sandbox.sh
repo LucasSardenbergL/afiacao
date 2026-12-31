@@ -185,7 +185,9 @@ recusa() { novo; P -c "$3"; eq "$1" "$(aplica "$MIG")" "$2"; }
 SD="LANGUAGE sql SECURITY DEFINER"
 INS="INSERT INTO public.fin_permissoes (user_id, perfil) VALUES (gen_random_uuid(), ''cfo'')"
 recusa "C1 INSERT por PUBLIC" "POS FALHOU [escreve]" "GRANT INSERT ON $T TO PUBLIC"
-eq "C2 abortou de verdade: o REVOKE voltou atrás" "$(tenta "$P1" "$(golpe)")" "OK"
+# Pela ACL DIRETA, não pelo golpe: com o INSERT de PUBLIC do C1, o golpe passaria mesmo se o REVOKE tivesse ficado.
+direto() { P -c "SELECT count(*) FROM pg_class c, aclexplode(c.relacl) a WHERE c.oid='$T'::regclass AND a.grantee='$P1'::regrole AND a.privilege_type='INSERT'"; }
+eq "C2 abortou de verdade: o REVOKE voltou atrás" "$(direto)" "1"
 recusa "C3 UPDATE por coluna" "POS FALHOU [escreve]" "GRANT UPDATE (user_id) ON $T TO $P2"
 recusa "C4 função em MAIÚSCULAS, com espaço no nome e em outro schema" "POS FALHOU [atalho]" "CREATE SCHEMA outro; CREATE FUNCTION outro.f() RETURNS void $SD AS 'DELETE FROM PUBLIC . FIN_PERMISSOES'"
 recusa "C5 função com corpo SQL padrão (prosqlbody)" "POS FALHOU [atalho]" "CREATE FUNCTION public.f() RETURNS void $SD BEGIN ATOMIC DELETE FROM public.fin_permissoes; END"
@@ -251,6 +253,7 @@ cega() { printf '%s' "s/IF v_sobra IS NOT NULL THEN\n(\s+)RAISE EXCEPTION 'POS F
 # shellcheck disable=SC2016  # $pos$ é o delimitador do SQL, não variável
 SEM_POS='s/DO \$pos\$.*\$pos\$;//s;'
 SO="s/FOREACH v_papel IN ARRAY c_papeis LOOP\n    FOREACH v_tab/FOREACH v_papel IN ARRAY c_papeis"
+novo; aplica "$MIG" >/dev/null; eq "FC2 a medida do C2 enxerga o REVOKE que fica" "$(direto)" "0"
 novo; eq "FC0 controle antes" "$(aplica "$MIG") $(tenta "$P1" "$(golpe)") $(tenta "$P2" "$(golpe)")" "OK 42501 42501"
 if sabota F1 "${SO}[1:1] LOOP\n    FOREACH v_tab/;"; then novo; eq "F1 esquece o $P2 → a PÓS aborta" "$(aplica "$SAB")" "POS FALHOU [escreve]"; fi
 if sabota F2 "${SO}[2:2] LOOP\n    FOREACH v_tab/;"; then novo; eq "F2 esquece o $P1 → a PÓS aborta" "$(aplica "$SAB")" "POS FALHOU [escreve]"; fi
