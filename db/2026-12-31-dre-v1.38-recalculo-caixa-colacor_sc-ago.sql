@@ -1,6 +1,8 @@
 -- DRE v1.38 (#4925) — recalcula o CAIXA de ago/2026 da colacor_sc: o cálculo de 02/12 é anterior a
 -- quatro baixas (R$ 10.084,01) que só entraram no banco depois, e o cron não refaz caixa antigo.
 -- Trava: só dispara se a competência de ago a dez já saiu na v1.38 e se agosto não estiver fechado.
+-- JÁ APLICADO em 31/12/2026 (tentativa #2283), com `<>` na trava; `IS DISTINCT FROM` entrou depois, só no
+-- registro. Não reaplicar.
 DO $recalculo$
 DECLARE
   r bigint;
@@ -11,7 +13,7 @@ BEGIN
   SELECT count(*) INTO prontos FROM public.fin_dre_snapshots
    WHERE company = 'colacor_sc' AND ano = 2026 AND mes BETWEEN 8 AND 12 AND regime = 'competencia'
      AND detalhamento ? 'conferencia_imposto';
-  IF prontos <> 5 THEN RAISE EXCEPTION 'RECALCULO_COMPETENCIA_ANTIGA: % de 5 meses na v1.38', prontos; END IF;
+  IF prontos IS DISTINCT FROM 5 THEN RAISE EXCEPTION 'RECALCULO_COMPETENCIA_ANTIGA: % de 5 meses na v1.38', prontos; END IF;
   IF EXISTS (SELECT 1 FROM public.fin_fechamentos
               WHERE company = 'colacor_sc' AND ano = 2026 AND mes = 8 AND status <> 'aberto') THEN
     RAISE EXCEPTION 'RECALCULO_MES_FECHADO';
