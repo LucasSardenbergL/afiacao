@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { MessageCircle } from 'lucide-react';
-import { useWhatsappConversations, useWhatsappThread, useLoadOlderWhatsappMessages } from '@/queries/useWhatsappInbox';
+import { useWhatsappConversa, useWhatsappConversations, useWhatsappThread, useLoadOlderWhatsappMessages } from '@/queries/useWhatsappInbox';
 import { useWhatsappSla } from '@/queries/useWhatsappSla';
 import { SlaBadge } from '@/components/whatsapp/SlaBadge';
 import { ClienteDaConversa } from '@/components/whatsapp/ClienteDaConversa';
@@ -94,7 +94,9 @@ export default function WhatsappInbox() {
   const setActiveId = (id: string) => setUrlState({ conversa: id });
   const threadQuery = useWhatsappThread(activeId);
   const messages = threadQuery.data ?? [];
-  const ativa = conversations.find((c) => c.id === activeId);
+  const naLista = conversations.find((c) => c.id === activeId);
+  const avulsa = useWhatsappConversa(activeId, !conversationsQuery.isLoading && !naLista);
+  const ativa = naLista ?? avulsa.data;
 
   return (
     <div className="flex h-[calc(100dvh-theme(spacing.topo-conteudo)-2rem-env(safe-area-inset-bottom))] lg:h-[calc(100dvh-theme(spacing.topo-conteudo)-3rem-env(safe-area-inset-bottom))]">
@@ -139,6 +141,12 @@ export default function WhatsappInbox() {
           <EmptyState tone="operational" icon={MessageCircle} title="Selecione uma conversa" description="" />
         ) : (
           <>
+            {!naLista && avulsa.isError && (
+              <div className="px-4 py-2 border-b text-sm text-status-error" role="alert">
+                Não consegui conferir o cliente desta conversa.{' '}
+                <Button variant="link" size="sm" onClick={() => void avulsa.refetch()}>Tentar de novo</Button>
+              </div>
+            )}
             {ativa && <ClienteDaConversa key={ativa.id} conversaId={ativa.id} clienteId={ativa.customer_user_id}
               onAbrirConversa={setActiveId} />}
             <div className="flex-1 overflow-y-auto p-4 space-y-2">

@@ -139,6 +139,13 @@ describe('outra conversa do mesmo celular', () => {
     expect(screen.queryByText(/escolha o mesmo cliente/)).toBeNull();
   });
 
+  it('fixo parecido com o celular: não manda igualar os clientes', async () => {
+    outras = outra('outro_numero');
+    montar('a');
+    expect(await screen.findByText(/conferir os telefones do cadastro/)).toBeInTheDocument();
+    expect(screen.queryByText(/escolha o mesmo cliente/)).toBeNull();
+  });
+
   it('quem pediu para parar: não manda corrigir', async () => {
     outras = outra('parou');
     montar('a');

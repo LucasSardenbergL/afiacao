@@ -34,6 +34,20 @@ function paraWaMessage(l: LinhaMensagem): WaMessage {
   };
 }
 
+/** A conversa aberta quando ela não está entre as 200 da lista (link direto, conversa antiga). */
+export function useWhatsappConversa(id: string | undefined, buscar: boolean) {
+  return useQuery({
+    // prefixo da lista: o realtime e a escolha de cliente que renovam a lista renovam esta também
+    queryKey: ['whatsapp', 'conversations', 'uma', id],
+    enabled: buscar && id !== undefined,
+    queryFn: async (): Promise<WaConversation> => {
+      const { data, error } = await supabase.from('whatsapp_conversations').select('*').eq('id', id ?? '').single();
+      if (error) throw new Error(error.message);
+      return data;
+    },
+  });
+}
+
 export function useWhatsappConversations() {
   const qc = useQueryClient();
   const q = useQuery({
