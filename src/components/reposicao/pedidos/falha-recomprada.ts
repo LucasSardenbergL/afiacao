@@ -46,8 +46,8 @@ export const semDesfecho = (p: { status: string; disparo_claim_em?: string | nul
   p.status === 'falha_envio' && !!p.disparo_claim_em;
 
 /** A execução morreu depois de reivindicar o disparo: o pedido segue aprovado e o banco segura os itens. 15 min = run em voo. */
-export const aprovadoSemDesfecho = (p: { status: string; disparo_claim_em?: string | null }, agora = Date.now()): boolean =>
-  p.status === 'aprovado_aguardando_disparo' && !!p.disparo_claim_em && agora - Date.parse(p.disparo_claim_em) > 15 * 60_000;
+export const aprovadoSemDesfecho = (p: { status: string; disparo_claim_em?: string | null; disparo_claim_ultimo_em?: string | null }, agora = Date.now()): boolean =>
+  p.status === 'aprovado_aguardando_disparo' && !!p.disparo_claim_em && agora - Date.parse(p.disparo_claim_ultimo_em ?? p.disparo_claim_em) > 15 * 60_000;
 
 export const AVISO_APROVADO_SEM_DESFECHO =
   'O disparo deste pedido foi interrompido e o Omie pode ter recebido. Até isso ser resolvido, os itens não entram em compra nova. Dispare de novo: não duplica, porque o código do pedido é o mesmo';

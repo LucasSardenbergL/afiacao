@@ -151,5 +151,6 @@ Da 4ª revisão, ainda antes do deploy:
 - **A guarda não pode depender de `disparo_claim_em`.** A primeira versão exigia protocolo E marca; a conferência limpa a marca no meio de um
   re-disparo, e a porta reabria. Regra: a prova é o fato permanente (o protocolo), nunca a marca temporária que outro fluxo apaga.
 - **Releitura que falha não lança:** o tratamento de falha gravaria a linha e renovaria `atualizado_em`, o relógio do watchdog.
-- **A reconciliação por duplicata** tinha o mesmo defeito da conferência (apagava o aviso ao fornecedor) e ganhou a mesma condição.
+- **A reconciliação por duplicata** tinha o mesmo defeito da conferência (apagava o aviso ao fornecedor) e ganhou a mesma condição. Só vale depois do claim deste run (5ª
+  revisão): erro anterior com "já cadastrado" no texto gravaria sem condição.
 - **Aprovado com disparo interrompido** segurava os itens sem aparecer na fila de atenção. Agora aparece depois de 15 min.

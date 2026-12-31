@@ -191,6 +191,8 @@ describe('na tela', () => {
     const p = (min: number, status = 'aprovado_aguardando_disparo') => ({ status, disparo_claim_em: new Date(agora - min * 60_000).toISOString() });
     expect([p(16), p(14), p(16, 'disparado')].map((x) => aprovadoSemDesfecho(x, agora))).toEqual([true, false, false]);
     expect(aprovadoSemDesfecho({ status: 'aprovado_aguardando_disparo', disparo_claim_em: null }, agora)).toBe(false);
+    // retomada agora há pouco de uma pendência antiga: vale a última tentativa
+    expect(aprovadoSemDesfecho({ ...p(600), disparo_claim_ultimo_em: p(1).disparo_claim_em }, agora)).toBe(false);
   });
   it('com protocolo do portal: avisa, e a saída é só re-disparar', () => {
     linha({ p: ped({ disparo_claim_em: CLAIM, portal_protocolo: '123' }), onDisparar: vi.fn(), onConferir: vi.fn() });

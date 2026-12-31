@@ -20,6 +20,7 @@ async function clicar(rpc: () => Response, pedido: Record<string, unknown> = {},
   h.limpar();
   encerrou = [];
   patches = [];
+  claims = 0;
   portal = 0;
   const escritas: string[] = [];
   let log: Record<string, unknown> = {};
@@ -73,6 +74,7 @@ async function clicar(rpc: () => Response, pedido: Record<string, unknown> = {},
       portal++;
       if (fluxo[rota]) return json(fluxo[rota], 202); // o status real do modo async
     }
+    if (rota === "rpc/reposicao_claim_disparo") claims++;
     const resposta = fluxo[rota];
     if (resposta !== undefined) return json((r.headers.get("accept") ?? "").includes("vnd.pgrst.object") ? (resposta as unknown[])[0] : resposta);
     return json([]);
@@ -86,6 +88,7 @@ async function clicar(rpc: () => Response, pedido: Record<string, unknown> = {},
 }
 let relerFalha = false;
 let preFalha = false;
+let claims = 0;
 /** O que a releitura colada no envio ao portal encontra, quando outro run mudou a linha depois da seleção. */
 let noPreEnvio: Record<string, unknown> = {};
 let patches: { corpo: Record<string, unknown>; filtros: Record<string, string> }[] = [];
@@ -301,10 +304,11 @@ const mudaNa = (n: number, depois: () => Response) => {
   let i = 0;
   return () => (++i >= n ? depois() : livre());
 };
+const CONDICAO = { condicao_pagamento_codigo: "000", condicao_pagamento_descricao: "A vista", num_parcelas: 1, dias_parcelas: [0] };
 async function ateOFim(rpc: () => Response, pedido: Record<string, unknown> = {}) {
   fluxo = ATE_O_FIM;
   try {
-    return await clicar(rpc, { condicao_pagamento_codigo: "000", condicao_pagamento_descricao: "A vista", num_parcelas: 1, dias_parcelas: [0], ...pedido }, {}, () => json({ nCodPed: 9001, cNumero: "123" }));
+    return await clicar(rpc, { ...CONDICAO, ...pedido }, {}, () => json({ nCodPed: 9001, cNumero: "123" }));
   } finally {
     fluxo = {};
   }
@@ -516,8 +520,10 @@ teste("v1.29: a conferência limpou a marca no meio do re-disparo ⇒ o protocol
   noPreEnvio = { status: "disparado", disparo_claim_em: null };
   fluxo = { ...ATE_O_FIM, "rpc/reposicao_claim_disparo": { claimed: false, motivo: "status disparado" } };
   try {
-    const s = await clicar(livre, { ...NA_FABRICA, status_envio_portal: "erro_retentavel" });
+    const s = await clicar(livre, { ...CONDICAO, ...NA_FABRICA, status_envio_portal: "erro_retentavel" });
     igual([portal, s.omie.filter((c) => c.startsWith("Incluir"))], [0, []], "nem fábrica nem outro PO");
+    igual([claims, s.corpo.nao_disparados, s.corpo.falhas], [1, 1, 0], "quem barrou foi o claim, não outro erro");
+    igual(patches.filter((p) => p.corpo.status === "falha_envio").length, 0, "não grava falha por cima do disparado");
   } finally {
     noPreEnvio = {};
     fluxo = {};
@@ -541,7 +547,7 @@ teste("v1.29: duplicata no Omie e outro run já registrou e avisou ⇒ a reconci
   fluxo = ATE_O_FIM;
   let n = 0;
   try {
-    const s = await clicar(livre, { condicao_pagamento_codigo: "000", condicao_pagamento_descricao: "A vista", num_parcelas: 1, dias_parcelas: [0] }, {},
+    const s = await clicar(livre, CONDICAO, {},
       () => n++ === 0 ? json({ faultstring: "ERROR: Pedido já cadastrado para o Código de Integração [AFI-501] !" }, 500) : temPo());
     const rec = patches.filter((p) => (p.corpo.resposta_canal as { reconciliado?: boolean } | undefined)?.reconciliado);
     igual(rec.map((p) => p.filtros.disparo_claim_em), [`eq.${QUARTA}`], "presa à pendência que este run reivindicou");
@@ -549,6 +555,17 @@ teste("v1.29: duplicata no Omie e outro run já registrou e avisou ⇒ a reconci
   } finally {
     aGravacaoCasa = () => true;
     naConfirmacao = {};
+    fluxo = {};
+  }
+});
+
+teste("v1.29: erro ANTES do claim com 'já cadastrado' no texto ⇒ não reconcilia nem apaga o que outro run gravou", async () => {
+  fluxo = { ...ATE_O_FIM, pedido_compra_item: [{ ...(ATE_O_FIM.pedido_compra_item as Record<string, unknown>[])[0], qtde_final: 0, sku_descricao: "PEDIDO JÁ CADASTRADO" }] };
+  try {
+    const s = await clicar(livre, CONDICAO, {}, temPo);
+    igual([claims, s.corpo.falhas], [0, 1], "parou antes do claim, com o erro que é");
+    igual(patches.filter((p) => "omie_pedido_compra_id" in p.corpo).length, 0, "nenhum desfecho gravado");
+  } finally {
     fluxo = {};
   }
 });

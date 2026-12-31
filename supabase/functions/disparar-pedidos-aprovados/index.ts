@@ -1722,7 +1722,9 @@ async function processarPedido(
     // ("já cadastrado"). Isso significa que o PV pode JÁ existir (corrida disparo×cron
     // ou retry pós-crash) → reconciliar, NÃO falhar. Só em produção (dry_run não cria
     // PV persistente que queiramos reconciliar como disparado real).
-    if (modo === "producao" && isOmiePedidoJaCadastrado(msg)) {
+    // Sem pendência reivindicada NESTE run o Omie nem foi chamado: "já cadastrado" veio de outro erro (ex.: descrição de item), e
+    // reconciliar gravaria sem condição por cima de quem registrou.
+    if (modo === "producao" && pendenteDesde !== null && isOmiePedidoJaCadastrado(msg)) {
       let existente: { id: string; numero: string } | null = null;
       let consultaErro: string | null = null;
       try {
