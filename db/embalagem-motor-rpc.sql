@@ -672,8 +672,8 @@ BEGIN
              WHEN trocou THEN ceil(GREATEST(b.falta_com_minimo, b.minimo_restante) / b.conv_troca)
              WHEN b.minimo_forcado_manual IS NOT NULL AND b.minimo_forcado_manual > 0
                   THEN ceil(GREATEST(b.falta_com_minimo, b.minimo_restante) / COALESCE(b.conv_ancora, 1))
-             ELSE ceil(LEAST(b.estoque_maximo - b.estoque_efetivo,
-                             COALESCE(b.cap_teto_ancora, b.estoque_maximo - b.estoque_efetivo)) / COALESCE(b.conv_ancora, 1))
+             ELSE ceil(LEAST(b.falta_com_minimo,
+                             COALESCE(b.cap_teto_ancora, b.falta_com_minimo)) / COALESCE(b.conv_ancora, 1))
            END AS qtde_final,
            -- [TETO cobertura] o que a linha compraria SEM o cap (mesma unidade de qtde_final — embalagens no galão):
            -- rastro p/ item/log; capada ⇔ qtde_final < qtde_sem_teto (comparação nos consumidores).
@@ -681,7 +681,7 @@ BEGIN
              WHEN trocou THEN ceil(GREATEST(b.falta_com_minimo, b.minimo_restante) / b.conv_troca)
              WHEN b.minimo_forcado_manual IS NOT NULL AND b.minimo_forcado_manual > 0
                   THEN ceil(GREATEST(b.falta_com_minimo, b.minimo_restante) / COALESCE(b.conv_ancora, 1))
-             ELSE ceil((b.estoque_maximo - b.estoque_efetivo) / COALESCE(b.conv_ancora, 1))
+             ELSE ceil(b.falta_com_minimo / COALESCE(b.conv_ancora, 1))
            END AS qtde_sem_teto,
            b.cap_teto_ancora, b.teto_dias_linha, b.demanda_diaria_linha, b.classe_abc_efetiva,
            -- custo da linha: galão → preço-app (R$/embalagem, nunca 0); quartinho → cmc (R$/unidade Omie) × conv
@@ -733,15 +733,15 @@ BEGIN
              -- (estoque consolidado QT+GL ÷ demanda só da âncora subcontaria → subcompra; Codex P1) e SEM
              -- minimo_forcado_manual (decisão humana vence). Piso de SERVIÇO ceil(pp − estoque): o cap corta o
              -- lote ACIMA do ponto de pedido, nunca a proteção — pp=1/estoque=1 compra 0 (mata o dente 1↔2),
-             -- pp alto segue reposto até o pp (sem ruptura). Nunca negativo: no gatilho, estoque ≤ pp.
+             -- pp alto segue reposto até o pp (sem ruptura). A fila do código antigo já é estoque a caminho: abate dos dois.
              CASE
                WHEN b0.teto_dias_linha IS NOT NULL
                 AND b0.equiv_grupo IS NULL
                 AND COALESCE(b0.minimo_forcado_manual, 0) <= 0
                 AND COALESCE(b0.demanda_diaria_linha, 0) > 0
                THEN GREATEST(
-                      floor(b0.teto_dias_linha * b0.demanda_diaria_linha - b0.estoque_efetivo),
-                      GREATEST(0, ceil(b0.ponto_pedido - b0.estoque_efetivo))
+                      floor(b0.teto_dias_linha * b0.demanda_diaria_linha - b0.estoque_efetivo - b0.fila_codigo_antigo),
+                      GREATEST(0, ceil(b0.ponto_pedido - b0.estoque_efetivo - b0.fila_codigo_antigo))
                     )
                ELSE NULL
              END AS cap_teto_ancora
@@ -754,7 +754,7 @@ BEGIN
         FROM sku_base sb
         -- [MÍNIMO × FILA] regra do Lucas (2026-12-27): comprar só o que falta. O que está na fila abate do mínimo; senão cada
         -- rodada comprava o mínimo inteiro de novo. O que já foi despachado não abate: é outra compra. A fila do código antigo
-        -- abate também da falta. Só a linha COM mínimo lê falta_com_minimo: sem ele a conta é a de antes.
+        -- abate também da falta, com ou sem mínimo (regra do Lucas, 2026-12-31).
         CROSS JOIN LATERAL (
           SELECT sb.estoque_maximo - sb.estoque_efetivo - sb.fila_codigo_antigo AS falta_com_minimo,
                  GREATEST(0, COALESCE(sb.minimo_forcado_manual, 0) - sb.fila_propria - sb.fila_codigo_antigo) AS minimo_restante
