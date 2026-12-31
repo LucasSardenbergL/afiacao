@@ -28,9 +28,10 @@ export const respostaSonda = criarRespostaSonda("omie-sync-metadados");
 // v1.4 (2026-11-21) — só re-empacota `_shared/zeramento-estoque.ts` (importa `avaliarCompletudeListagem`, que NÃO mudou): a trilha NULL do zeramento não roda aqui.
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
 // v1.8: só anotações de tipo (erros do build-errors.log do Lovable). O JavaScript gerado do index.ts é idêntico ao da anterior.
-export const VERSAO = "v1.8-so-tipos";
+// v1.9 (2026-12-31): sincroniza também o catálogo de condições de pagamento da Oben (condicoes.ts).
+export const VERSAO = "v1.9-condicoes-pagamento";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
-  "esta edge reescreve o catálogo omie_products das duas contas e carimba o marcador de " +
+  "esta edge reescreve o catálogo omie_products das duas contas e o de condições de pagamento, e carimba o marcador de " +
   "frescor sync_state — o run parcial apaga o sinal de que foi parcial";

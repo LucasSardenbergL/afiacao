@@ -16,6 +16,7 @@ import {
   ENTITY_AUSENTES,
   planejarInativacao,
 } from "./ausentes.ts";
+import { type CondicaoLocal, CONDICOES_POR_PAGINA, ENTITY_CONDICOES, sincronizarCondicoes } from "./condicoes.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 
 const OMIE_API_URL = "https://app.omie.com.br/api/v1";
@@ -440,6 +441,62 @@ async function syncMetadadosAccount(
   };
 }
 
+// Condições de pagamento da Oben — regra e guardas em condicoes.ts. Só a Oben: é a única empresa do catálogo.
+function sincronizarCondicoesOben(db: SupabaseClient) {
+  const TABELA = "omie_condicao_pagamento_catalogo";
+  const EMPRESA = "OBEN";
+  const conta = getCredentials("vendas").label;
+  return sincronizarCondicoes({
+    agora: () => Date.now(),
+    pagina: (pagina) =>
+      callOmie("vendas", "geral/parcelas/", "ListarParcelas", { pagina, registros_por_pagina: CONDICOES_POR_PAGINA }),
+    lerAnterior: async () => {
+      const { data, error } = await db.from("sync_state").select("metadata")
+        .eq("entity_type", ENTITY_CONDICOES).eq("account", conta).maybeSingle();
+      if (error) throw new Error(`leitura do conjunto anterior de condições: ${error.message}`);
+      return (data?.metadata ?? null) as ConjuntoAnterior | null;
+    },
+    lerLocais: () =>
+      fetchAll<CondicaoLocal>(
+        (f, t) =>
+          db.from(TABELA).select("codigo, num_parcelas, ativo").eq("empresa", EMPRESA)
+            .order("codigo", { ascending: true }).range(f, t),
+        `${TABELA}:${EMPRESA}`,
+      ),
+    gravar: async (linhas, quando) => {
+      const { error } = await db.from(TABELA).upsert(
+        linhas.map((l) => ({ ...l, empresa: EMPRESA, ultima_sincronizacao: quando })),
+        { onConflict: "empresa,codigo" },
+      );
+      if (error) throw new Error(`gravação das condições: ${error.message}`);
+    },
+    inativar: async (codigos, antesDe) => {
+      const { data, error } = await db.from(TABELA).update({ ativo: false })
+        .eq("empresa", EMPRESA).eq("ativo", true).lt("ultima_sincronizacao", antesDe)
+        .in("codigo", codigos).select("codigo");
+      if (error) throw new Error(`inativação de condições: ${error.message}`);
+      return (data ?? []).map((r) => String(r.codigo));
+    },
+    registrar: async (r) => {
+      const agora = new Date().toISOString();
+      const { error } = await db.from("sync_state").upsert(
+        {
+          entity_type: ENTITY_CONDICOES,
+          account: conta,
+          status: r.status,
+          error_message: r.erro === null ? null : redigirSegredo(r.erro).slice(0, 500),
+          updated_at: agora,
+          metadata: r.metadata,
+          // `last_sync_at` é o último SUCESSO: abertura e falha não o avançam.
+          ...(r.status === "complete" ? { last_sync_at: agora, total_synced: r.gravadas } : {}),
+        },
+        { onConflict: "entity_type,account" },
+      );
+      if (error) throw new Error(`registro das condições em sync_state: ${error.message}`);
+    },
+  });
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -487,7 +544,7 @@ Deno.serve(async (req) => {
       ? corpoBruto.accounts
       : ["vendas", "colacor_vendas"];
 
-    const results = [];
+    const results: Array<Record<string, unknown>> = [];
     for (const acct of accounts) {
       try {
         results.push(await syncMetadadosAccount(supabaseAdmin, acct));
@@ -495,6 +552,13 @@ Deno.serve(async (req) => {
         console.error(`[metadados] falhou para ${acct}:`, err);
         results.push({ account: acct, error: String(err) });
         await invalidarAusentes(supabaseAdmin, getCredentials(acct).label, `conta abortou: ${mensagemDeErro(err) ?? "erro sem mensagem utilizável"}`);
+      }
+      // Depois dos produtos e fora do try deles: uma etapa não derruba a outra.
+      if (acct === "vendas") {
+        const r = await sincronizarCondicoesOben(supabaseAdmin);
+        const condicoes = { ...r, erro: r.erro === null ? null : redigirSegredo(r.erro) };
+        console.log(`[condicoes] ${JSON.stringify(condicoes)}`);
+        results.push({ etapa: ENTITY_CONDICOES, ...condicoes });
       }
     }
 
