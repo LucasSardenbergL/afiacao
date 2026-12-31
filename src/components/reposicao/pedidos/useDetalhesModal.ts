@@ -333,6 +333,8 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
         empresa: pedido.empresa,
         usuario: user?.email ?? 'sistema',
         itensVistos,
+        // Trocada aqui = acabou de ser gravada como escolha humana; senão, a que o pedido tinha ao abrir.
+        condicaoVista: { codigo: condicaoCodigo, origem: condicaoMudou ? 'manual_humano' : pedido.condicao_origem ?? null },
       });
     },
     onSuccess: (result) => {
