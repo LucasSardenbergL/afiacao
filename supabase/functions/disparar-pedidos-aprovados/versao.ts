@@ -28,7 +28,7 @@ export const respostaSonda = criarRespostaSonda("disparar-pedidos-aprovados");
 // v1.29: "Conferir no Omie" vale também para a falha sem desfecho que não foi recomprada (o banco passou a segurar a compra do item).
 // Também: a conferência só grava sobre a pendência que leu (não apaga o aviso já dado ao fornecedor), e pedido com protocolo e disparo
 // pendente nunca volta à fábrica: fecha o estado do portal e só registra no Omie.
-export const VERSAO = "v1.29-conferir-sem-recompra";
+export const VERSAO = "v1.30-divisao-recusada-nao-envia";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO = "esta edge cria pedido de compra REAL no Omie, inclusive em dry_run";
