@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-31T01:03:36.604Z",
-  "sourceHead": "2a271fd8a7ebb5e03e5f37543f26cb36b475d6cc",
+  "medidoEm": "2026-12-31T01:20:15.834Z",
+  "sourceHead": "3a7a5f530196b136e1ea9db78f14765b1b26b7e5",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -57,26 +57,14 @@
     "corpo": {
       "script": "deriva:corpo:prod",
       "exit": 1,
-      "resumo": "deriva-corpo — 6 divergência(s) em prod (4 PATCH_NAO_CONCILIADO, 2 SEM_PAR) — ver as linhas ❌",
-      "denominador": "🔎 deriva-corpo — 843 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@53e5c36c5 (fetch ok) · prod 2026-12-31 01:04:09.721618Z",
-      "contratoFingerprint": "bcc45f8609da8d2e88d5c0e5afdce2c848a8d43e016a54d6e71ed657c6508ff5",
-      "auditorFingerprint": "97a4c7b0b831b8171f3e55868b5368c48fd3fdb5174a054402537b73b977ea50",
+      "resumo": "deriva-corpo — 3 divergência(s) em prod (3 SEM_PAR) — ver as linhas ❌",
+      "denominador": "🔎 deriva-corpo — 844 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@62f24041c (fetch ok) · prod 2026-12-31 01:20:45.885206Z",
+      "contratoFingerprint": "21ef9e31ad0bef6181e3c0fc398cf606bad8002d7830a5b07729fd1b28d42c20",
+      "auditorFingerprint": "f04e230b0c3d223bb5e90f154b7be4603f6ac60b675b92f43ef80269c401a29f",
       "achados": [
-        {
-          "id": "03fc7fed8053bc04",
-          "linha": "❌ [PATCH_NAO_CONCILIADO] gerar_pedidos_sugeridos_ciclo(text,date): patch(es) por âncora posterior(es) ao último CREATE (20261228030000_reposicao_minimo_forcado_desconta_fila.sql) sem conciliação na baseline: 20261228030000_reposicao_minimo_forcado_desconta_fila.sql — confira se ALTERA (aceite o md5 de prod) ou SO_CITA (xmin 20931243)",
-          "primeiraVez": "2026-12-31",
-          "ultimaVez": "2026-12-31"
-        },
         {
           "id": "415c6042364c85ac",
           "linha": "❌ [SEM_PAR] reposicao_claim_disparo(bigint,text): corpo que nenhuma das 4 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261116130000_sayerlack_cancelado_antes_do_pedido.sql (xmin 21110740)",
-          "primeiraVez": "2026-12-31",
-          "ultimaVez": "2026-12-31"
-        },
-        {
-          "id": "78a4f5edc2b9712d",
-          "linha": "❌ [PATCH_NAO_CONCILIADO] tint_politica_wp_decisao_em(text,timestamp with time zone): patch(es) por âncora posterior(es) ao último CREATE (20261205160000_tint_politica_wp_motor.sql) sem conciliação na baseline: 20261228030000_reposicao_minimo_forcado_desconta_fila.sql — confira se ALTERA (aceite o md5 de prod) ou SO_CITA (xmin 17731210)",
           "primeiraVez": "2026-12-31",
           "ultimaVez": "2026-12-31"
         },
@@ -87,14 +75,8 @@
           "ultimaVez": "2026-12-31"
         },
         {
-          "id": "228a4b32d7287b42",
-          "linha": "❌ [PATCH_NAO_CONCILIADO] reposicao_skus_em_envio(text): patch(es) por âncora posterior(es) ao último CREATE (20261228030000_reposicao_minimo_forcado_desconta_fila.sql) sem conciliação na baseline: 20261228030000_reposicao_minimo_forcado_desconta_fila.sql — confira se ALTERA (aceite o md5 de prod) ou SO_CITA (xmin 21110740)",
-          "primeiraVez": "2026-12-31",
-          "ultimaVez": "2026-12-31"
-        },
-        {
-          "id": "ea75540499262b39",
-          "linha": "❌ [PATCH_NAO_CONCILIADO] reposicao_portal_fechado_para(text,text,timestamp with time zone): patch(es) por âncora posterior(es) ao último CREATE (20261228000000_reposicao_sabado_inteiro_so_sayerlack.sql) sem conciliação na baseline: 20261228030000_reposicao_minimo_forcado_desconta_fila.sql — confira se ALTERA (aceite o md5 de prod) ou SO_CITA (xmin 20812730)",
+          "id": "cc7ef80335a69862",
+          "linha": "❌ [SEM_PAR] reposicao_skus_em_envio(text): corpo que nenhuma das 3 versão(ões) commitadas explica — edição manual, ou DDL aplicada ANTES do merge (compare com as migrations das branches abertas) — último CREATE: 20261228030000_reposicao_minimo_forcado_desconta_fila.sql (xmin 21110740)",
           "primeiraVez": "2026-12-31",
           "ultimaVez": "2026-12-31"
         }
