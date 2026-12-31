@@ -222,3 +222,11 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - *Tempo:* o orçamento de 110 s conta desde o início da execução, e pulados e adiados vão ao ledger em lote de 500. Antes era uma gravação por cliente, fora do orçamento, com risco de a edge morrer no meio.
 - *Descartado:* chamar a checagem de destino do banco antes de cotar. `service_role` não tem EXECUTE nela, e ela varre os cadastros antes de olhar o aceite, então não economizaria.
 - *Ficou de fora:* mandar `travado` para o fim da fila; só pesa quando houver centenas de clientes com aceite na mesma rota.
+
+**PARAR colado no POST (2026-12-31, revisão retroativa do Codex, itens 1 e 2).** O texto livre só olhava `opt_out`: um PARAR gravado no bruto cujo registro falhou já era pendência no banco e a mensagem saía. E o template não reconferia nada entre a reserva e o POST. Latente: 0 conversas em produção e `envio_ativo` desligado.
+- *A porta:* `whatsapp_envio_veto(conversa, envio)` (migration `20261231220000`), só para o `service_role`. `whatsapp_inbound_pendencia` e os vetos da reserva são internos (42501 para a edge), por isso o conserto não coube só nas edges. Não há regra nova: texto livre usa o gate da origem `manual`; template usa o ramo da reserva para a origem da linha (proposta e aviso reconferem também o aceite e o cliente).
+- *Só `'livre'` autoriza.* Motivo, erro, nulo, formato estranho ou 5 s sem resposta: não envia. No template a reserva volta com `retry_seguro` e a resposta é `vaga_recusada`, como na virada do dia, que segue conferida por último. A unidade do teto diário fica gasta.
+- *Ordem de deploy:* migration ANTES das duas edges. Sem ela, nenhuma das duas envia.
+- *Janela residual (aceita, não zerada):* o PARAR que o banco confirmar depois da resposta do veto ainda cruza com o POST (até 15 s no template; o texto livre não tem limite próprio), e o que ainda não chegou ao nosso webhook ninguém conhece. Fechar exigiria segurar a trava do consentimento durante a chamada ao provedor.
+- *Aviso de pedido:* se o banco não responder ao veto, o aviso termina como `falhou` e não é repetido (perde-se um aviso, nunca se manda a mais).
+- Prova: `db/test-whatsapp-envio-veto.sh`, 8 sabotagens em C e pt_BR; 11 nas edges.

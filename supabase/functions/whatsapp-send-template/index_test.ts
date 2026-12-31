@@ -30,6 +30,8 @@ type Cenario = {
   rotas?: Record<string, (n: number) => Resposta>;
   /** Instante de SP depois da resposta da reserva (default: o dia não vira). */
   depoisDaReserva?: number;
+  /** Instante de SP depois da resposta do veto. */
+  depoisDoVeto?: number;
   /** O provedor falso rejeita quando o sinal do pedido venceu. */
   respeitaSinal?: boolean;
 };
@@ -43,6 +45,7 @@ const FINALIZA = "PATCH /rest/v1/whatsapp_template_sends";
 const LINHA_ENVIO = "GET /rest/v1/whatsapp_template_sends";
 const TEMPLATE = "GET /rest/v1/whatsapp_templates";
 const PROVEDOR = "POST /messages";
+const VETO = "POST /rest/v1/rpc/whatsapp_envio_veto";
 const FALHA: Resposta = { status: 400, corpo: { code: "XX000", message: "falha simulada" } };
 
 const linhaConversa = { id: CONV, phone_key: "37999990001", opt_in_status: "desconhecido" };
@@ -55,6 +58,7 @@ const FELIZ: Record<string, (n: number) => Resposta> = {
   [CARTEIRA]: () => ({ corpo: [{ owner_user_id: OPERADOR }] }),
   [CONVERSA_CRIA]: () => ({ status: 201, corpo: linhaConversa }),
   [RESERVA]: () => ({ corpo: reserva("reservado") }),
+  [VETO]: () => ({ corpo: "livre" }),
   [FINALIZA]: () => ({ corpo: [{ id: SEND }] }),
   [LINHA_ENVIO]: () => ({ corpo: [{ status: "queued", retry_seguro: false, tentativa_id: TOKEN }] }),
   [PROVEDOR]: () => ({ corpo: { messages: [{ id: "wamid.TESTE" }] } }),
@@ -83,6 +87,7 @@ async function rodar(c: Cenario = {}) {
     if (!responder) throw new Error(`rota inesperada: ${rota}`);
     const { status = 200, corpo } = responder(saidas.filter((s) => s.rota === rota).length);
     if (rota === RESERVA && c.depoisDaReserva !== undefined) agora = c.depoisDaReserva;
+    if (rota === VETO && c.depoisDoVeto !== undefined) agora = c.depoisDoVeto;
     return new Response(corpo === null ? null : JSON.stringify(corpo), { status, headers: { "content-type": "application/json" } });
   });
   globalThis.Date = class extends DateReal {
@@ -165,6 +170,60 @@ Deno.test("a liberação GRAVOU e só a resposta se perdeu ⇒ relê a linha e n
 Deno.test("a releitura também falha ⇒ na dúvida, reserva presa", async () => {
   const r = await rodar({ depoisDaReserva: DEPOIS, rotas: { [FINALIZA]: () => FALHA, [LINHA_ENVIO]: () => FALHA } });
   igual([r.status, r.corpo.reserva_liberada], [409, false], "resposta");
+});
+
+// PARAR que chega entre a reserva e o POST: o banco é consultado de novo, colado no POST, pela linha DESTE envio.
+Deno.test("o veto é conferido DEPOIS da reserva e é a última ida ao banco antes do POST", async () => {
+  const r = await rodar();
+  igual(r.de(VETO).map((s) => s.corpo), [{ p_conversa: CONV, p_envio: SEND }], "parâmetros");
+  const rotas = r.saidas.map((s) => s.rota);
+  igual(rotas.slice(rotas.indexOf(RESERVA), rotas.indexOf(PROVEDOR) + 1), [RESERVA, VETO, PROVEDOR], "ordem");
+});
+
+for (const origem of ["proposta", "status_pedido", "manual", "rota"]) {
+  for (const motivo of ["opt_out", "opt_out_cliente", "parada_sem_fato", "parada_sem_telefone", "sem_consentimento_ofertas"]) {
+    Deno.test(`${origem}: ${motivo} entre a reserva e o POST ⇒ nada sai e a reserva volta com retry_seguro`, async () => {
+      const r = await rodar({ origem, rotas: { [VETO]: () => ({ corpo: motivo }) } });
+      igual([r.status, r.corpo.error, r.corpo.motivo, r.corpo.reserva_liberada, r.corpo.nada_reservado],
+        [409, "vaga_recusada", motivo, true, undefined], "resposta");
+      igual(r.corpo.detail, undefined, "sem detail: a tela usa o texto dela para o motivo");
+      igual(r.de(PROVEDOR).length, 0, "nenhum POST ao provedor");
+      const fim = r.de(FINALIZA);
+      igual(fim.map((s) => s.corpo), [{ status: "failed", retry_seguro: true, erro: `nao_enviado: ${motivo} entre a reserva e o POST` }], "finalização");
+      igual([fim[0].busca.get("id"), fim[0].busca.get("tentativa_id"), fim[0].busca.get("status")],
+        [`eq.${SEND}`, `eq.${TOKEN}`, "eq.queued"], "só a tentativa desta reserva");
+    });
+  }
+}
+
+// Só o texto 'livre' autoriza: ausência de resposta não é permissão.
+for (const [nome, resposta] of [
+  ["erro do banco", FALHA],
+  ["função ainda não aplicada", { status: 404, corpo: { code: "PGRST202", message: "sem função" } }],
+  ["nulo", { corpo: null }],
+  ["lista vazia", { corpo: [] }],
+  ["vazio", { corpo: "" }],
+  ["true", { corpo: true }],
+] as Array<[string, Resposta]>) {
+  Deno.test(`veto não conferido (${nome}) ⇒ nada sai, reserva liberada, com log`, async () => {
+    const r = await rodar({ rotas: { [VETO]: () => resposta } });
+    igual([r.status, r.corpo.error, r.corpo.motivo, r.corpo.reserva_liberada], [409, "vaga_recusada", "parar_nao_conferido", true], "resposta");
+    igual(/nada foi enviado/.test(r.corpo.detail), true, `detail: ${r.corpo.detail}`);
+    igual([r.de(PROVEDOR).length, r.de(FINALIZA).length], [0, 1], "sem POST, liberada");
+    igual(r.logs.some((l) => l.includes("PARAR não conferido")), true, `log: ${JSON.stringify(r.logs)}`);
+  });
+}
+
+Deno.test("veto com a liberação falhando sempre ⇒ recusa, e a resposta DIZ que a reserva ficou presa", async () => {
+  const r = await rodar({ rotas: { [VETO]: () => ({ corpo: "opt_out" }), [FINALIZA]: () => FALHA } });
+  igual([r.status, r.corpo.motivo, r.corpo.reserva_liberada, r.de(FINALIZA).length, r.de(PROVEDOR).length], [409, "opt_out", false, 2, 0], "resposta");
+  igual(/reserva ficou presa/.test(r.corpo.detail), true, `detail: ${r.corpo.detail}`);
+  igual(r.logs.some((l) => l.includes("reserva presa") && l.includes(SEND)), true, "log com o id da linha");
+});
+
+Deno.test("o dia vira DURANTE a conferência do veto ⇒ a virada ainda barra", async () => {
+  const r = await rodar({ depoisDoVeto: DEPOIS });
+  igual([r.status, r.corpo.motivo, r.de(PROVEDOR).length], [409, "data_divergente", 0], "resposta");
 });
 
 Deno.test("reserva 'virada_do_dia' ⇒ 429 virada_do_dia, sem finalizar nem postar", async () => {
@@ -332,10 +391,10 @@ Deno.test("provedor que não responde: o POST tem limite de 15 s ⇒ send_incert
   const real = AbortSignal.timeout;
   const limites: number[] = [];
   // o sinal já nasce vencido (o teste não espera 15 s); o provedor falso o respeita, como o fetch de verdade
-  AbortSignal.timeout = (ms: number) => { limites.push(ms); return AbortSignal.abort(new DOMException("Signal timed out.", "TimeoutError")); };
+  AbortSignal.timeout = (ms: number) => { limites.push(ms); return ms !== 15_000 ? real.call(AbortSignal, ms) : AbortSignal.abort(new DOMException("Signal timed out.", "TimeoutError")); };
   try {
     const r = await rodar({ respeitaSinal: true });
-    igual(limites, [15_000], "limite do POST ao provedor");
+    igual(limites, [5_000, 15_000], "limite do veto e do POST ao provedor (somados, menos que os 30 s do motor)");
     igual([r.status, r.corpo.error, r.de(PROVEDOR).length], [502, "send_incerto", 1], "resposta");
     igual(r.de(FINALIZA).map((s) => [(s.corpo as Record<string, unknown>).status, (s.corpo as Record<string, unknown>).retry_seguro]),
       [["failed", false]], "pode ter saído: nunca reenvia sozinho");

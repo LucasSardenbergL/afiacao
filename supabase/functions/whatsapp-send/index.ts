@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
 import { waCandidatosChave } from "../_shared/wa-inbound.ts";
+import { conferirVetoParar, PRAZO_VETO_MS } from "../_shared/wa-veto-parar.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 
 const corsHeaders = {
@@ -71,6 +72,21 @@ Deno.serve(async (req) => {
   }
 
   const to = (conv as { phone_e164: string }).phone_e164.replace(/\D/g, "");
+  // Um PARAR recebido cujo registro falhou ainda não virou opt_out, mas o banco já o conhece como pendência. Fica
+  // colado no POST. O que chegar depois desta resposta ainda pode cruzar com a mensagem (janela residual).
+  const veto = await conferirVetoParar(
+    supabase.rpc("whatsapp_envio_veto", { p_conversa: conversationId }).abortSignal(AbortSignal.timeout(PRAZO_VETO_MS)),
+  );
+  if (veto.decisao === "nao_conferido") {
+    console.error("[whatsapp-send] PARAR não conferido, nada enviado", veto.erro);
+    return json({ error: "falha ao conferir opt-out" }, 500);
+  }
+  if (veto.decisao === "vetado") {
+    return veto.motivo === "opt_out"
+      ? json({ error: "opt_out", detail: "cliente pediu PARAR" }, 409)
+      : json({ error: "parada_pendente", motivo: veto.motivo,
+        detail: "há mensagem recebida ainda não processada, e ela pode ser um pedido de PARAR — nada foi enviado" }, 409);
+  }
   const resp = await fetch(`${D360_BASE}/messages`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "D360-API-KEY": D360_KEY },
