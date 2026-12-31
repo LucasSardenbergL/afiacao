@@ -223,6 +223,7 @@ eq "M1 run_id casa o log"        "$(Pq -c 'SELECT count(*) FROM reposicao_motor_
 echo "── falsificação ──"
 # As PÓS da fixture pinam o TEXTO do motor e abortam a sabotagem antes de ela ser medida (foi o rc=3 da FAL2 desde a
 # POS-BQ1): elas saem, TODAS, para a prova medir COMPORTAMENTO. O controle em falsifica_de prova que tirá-las não muda nada.
+# shellcheck disable=SC2016  # é regex do perl, não variável do shell
 SEM_POS='s/DO (\$pos\w*\$).*?\1;//sg;'
 falsifica_de() { # $1 desc | $2 valor | $3 são — usa base-sab.sql (controle) e mig-gate-sab.sql (sabotada)
   P -q -f "$RODADA/base-sab.sql" >/dev/null   # CONTROLE: sem as PÓS e sem sabotagem o valor é o são
