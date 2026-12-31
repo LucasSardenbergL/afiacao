@@ -55,7 +55,6 @@ const SAYERLACK_PORTAL_URL = Deno.env.get("SAYERLACK_PORTAL_URL");
 const SAYERLACK_PORTAL_CLIENTE_CODIGO = Deno.env.get("SAYERLACK_PORTAL_CLIENTE_CODIGO");
 const BROWSERLESS_TOKEN = Deno.env.get("BROWSERLESS_TOKEN");
 
-const MAX_PEDIDOS_POR_EXECUCAO = 5;
 const MAX_TENTATIVAS = 3;
 
 // Funcao JS que roda no Chrome remoto via Browserless
@@ -394,7 +393,8 @@ export default async ({ page, context }) => {
     const erroLogicoPreSubmit =
       tipo === 'LOGIN_FAILED' || tipo === 'PASSWORD_CHANGE_REQUIRED'
       || tipo === 'CLIENTE_NOT_FOUND' || tipo === 'SKU_NOT_FOUND'
-      || tipo === 'GRUPO_LEADTIME_MISMATCH' || tipo === 'LOTE_MINIMO_PORTAL';
+      || tipo === 'GRUPO_LEADTIME_MISMATCH' || tipo === 'LOTE_MINIMO_PORTAL'
+      || tipo === 'GRADE_COM_LINHA_A_MAIS' || tipo === 'GRADE_ITEM_TROCADO';
 
     if (data.success === true) {
       ok = true;
@@ -1105,7 +1105,18 @@ export default async ({ page, context }) => {
       await page.waitForSelector('.select2-search__field', { timeout: budgetFor('item-' + i + '-select2-search', 5_000) });
       await fillInput('.select2-search__field', item.sku_portal);
       await sleep(2000);
-      const skuOption = await page.$('.select2-results__option:not(.select2-results__message)');
+      // Só a opção que COMEÇA pelo código exato ("CODIGO - DESCRICAO", mesma regra da captura de preço): a primeira da lista pode ser o código
+      // parecido ("WP06.3900QTX" para "WP06.3900QT"), e aí a compra sai errada.
+      const escolhaSku = await page.evaluate(function(cod) {
+        var alvo = String(cod || '').trim().toUpperCase();
+        var ops = Array.from(document.querySelectorAll('.select2-results__option:not(.select2-results__message)'));
+        for (var k = 0; k < ops.length; k++) {
+          if ((ops[k].innerText || '').trim().toUpperCase().split(/\\s+/)[0] === alvo) { ops[k].setAttribute('data-envio-alvo', '1'); return { achou: true, n_opcoes: ops.length }; }
+        }
+        return { achou: false, n_opcoes: ops.length, amostra: ops.slice(0, 3).map(function(o){ return (o.innerText || '').trim().substring(0, 60); }) };
+      }, item.sku_portal);
+      trace.push({ step: 'item_' + i + '_select2_escolha', escolha: escolhaSku, t: Date.now() - t0 });
+      const skuOption = escolhaSku.achou ? await page.$('.select2-results__option[data-envio-alvo="1"]') : null;
       if (!skuOption) {
         const errorScreenshot = await page.screenshot({ type: 'png', encoding: 'base64' });
         return {
@@ -1314,6 +1325,7 @@ export default async ({ page, context }) => {
       // EXATAMENTE um header casando; 0 ou >1 ⇒ -1 (coluna ambígua não é coluna).
       function idxDe(re){ var hits = []; ths.forEach(function(h, i){ if (re.test(h)) hits.push(i); }); return hits.length === 1 ? hits[0] : -1; }
       var przIdx = idxDe(/prz|prazo/i);
+      var itemIdx = idxDe(/^item$/i);
       var idx = {
         qtd_un: idxDe(/qtd\\.?\\s*un\\b/i),
         preco_venda: idxDe(/pre[çc]o\\s*venda/i),
@@ -1345,6 +1357,7 @@ export default async ({ page, context }) => {
         if (ri < 2) amostra.push(tds.slice(0, 20).map(function(_td, ci){ return compacta(cellVal(tds, ci), 30); }));
         return {
           sku_portal: achados.length === 1 ? achados[0] : '',
+          codigo_item: cellVal(tds, itemIdx).toUpperCase().split(/\\s+/)[0],
           prz_ent_raw: cellVal(tds, przIdx),
           qtd_un_raw: cellVal(tds, idx.qtd_un),
           preco_venda_raw: cellVal(tds, idx.preco_venda),
@@ -1357,6 +1370,33 @@ export default async ({ page, context }) => {
     var scrapeDebug = { ok: scrape.ok, motivo: scrape.motivo || null, przIdx: scrape.przIdx, idx: scrape.idx || {}, headers: scrape.headers || [], amostra: scrape.amostra || [] };
     trace.push({ step: 'scrape_datatable', n: (scrape.rows || []).length, przIdx: scrape.przIdx, idx: scrape.idx || {}, skus_identificados: (scrape.rows || []).filter(function(r){ return !!r.sku_portal; }).length, t: Date.now() - t0 });
     var linhasPortal = scrape.rows || [];
+
+    // Linha que este pedido não digitou (rascunho de alguém, ou sobra da leitura de preço): efetivar compraria o que
+    // ninguém aprovou. Para ANTES do clique. Nos envios de ago a dez/2026 a grade sempre teve o número de itens do pedido.
+    if (scrape.ok && linhasPortal.length > items.length) {
+      trace.push({ step: 'grade_com_linha_a_mais', linhas: linhasPortal.length, itens: items.length, t: Date.now() - t0 });
+      return {
+        data: { success: false, erro: 'O pedido no portal tem ' + linhasPortal.length + ' linhas e o aprovado tem ' + items.length + '. Nada foi enviado. Limpe o pedido em digitação no portal e reenvie.', erroTipo: 'GRADE_COM_LINHA_A_MAIS', trace: trace },
+        type: 'application/json',
+      };
+    }
+
+    // Cada item aprovado tem de estar na grade com o SEU código. Nos 109 envios com registro (até dez/2026) a grade
+    // reconheceu todos; faltar um é item trocado ou grade ilegível, e nenhum dos dois se efetiva. O código vem do
+    // começo da coluna "Item": a descrição de outro produto pode citar o nosso.
+    {
+      var naGrade = linhasPortal.map(function(l) { return l.codigo_item || ''; });
+      // Cada linha da grade atende UM item: código repetido no pedido exige a mesma repetição na grade.
+      var sobram = naGrade.slice();
+      var faltando = skusConhecidos.filter(function(s) { var k = sobram.indexOf(s); if (k === -1) return true; sobram.splice(k, 1); return false; });
+      if (!scrape.ok || linhasPortal.length !== items.length || faltando.length > 0) {
+        trace.push({ step: 'grade_item_trocado', faltando: faltando.slice(0, 5), grade_lida: scrape.ok, linhas: linhasPortal.length, t: Date.now() - t0 });
+        return {
+          data: { success: false, erro: 'A lista no portal não confere com os itens aprovados' + (faltando.length ? ' (falta ' + faltando.slice(0, 5).join(', ') + ')' : '') + '. Nada foi enviado. Limpe o pedido em digitação no portal e confira o código do item.', erroTipo: 'GRADE_ITEM_TROCADO', trace: trace },
+          type: 'application/json',
+        };
+      }
+    }
 
     // === Condição de pagamento que o PORTAL aplicou (D-1, 2026-11-07) — SÓ LEITURA, nenhum clique ===
     // O pedido do app vai ao Omie com a condição real do contrato, não com o "000 À Vista" fixo. Lê o texto da opção
@@ -1829,8 +1869,16 @@ interface SkuFornecedorExternoRow {
   ativo: boolean | null;
 }
 
+/** O que o script do navegador manda em `evidence` e este arquivo lê pelo nome. */
+type EvidenciaPortal = Record<string, unknown> & {
+  erro?: string | null;
+  erroTipo?: string | null;
+  posLoginCheck?: { origemDivergente?: boolean } | null;
+};
+
 interface BrowserlessEnvelope {
-  evidence?: Record<string, unknown>;
+  protocolo?: string | null;
+  evidence?: EvidenciaPortal;
   elapsedMs?: number;
   preLoginScreenshotUrl?: string | null;
   portal_data_entrega?: string;
@@ -2020,7 +2068,9 @@ async function processarPedido(
         portal_tentativas: result.tentativas,
         portal_erro: result.erro,
         portal_proximo_retry_em: esgotado ? null : new Date(Date.now() + 15 * 60 * 1000).toISOString(),
-      }).eq("id", pedido.id),
+      }).eq("id", pedido.id)
+        // Só se ainda é deste run: devolver à fila um pedido que o watchdog já deu como incerto tiraria a proteção dele.
+        .eq("status_envio_portal", "enviando_portal"),
     );
     await gravarTentativa(supabase, pedido.id, {
       iniciadoEm,
@@ -2241,10 +2291,24 @@ async function processarPedido(
     return await recusarPreBrowserless("fator_conversao_invalido", e, { sku: e.sku });
   }
 
-  // 4. Marcar como enviando
-  await supabase.from("pedido_compra_sugerido").update({
-    status_envio_portal: "enviando_portal",
-  }).eq("id", pedido.id);
+  // 4. Última conferência antes do efeito externo: só envia se o pedido ainda é o que este run reservou. Entre a reserva e aqui o watchdog
+  // pode tê-lo dado como incerto e o master declarado "a fábrica não recebeu": enviar agora compraria o item em dobro. O carimbo faz
+  // o watchdog e os 15 min da declaração contarem do envio, e não da reserva.
+  const { data: aindaReservado, error: reservaErr } = await supabase.from("pedido_compra_sugerido")
+    .update({ status_envio_portal: "enviando_portal", atualizado_em: new Date().toISOString() })
+    .eq("id", pedido.id)
+    .eq("status_envio_portal", "enviando_portal")
+    .in("status", ["aprovado_aguardando_disparo", "disparado", "falha_envio"])
+    .select("id");
+  if (reservaErr) return await falharTransientePreBrowserless("reserva_nao_conferida", reservaErr.message);
+  if (!aindaReservado || aindaReservado.length === 0) {
+    // Sem gravar nada: o estado é de quem mudou o pedido.
+    result.status_final = "reserva_perdida";
+    result.erro = "o pedido mudou de estado depois da reserva; nada foi enviado ao portal";
+    result.duracao_ms = Date.now() - t0;
+    console.warn(`[envio-portal] Pedido #${pedido.id}: ${result.erro}`);
+    return result;
+  }
   console.log(`[envio-portal] Pedido #${pedido.id}: ${result.status_inicial} -> enviando_portal (locked)`);
   console.log(`[envio-portal] Pedido #${pedido.id}: chamando Browserless... (${itemsPortal.length} SKUs)`);
 
@@ -2327,7 +2391,7 @@ async function processarPedido(
   const envelope: BrowserlessEnvelope = (bResp?.data ?? (bResp as BrowserlessEnvelope | null) ?? {}) as BrowserlessEnvelope;
   const screenshotB64: string | null = bResp?.screenshot ?? null;
   const preLoginScreenshotB64: string | null = bResp?.preLoginScreenshot ?? null;
-  const evidence: Record<string, unknown> = (envelope?.evidence ?? {}) as Record<string, unknown>;
+  const evidence: EvidenciaPortal = (envelope?.evidence ?? {}) as EvidenciaPortal;
   // Sinal money-path: o clique de "Efetivar Pedido" foi disparado? `false`
   // EXPLÍCITO = prova de que nenhum pedido foi colocado; `undefined` (envelope
   // velho/parcial) = desconhecido → fail-closed (indeterminado). Substitui o
@@ -2888,7 +2952,7 @@ async function runWatchdog(supabase: SupabaseClient, minutos = 5) {
   const agora = new Date().toISOString();
   for (const p of (stuck ?? []) as Array<{ id: number }>) {
     const erroMsg = `Watchdog: pedido travou em enviando_portal por mais de ${minutos}min — requer conciliacao`;
-    await supabase.from("pedido_compra_sugerido").update({
+    const { data: marcado } = await supabase.from("pedido_compra_sugerido").update({
       status_envio_portal: "indeterminado_requer_conciliacao",
       portal_erro: erroMsg,
       portal_proximo_retry_em: null,
@@ -2899,7 +2963,10 @@ async function runWatchdog(supabase: SupabaseClient, minutos = 5) {
       portal_resposta: { phase: "watchdog", motivo: "travado_em_enviando_portal", efetivarAttempted: null },
     })
       .eq("id", p.id)
-      .eq("status_envio_portal", "enviando_portal"); // condicional: nao pisa conclusao concorrente
+      .eq("status_envio_portal", "enviando_portal") // condicional: nao pisa conclusao concorrente
+      .lt("atualizado_em", cutoff) // nem o robô que acabou de renovar o carimbo para enviar
+      .select("id");
+    if (!marcado || marcado.length === 0) continue;
     await gravarTentativa(supabase, p.id, {
       iniciadoEm: agora,
       statusResultado: "indeterminado_requer_conciliacao",
@@ -2916,6 +2983,20 @@ async function runWatchdog(supabase: SupabaseClient, minutos = 5) {
 
 // Processa lista de candidatos. Pode rodar em foreground (response síncrona)
 // ou em background via EdgeRuntime.waitUntil (modo async).
+/**
+ * Quem este run pode enviar. `55P03` = o gerador ficou com a trava por mais de 5 s: nada foi reservado e o pedido segue como
+ * estava. Responder erro fazia o disparo gravar `falha_envio`, que não conta como a caminho, e o motor recomprava o item.
+ */
+async function reservar(
+  supabase: SupabaseClient,
+  candidatos: PedidoCandidato[],
+): Promise<{ reservados: PedidoCandidato[]; travaOcupada: boolean; erro: string | null }> {
+  const { data, error } = await supabase.rpc("envio_portal_claim_ids", { p_ids: candidatos.map((c) => c.id) });
+  if (error) return { reservados: [], travaOcupada: error.code === "55P03", erro: error.code === "55P03" ? null : error.message };
+  const ids = new Set((data ?? []).map((r: unknown) => Number((r as { id: number }).id)));
+  return { reservados: candidatos.filter((c) => ids.has(Number(c.id))), travaOcupada: false, erro: null };
+}
+
 async function processCandidatos(
   supabase: SupabaseClient,
   candidatos: PedidoCandidato[],
@@ -3057,6 +3138,15 @@ Deno.serve(async (req) => {
     );
   }
 
+  // Sem `pedido_id` não há envio. O antigo modo lote pegava a fila direto, sem as conferências do disparo (valor mínimo, item
+  // ativo, quantidade inteira, portal aberto), e nenhum cron ou tela o chama.
+  if (!body?.pedido_id) {
+    return new Response(
+      JSON.stringify({ error: "Informe pedido_id: o envio em lote foi desativado, use o disparo de pedidos aprovados" }),
+      { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 410 },
+    );
+  }
+
   // Validar token
   if (!BROWSERLESS_TOKEN) {
     console.error("[envio-portal] BROWSERLESS_TOKEN nao configurado");
@@ -3085,73 +3175,28 @@ Deno.serve(async (req) => {
     );
   }
 
-  const modo: "lote" | "individual" = body?.pedido_id ? "individual" : "lote";
-  let candidatos: PedidoCandidato[] = [];
-
-  if (modo === "individual") {
-    const pid = Number(body.pedido_id);
-    if (!Number.isInteger(pid) || pid <= 0) {
-      return new Response(
-        JSON.stringify({ error: "pedido_id invalido" }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 400 },
-      );
-    }
-    const { data, error } = await supabase
-      .from("pedido_compra_sugerido")
-      .select("id, empresa, fornecedor_nome, status_envio_portal, portal_tentativas, portal_protocolo")
-      .eq("id", pid)
-      .maybeSingle();
-    if (error || !data) {
-      return new Response(
-        JSON.stringify({ error: `Pedido ${pid} nao encontrado` }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 404 },
-      );
-    }
-    candidatos = [data as PedidoCandidato];
-  } else {
-    // LOTE — usa RPC com FOR UPDATE SKIP LOCKED
-    const { data, error } = await supabase.rpc("envio_portal_lock_candidatos", {
-      p_max: MAX_PEDIDOS_POR_EXECUCAO,
-    });
-    if (error) {
-      console.error("[envio-portal] Erro buscando candidatos:", error.message);
-      // Fallback sem lock
-      const { data: fb } = await supabase
-        .from("pedido_compra_sugerido")
-        .select("id, empresa, fornecedor_nome, status_envio_portal, portal_tentativas, portal_protocolo")
-        .eq("status", "disparado")
-        .in("status_envio_portal", ["pendente_envio_portal", "erro_retentavel"])
-        .lt("portal_tentativas", MAX_TENTATIVAS)
-        .ilike("fornecedor_nome", "%SAYERLACK%")
-        .eq("empresa", "OBEN")
-        .or("portal_proximo_retry_em.is.null,portal_proximo_retry_em.lte." + new Date().toISOString())
-        .order("aprovado_em", { ascending: true })
-        .limit(MAX_PEDIDOS_POR_EXECUCAO);
-      candidatos = (fb ?? []) as PedidoCandidato[];
-    } else {
-      candidatos = (data ?? []) as PedidoCandidato[];
-    }
-  }
-
-  console.log(`[envio-portal] Modo: ${modo}, candidatos: ${candidatos.length}`);
-
-  if (candidatos.length === 0) {
-    console.log("[envio-portal] Nenhum pedido pendente");
+  const modo = "individual";
+  const pid = Number(body.pedido_id);
+  if (!Number.isInteger(pid) || pid <= 0) {
     return new Response(
-      JSON.stringify({
-        modo,
-        candidatos_encontrados: 0,
-        processados: 0,
-        sucesso: 0,
-        falhas_definitivas: 0,
-        falhas_temporarias: 0,
-        indeterminados: 0,
-        duracao_total_ms: Date.now() - tStart,
-        detalhes: [],
-      }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 200 },
+      JSON.stringify({ error: "pedido_id invalido" }),
+      { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 400 },
     );
   }
+  const { data, error } = await supabase
+    .from("pedido_compra_sugerido")
+    .select("id, empresa, fornecedor_nome, status_envio_portal, portal_tentativas, portal_protocolo")
+    .eq("id", pid)
+    .maybeSingle();
+  if (error || !data) {
+    return new Response(
+      JSON.stringify({ error: `Pedido ${pid} nao encontrado` }),
+      { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 404 },
+    );
+  }
+  const candidatos = [data as PedidoCandidato];
+
+  console.log(`[envio-portal] Modo: ${modo}, candidatos: ${candidatos.length}`);
 
   // === MODO ASYNC ===
   // Retorna 202 imediato e processa em background via EdgeRuntime.waitUntil.
@@ -3166,34 +3211,29 @@ Deno.serve(async (req) => {
     // o outro vê enviando_portal e é EXCLUÍDO do RETURNING. Fecha o duplo-envio ao
     // portal (2ª sessão no Browserless → PO duplicado no fornecedor). O `is.null`
     // cobre o pedido fresco (status_envio_portal NULL), que o `neq` sozinho perderia.
-    const ids = candidatos.map((c) => c.id);
-    // CLAIM via RPC SQL-puro (envio_portal_claim_ids): o .update().or().select() via PostgREST
-    // quebrava com 42703 "column pedido_compra_sugerido.status_envio_portal does not exist"
-    // (a tradução do .or() em UPDATE) → travava TODO disparo ao portal. A RPC roda o mesmo
-    // UPDATE ... WHERE ... RETURNING em SQL puro, atômico (row-lock + re-avaliação do predicado),
-    // preservando a proteção anti-duplo-envio.
-    const { data: claimedRows, error: claimErr } = await supabase
-      .rpc("envio_portal_claim_ids", { p_ids: ids });
-    if (claimErr) {
-      console.error("[envio-portal][async] Erro no claim atomico:", claimErr.message);
+    // Hoje o claim é a RPC envio_portal_claim_ids (o .or() em UPDATE via PostgREST quebrava com 42703): ver `reservar`.
+    const { reservados: candidatosClaimed, travaOcupada, erro: claimErr } = await reservar(supabase, candidatos);
+    if (claimErr !== null) {
+      console.error("[envio-portal][async] Erro no claim atomico:", claimErr);
       return new Response(
-        JSON.stringify({ error: `Falha ao reservar pedidos: ${claimErr.message}` }),
+        JSON.stringify({ error: `Falha ao reservar pedidos: ${claimErr}` }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 500 },
       );
     }
-    const claimedIds = new Set((claimedRows ?? []).map((r) => (r as { id: number }).id));
-    const candidatosClaimed = candidatos.filter((c) => claimedIds.has(c.id));
     const jaEmVoo = candidatos.length - candidatosClaimed.length;
     if (jaEmVoo > 0) {
-      console.log(`[envio-portal][async] ${jaEmVoo} pedido(s) ja em voo (enviando_portal) — pulados pelo claim atomico`);
+      console.log(`[envio-portal][async] ${jaEmVoo} pedido(s) não reservados (${travaOcupada ? "gerador de pedidos em curso" : "já em voo ou já recomprados"}) — pulados pelo claim atomico`);
     }
     if (candidatosClaimed.length === 0) {
       return new Response(
         JSON.stringify({
           modo,
           async: true,
-          accepted: true,
+          // Nada foi aceito: dizer `true` fazia o disparo gravar "envio iniciado" num pedido que não saiu.
+          accepted: false,
           pedido_ids: [],
+          nao_reservados: candidatos.map((c) => c.id),
+          trava_ocupada: travaOcupada,
           ja_em_voo: jaEmVoo,
           candidatos_encontrados: candidatos.length,
           duracao_total_ms: Date.now() - tStart,
@@ -3234,21 +3274,16 @@ Deno.serve(async (req) => {
 
   // === MODO SÍNCRONO (legado) ===
   // Mesmo CLAIM ATÔMICO do async (ver acima). Hoje não-exercido (todos os callers
-  // reais — disparar-pedidos-aprovados e o botão — usam async_mode; o lote cron é
-  // no-op), mas fecha a rota: sem isso o processarPedido marcaria enviando_portal de
+  // reais — disparar-pedidos-aprovados e o botão — usam async_mode), mas fecha a rota: sem isso o processarPedido marcaria enviando_portal de
   // forma incondicional → duplo-envio se 2 síncronos concorressem no mesmo pedido.
-  const idsSync = candidatos.map((c) => c.id);
-  // CLAIM via RPC SQL-puro (ver MODO ASYNC acima — o .update().or().select() quebrava no PostgREST).
-  const { data: claimedSync, error: claimErrSync } = await supabase
-    .rpc("envio_portal_claim_ids", { p_ids: idsSync });
-  if (claimErrSync) {
+  const { reservados: candidatosSync, erro: claimSyncErr } = await reservar(supabase, candidatos);
+  if (claimSyncErr !== null) {
+    console.error("[envio-portal][sync] Erro no claim atomico:", claimSyncErr);
     return new Response(
-      JSON.stringify({ error: `Falha ao reservar pedidos: ${claimErrSync.message}` }),
+      JSON.stringify({ error: `Falha ao reservar pedidos: ${claimSyncErr}` }),
       { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 500 },
     );
   }
-  const claimedSyncIds = new Set((claimedSync ?? []).map((r) => (r as { id: number }).id));
-  const candidatosSync = candidatos.filter((c) => claimedSyncIds.has(c.id));
   const { detalhes, sucesso, falhasDef, falhasTmp, indeterminados } = await processCandidatos(supabase, candidatosSync, cred.senha);
 
   // Se algum erro foi BROWSERLESS_TOKEN invalido, devolve 500

@@ -308,7 +308,7 @@ export function VoiceServiceInput({ userTools, onItemsIdentified, isLoading = fa
           onChange={(e) => setText(e.target.value)}
           placeholder="Ex: Quero afiar minhas serras circulares, a de 250mm está lascada..."
           className={cn(
-            "w-full min-h-[100px] p-3 pr-12 rounded-lg border bg-background text-sm resize-none",
+            "w-full min-h-[100px] p-3 pr-12 [@media(pointer:coarse)]:pr-16 rounded-lg border bg-background text-sm resize-none",
             "focus:outline-none focus:ring-2 focus:ring-ring",
             isRecording && "border-primary ring-2 ring-primary/20"
           )}

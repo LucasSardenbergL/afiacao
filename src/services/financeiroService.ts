@@ -121,6 +121,8 @@ export interface FinDRE {
     receitas: Record<string, number>;
     despesas: Record<string, number>;
     categorias_nao_mapeadas?: string[];
+    /** v1.37 — juros separados das parcelas de empréstimo pelo Endividamento (já em despesas_financeiras). */
+    parcelas_divida?: { juros: number };
     // Onda 3a — sub-linhas de imposto regime-aware + confiança + flag de caixa estimado
     impostos?: Partial<Record<'ded_icms' | 'ded_iss' | 'ded_pis' | 'ded_cofins' | 'ded_ipi' | 'das' | 'irpj' | 'csll', number>>;
     regime_tributario?: 'simples' | 'presumido';
@@ -128,6 +130,10 @@ export interface FinDRE {
     confianca?: { nivel: 'alta' | 'media' | 'baixa'; motivos: string[]; pct_mapeado_valor: number; fallback_pct: number };
     imposto_teorico?: Record<string, number | null> | null;
     delta_imposto_pct?: number | null;
+    /** v1.38 — lançado × esperado do período que a guia PAGA (presumido: trimestre anterior; Simples: mês anterior). */
+    conferencia_imposto?: { imposto: string; periodo: string; esperado: number | null; lancado: number | null; delta_pct: number | null; situacao: string };
+    /** v1.38 — entradas do extrato em categoria de venda sem título: FORA da receita, origem a confirmar. */
+    extrato?: { receita_sem_titulo?: { qtd: number; valor: number } };
     config_tributaria_completa?: boolean;
     // DRE fase 2
     fora_dre?: { saidas: number; entradas: number; por_codigo: Record<string, { saidas: number; entradas: number }>; composicao_pendente: boolean; motivo: string | null };

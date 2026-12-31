@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import { mensagemDoErroEdge } from '@/lib/invoke-function';
 import { AvisoSoMaster } from '@/components/reposicao/AvisoSoMaster';
 import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import { Button } from '@/components/ui/button';
@@ -34,8 +35,9 @@ import { AlertTriangle, Ban, CheckCircle2, Loader2, RotateCw } from 'lucide-reac
 import { PedidoSugerido, StatusEnvioPortal } from './types';
 import { portalStatusMeta, decidirAcaoPortal, podeCancelarPorRecusaDefinitiva, mensagemOmieSemProva, conciliacaoOmieConfirmada } from './shared';
 import { CancelarModal } from './CancelarModal';
+import { NaoRecebidoPortal } from './NaoRecebidoPortal';
 import { PortalScreenshot } from './PortalScreenshot';
-import { lerRecompradas, textoRecomprado } from './falha-recomprada';
+import { AVISO_DISPARO_PENDENTE, lerRecompradas, textoRecomprado } from './falha-recomprada';
 
 const PROTOCOLO_RE = /^\d{3,12}$/;
 
@@ -66,7 +68,7 @@ export function PortalDrawer({
       // O disparo recusaria depois (compra em dobro), com a tela já tendo dito "marcado para reenvio".
       if (pedido.status === 'falha_envio') {
         const recompra = (await lerRecompradas([pedido.id]))[pedido.id];
-        if (recompra) throw new Error(`${textoRecomprado(recompra)}: reenviar compraria em dobro. Cancele este pedido.`);
+        if (recompra) throw new Error(`${textoRecomprado(recompra)}: reenviar compraria em dobro. ${pedido.disparo_claim_em ? AVISO_DISPARO_PENDENTE : 'Cancele este pedido'}.`);
       }
       // CAS no estado que o operador VIU: com o modal aberto, um retry pode ter entrado em voo (enviando_portal).
       // Gravar só pelo id abria uma 2ª execução concorrente — duas no portal ao mesmo tempo, e o regrupo
@@ -113,7 +115,11 @@ export function PortalDrawer({
       const { data, error } = await supabase.functions.invoke('conciliar-pedido-portal', {
         body: { pedido_id: pedido.id, protocolo },
       });
-      if (error) throw error;
+      // A recusa da edge (409: o pedido mudou de estado) vem em português no corpo; a mensagem do supabase-js é genérica e em inglês.
+      if (error) {
+        const motivo = (await mensagemDoErroEdge(error)) ?? 'sem resposta do servidor. Reabra o pedido e confira antes de repetir';
+        throw Object.assign(new Error(motivo), { mudou: (error as { context?: { status?: number } }).context?.status === 409 });
+      }
       return { data, protocolo };
     },
     onSuccess: (res) => {
@@ -139,12 +145,21 @@ export function PortalDrawer({
       invalidate();
       onOpenChange(false);
     },
-    onError: (e: Error) => toast.error(`Falha ao conciliar: ${e.message}`),
+    onError: (e: Error & { mudou?: boolean }) => {
+      toast.error(`Falha ao conciliar: ${e.message}`);
+      invalidate();
+      // O pedido mudou e esta tela guarda a cópia de quando abriu: fechar evita repetir a ação que acabou de ser negada.
+      if (e.mudou) {
+        setConciliarOpen(false);
+        setConciliarProtocolo('');
+        onOpenChange(false);
+      }
+    },
   });
 
   if (!pedido) return null;
   const status = (pedido.status_envio_portal ?? 'nao_aplicavel') as StatusEnvioPortal;
-  const acao = decidirAcaoPortal(status);
+  const acao = decidirAcaoPortal(status, !!pedido.portal_protocolo);
   // Saída do pedido recusado em DEFINITIVO: cancelar + o ciclo regrava (ver `podeCancelarPorRecusaDefinitiva`).
   // Sem gate de admin de propósito — quem fica sem caminho é o COMPRADOR, e "Forçar reenvio" (o único botão
   // que existia aqui) repete a mesma recusa. Convive com o reenvio: nos motivos de CADASTRO
@@ -216,7 +231,7 @@ export function PortalDrawer({
                   <>
                     O resultado do envio ficou <strong>ambíguo</strong> — o pedido <strong>pode já existir</strong> no
                     portal Sayerlack (risco de duplicar). Confira no portal ANTES de conciliar. Se ele já está lá,
-                    copie o número e concilie abaixo. Se NÃO está, NÃO concilie — use "Forçar reenvio".
+                    copie o número e concilie abaixo. Se NÃO está, NÃO concilie: use "A fábrica não recebeu".
                   </>
                 ) : (
                   <>
@@ -263,6 +278,17 @@ export function PortalDrawer({
               <CheckCircle2 className="w-4 h-4 mr-1" />
               Conciliar manualmente
             </Button>
+          )}
+          {/* Só no resultado incerto: se o portal aceitou o pedido, a fábrica recebeu, e cancelar compraria em dobro. */}
+          {status === 'indeterminado_requer_conciliacao' && podeEscrever && (
+            <NaoRecebidoPortal
+              pedidoId={pedido.id}
+              estadoVisto={status}
+              onCancelado={() => {
+                invalidate();
+                onOpenChange(false);
+              }}
+            />
           )}
 
           {podeCancelar && (

@@ -71,6 +71,7 @@ import {
   SensorColapso,
 } from "./chave-movimento.ts";
 import { colunasCmvHeuristica } from "./cmv-heuristica.ts";
+import { type ClienteTrava, DreMesFechado, ehTravaMesFechado, lerTrava, recalcularMeses } from "./mes-fechado.ts";
 import {
   type CmvGerencial, ContratoCmvGerencialInvalido, indisponivelPorFalha, interpretarCmvGerencial, motivoCmvGerencial,
 } from "./cmv-gerencial.ts";
@@ -90,6 +91,14 @@ import {
   triarLancamento,
   valoresParaDobra,
 } from "./extrato-dre.ts";
+import { dozeMesesAntes, lerAnteriores, montarConferenciaImposto, motivoConferenciaImposto, periodoDaGuia, receitaDaBase } from "./conferencia-imposto.ts";
+import {
+  type Abertura,
+  carregarAberturas,
+  CODIGOS_PARCELA_EMPRESTIMO,
+  novoResumoParcelasDivida,
+  separarValorDoMes,
+} from "./parcelas-divida.ts";
 import { chamarOmieComPolitica, resfriamentoPendenteMs } from "./omie-chamada.ts";
 import {
   decidirModoCR,
@@ -2285,7 +2294,7 @@ async function calcularDRE(
   // código → cada título cai no mês da baixa quando há baixa, senão no mês do vencimento.
   // Sem o ramo baixa-no-mês, título pago atrasado (venc anterior, baixa neste mês) sumiria.
   const SEL_CR = "valor_documento, valor_recebido, data_recebimento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento, status_titulo";
-  const SEL_CP = "valor_documento, valor_pago, data_pagamento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento, status_titulo";
+  const SEL_CP = "valor_documento, valor_pago, data_pagamento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento, status_titulo, data_emissao";
   const ST_CR = ["RECEBIDO", "PARCIAL", "LIQUIDADO"];
   const ST_CP = ["PAGO", "PARCIAL", "LIQUIDADO"];
   // Paginadas com teto (titulos-dre.ts): o select único daqui capava em 1.000 linhas EM SILÊNCIO.
@@ -2293,6 +2302,7 @@ async function calcularDRE(
   const periodo = { company, inicioMes, fimMes };
   const planosCR = new Map<number, PlanoCaixa>();
   const planosCP = new Map<number, PlanoCaixa>();
+  const baixaIntegralCP = new Set<number>();
   async function buscarCR() {
     if (regime === "competencia") {
       return await buscarTitulosCompetencia(dbTitulos, {
@@ -2316,7 +2326,7 @@ async function calcularDRE(
     if (regime === "competencia") {
       return await buscarTitulosCompetencia(dbTitulos, {
         ...periodo, tabela: "fin_contas_pagar",
-        select: "valor_documento, valor_pago, data_pagamento, data_vencimento, categoria_codigo, categoria_descricao",
+        select: "valor_documento, valor_pago, data_pagamento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento, data_emissao",
       });
     }
     const data = await buscarTitulosCaixa(dbTitulos, {
@@ -2328,6 +2338,7 @@ async function calcularDRE(
       lado: "CP", ...periodo, select: SEL_CP, statuses: ST_CP, titulosDoMes: doMes, baixaDerivada: baixaMapCP,
     });
     for (const [c, pl] of cpb.planos) planosCP.set(c, pl);
+    for (const c of cpb.baixaIntegral) baixaIntegralCP.add(c);
     return [...doMes, ...cpb.titulosExtras];
   }
   const receitas = await buscarCR();
@@ -2344,10 +2355,15 @@ async function calcularDRE(
 
   // Onda 3b: config tributária (coluna opcional — degrade se ausente) + histórico de receita p/ RBT12
   const cfgRes = await db.from("fin_config_cashflow").select("dre_tributario").eq("company", company).maybeSingle();
+  if (cfgRes.error) throw cfgRes.error; // falha de leitura não vira presunção padrão
   const configTrib = normalizarConfigTributario(company, (cfgRes.data as { dre_tributario?: Record<string, unknown> } | null)?.dre_tributario ?? null, ano, mes);
   const histRes = await db.from("fin_dre_snapshots").select("ano, mes, receita_bruta").eq("company", company).eq("regime", "competencia");
   if (histRes.error) throw histRes.error; // histórico p/ RBT12: falha de DB não vira histórico vazio
   const histReceita = ((histRes.data ?? []) as Array<{ ano: number; mes: number; receita_bruta: number }>);
+
+  // v1.37: principal × juros das parcelas de empréstimo, pelo cadastro de Endividamento (parcelas-divida.ts).
+  const aberturas: Map<number, Abertura> = await carregarAberturas(dbTitulos, company);
+  const parcelasDivida = novoResumoParcelasDivida();
 
   // ── Classificar + bucketizar (caixa por data efetiva) ──
   const totais: Record<string, number> = {};
@@ -2404,7 +2420,7 @@ async function calcularDRE(
           if (row.status_titulo === "PAGTO PARCIAL") resumoCpb.parciais_por_baixa += 1;
           if (decisao.ressalva) resumoCpb.com_ressalva[decisao.ressalva] = (resumoCpb.com_ressalva[decisao.ressalva] ?? 0) + 1;
           caixaValor += val;
-          acumular(val, cod, desc, isReceita, classificarLinhaDRE({ categoria_codigo: cod, categoria_descricao: desc, isReceita, regime: regimeTrib, mapping }));
+          acumularTitulo(val, cod, desc, isReceita, row);
           continue;
         }
         const baixaMap = isReceita ? baixaMapCR : baixaMapCP;
@@ -2420,9 +2436,30 @@ async function calcularDRE(
         caixaValor += val;
         if (usouFallback) fallbackValor += val;
       }
-      const c = classificarLinhaDRE({ categoria_codigo: cod, categoria_descricao: desc, isReceita, regime: regimeTrib, mapping });
-      acumular(val, cod, desc, isReceita, c);
+      acumularTitulo(val, cod, desc, isReceita, row);
     }
+  }
+
+  // Título: parcela de empréstimo com principal × juros CONHECIDOS entra como dois valores da mesma chave
+  // do detalhamento; todo o resto segue inteiro para a linha do mapa.
+  function acumularTitulo(val: number, cod: string, desc: string, isReceita: boolean, row: Record<string, unknown>) {
+    const c = classificarLinhaDRE({ categoria_codigo: cod, categoria_descricao: desc, isReceita, regime: regimeTrib, mapping });
+    if (!isReceita && c.linha === "fora_dre" && val !== 0 && CODIGOS_PARCELA_EMPRESTIMO.has(cod)) {
+      const codLanc = Number(row.omie_codigo_lancamento ?? 0);
+      const partes = separarValorDoMes(aberturas.get(codLanc), {
+        valor: val,
+        documento: row.valor_documento,
+        vencimento: row.data_vencimento,
+        emissao: row.data_emissao,
+        baixaConfere: regime === "competencia" || baixaIntegralCP.has(codLanc),
+      }, parcelasDivida);
+      if (partes) {
+        if (partes.principal !== 0) acumular(partes.principal, cod, desc, isReceita, { ...c, linha: "nao_resultado" });
+        if (partes.juros !== 0) acumular(partes.juros, cod, desc, isReceita, { ...c, linha: "despesas_financeiras" });
+        return;
+      }
+    }
+    acumular(val, cod, desc, isReceita, c);
   }
 
   // Acumula UM valor já classificado em detalhamento/composição/totais/confiança. Único caminho
@@ -2532,29 +2569,55 @@ async function calcularDRE(
 
   // ── Onda 3b: imposto teórico (conferência) — degrade honesto p/ null quando faltar dado ──
   let imposto_teorico: Record<string, number | null> | null = null;
-  let delta_imposto_pct: number | null = null;
   if (regimeTrib === "simples") {
-    const rbt12 = calcularRBT12(histReceita, ano, mes);
+    // 12 meses ou nada: RBT12 parcial baixa a faixa e fabrica a alíquota (centavos: a faixa é exata).
+    const base12 = receitaDaBase(histReceita, dozeMesesAntes({ ano, mes }));
+    const rbt12 = Math.round(calcularRBT12(histReceita, ano, mes) * 100) / 100;
     const anexo = configTrib.anexo; // fator-r não alterna sem folha segregada confiável (degrade documentado)
-    const dasTeorico = impostoTeoricoSimples({ anexo, rbt12, receitaMes: dre.receita_bruta });
+    const dasTeorico = base12 == null || (rbt12 <= 0 && dre.receita_bruta > 0)
+      ? null
+      : impostoTeoricoSimples({ anexo, rbt12, receitaMes: dre.receita_bruta });
     imposto_teorico = { das: dasTeorico };
-    const dasReal = dre.detalhamento_impostos.das ?? 0;
-    if (dasTeorico != null && dasTeorico > 0 && dasReal > 0) {
-      delta_imposto_pct = (dasReal - dasTeorico) / dasTeorico;
-    }
   } else {
     const triIdx = Math.floor((mes - 1) / 3);
     const mesesTri = [triIdx * 3 + 1, triIdx * 3 + 2, triIdx * 3 + 3];
-    const receitaTri = histReceita.filter((h) => h.ano === ano && mesesTri.includes(h.mes)).reduce((s, h) => s + h.receita_bruta, 0) || dre.receita_bruta;
+    // O histórico ainda tem o snapshot ANTERIOR deste mês: na competência vale a receita recém-calculada.
+    const receitaTri = histReceita
+      .filter((h) => h.ano === ano && mesesTri.includes(h.mes) && !(regime === "competencia" && h.mes === mes))
+      .reduce((s, h) => s + h.receita_bruta, regime === "competencia" ? dre.receita_bruta : 0) || dre.receita_bruta;
     const teo = impostoTeoricoPresumido({ receitaTrimestre: receitaTri, presuncaoIrpj: configTrib.presuncaoIrpj, presuncaoCsll: configTrib.presuncaoCsll });
     // teórico mensal aproximado = trimestre / 3 (rateio linear — aproximação documentada)
     imposto_teorico = { irpj: teo.irpj / 3, csll: teo.csll / 3, pis: teo.pis / 3, cofins: teo.cofins / 3, total: teo.total / 3 };
-    const realLucro = (dre.detalhamento_impostos.irpj ?? 0) + (dre.detalhamento_impostos.csll ?? 0);
-    const teoLucroMensal = (teo.irpj + teo.csll) / 3;
-    if (teoLucroMensal > 0 && realLucro > 0) {
-      delta_imposto_pct = (realLucro - teoLucroMensal) / teoLucroMensal;
+  }
+
+  // v1.38: confronto com o LANÇADO pelo período que a guia paga (o `imposto_teorico` segue o do próprio
+  // mês). É só aviso: falha de leitura vira motivo e `sem_base`, nunca impede de gravar a DRE.
+  const mesesAnteriores = periodoDaGuia(regimeTrib, ano, mes).mesesAnteriores;
+  let anteriores: Array<{ mes: number; impostos: unknown }> | null = [];
+  if (mesesAnteriores.length > 0) {
+    try {
+      const antRes = await db.from("fin_dre_snapshots").select("mes, impostos:detalhamento->impostos")
+        .eq("company", company).eq("ano", ano).eq("regime", regime).in("mes", mesesAnteriores)
+        .limit(mesesAnteriores.length); // 1 linha por mês (UNIQUE company,ano,mes,regime)
+      if (antRes.error) throw antRes.error;
+      anteriores = lerAnteriores(antRes.data);
+    } catch (e) {
+      console.error(`[Fin][${company}] conferência do imposto ${mes}/${ano}: ${codigoDoErro(e)}`);
+      anteriores = null;
     }
   }
+  const conferenciaImposto = montarConferenciaImposto({
+    regime, ano, mes, anteriores,
+    regimeVigente: (a, m) => regimeVigente(company, a, m),
+    historico: histReceita,
+    impostosDoMes: dre.detalhamento_impostos,
+    esperadoSimples: (rbt12, receitaMes) => impostoTeoricoSimples({ anexo: configTrib.anexo, rbt12, receitaMes }),
+    esperadoPresumido: (receitaTrimestre) => {
+      const guia = impostoTeoricoPresumido({ receitaTrimestre, presuncaoIrpj: configTrib.presuncaoIrpj, presuncaoCsll: configTrib.presuncaoCsll });
+      return guia.irpj + guia.csll;
+    },
+    mesEncerrado: hojeSP() >= fimMes,
+  });
 
   // ── Confiança ──
   const fallback_pct = caixaValor > 0 ? fallbackValor / caixaValor : 0;
@@ -2564,9 +2627,9 @@ async function calcularDRE(
     share_generico: valorTotal > 0 ? valorGenerico / valorTotal : 0,
     tem_imposto_nao_mapeado: temImpostoNaoMapeado,
   });
-  if (delta_imposto_pct != null && Math.abs(delta_imposto_pct) > 0.25) {
-    confianca.motivos.push(`Imposto realizado diverge ${(delta_imposto_pct * 100).toFixed(0)}% do teórico esperado — conferir competência/recolhimento.`);
-  }
+  const motivoImposto = motivoConferenciaImposto(conferenciaImposto, regime);
+  if (motivoImposto) confianca.motivos.push(motivoImposto);
+  if (anteriores == null) confianca.motivos.push("Conferência do imposto indisponível: falha ao ler os meses anteriores do trimestre.");
   if (!configTrib.completa && confianca.nivel === "alta") {
     confianca.nivel = "media";
     confianca.motivos.push("Config tributária incompleta — teórico parcial.");
@@ -2630,6 +2693,8 @@ async function calcularDRE(
       composicao_despesas: composicaoDespesas,
       fora_dre: foraDRE,
       nao_resultado: naoResultado,
+      // v1.37 — parcelas de empréstimo abertas pelo Endividamento e as que seguem pendentes, por motivo.
+      parcelas_divida: parcelasDivida,
       // v1.18 — extrato sem título: o que entrou (por linha) e o que ficou fora, por motivo.
       extrato: resumoExtrato,
       // v1.19 — CMV gerencial (qtd faturada × CMC do mês), contrato cmv-gerencial-v1. Ausente = snapshot pré-v1.19.
@@ -2641,7 +2706,9 @@ async function calcularDRE(
       // (bundle velho que não as reescreve deixaria valor de outra apuração ao lado do cmv novo).
       contrato: { versao: "dre-fora-dre-v1", motor: VERSAO, cmv_heuristica: "v1" },
       imposto_teorico,
-      delta_imposto_pct,
+      // Contrato antigo (mês × 1/3 do trimestre): NULL desde a v1.38 — o delta vive em conferencia_imposto.
+      delta_imposto_pct: null,
+      conferencia_imposto: conferenciaImposto,
       config_tributaria_completa: configTrib.completa,
     },
     calculated_at: new Date().toISOString(),
@@ -2653,6 +2720,7 @@ async function calcularDRE(
   // LANÇA: engolir aqui devolvia o snapshot RECÉM-CALCULADO na resposta enquanto a
   // tabela ficava com o do mês passado — a tela mostrava sucesso e, ao recarregar,
   // o DRE velho. Falhar alto deixa o erro visível em fin_sync_log/watchdog.
+  if (error && ehTravaMesFechado(error)) throw new DreMesFechado(error.message); // aprovado no meio do cálculo
   if (error) throw new Error(`[Fin][${company}] Erro ao persistir DRE ${mes}/${ano} (${regime}): ${error.message}`);
 
   return snapshot;
@@ -3279,6 +3347,19 @@ Deno.serve(async (req) => {
 
     let result: Record<string, unknown> = {};
 
+    // calcular_dre e calcular_dre_year: mês fechado sai como "pulado" (mes-fechado.ts), sem derrubar o resto do lote.
+    const recalcular = async (anoDre: number, mesesDre: number[], regimes: Regime[]) => {
+      const { porEmpresa, pulados } = await recalcularMeses({
+        empresas: targetCompanies,
+        ano: anoDre,
+        meses: [...mesesDre].sort((a, b) => a - b), // a conferência do imposto lê os meses anteriores já refeitos
+        regimes,
+        travadoPor: (co, a, m) => lerTrava(supabase as unknown as ClienteTrava, co, a, m),
+        calcular: (co, a, m, reg) => calcularDRE(supabase, co, a, m, reg),
+      });
+      Object.assign(result, porEmpresa, { meses_pulados: pulados });
+    };
+
     switch (action) {
       case "sync_all": {
         // Ponto 2: inclui TODAS as entidades, incluindo movimentações.
@@ -3487,17 +3568,9 @@ Deno.serve(async (req) => {
           ? ["caixa"]
           : requestedRegime === "competencia"
             ? ["competencia"]
-            : ["caixa", "competencia"];
+            : ["competencia", "caixa"];
 
-        for (const co of targetCompanies) {
-          result[co] = {};
-          for (const m of targetMeses) {
-            result[co][`${m}`] = {};
-            for (const reg of regimesToRun) {
-              result[co][`${m}`][reg] = await calcularDRE(supabase, co, targetAno, m, reg);
-            }
-          }
-        }
+        await recalcular(targetAno, targetMeses, regimesToRun);
         break;
       }
 
@@ -3508,16 +3581,7 @@ Deno.serve(async (req) => {
         const [anoSp, mesSp] = hojeSP().split("-").map(Number);
         const targetAno = ano == null ? anoSp : validateAno(ano);
         const currentMonth = anoSp === targetAno ? mesSp : 12;
-        const regimesYear: Regime[] = ["caixa", "competencia"];
-        for (const co of targetCompanies) {
-          result[co] = {};
-          for (let m = 1; m <= currentMonth; m++) {
-            result[co][`${m}`] = {};
-            for (const reg of regimesYear) {
-              result[co][`${m}`][reg] = await calcularDRE(supabase, co, targetAno, m, reg);
-            }
-          }
-        }
+        await recalcular(targetAno, Array.from({ length: currentMonth }, (_, i) => i + 1), ["competencia", "caixa"]);
         break;
       }
 

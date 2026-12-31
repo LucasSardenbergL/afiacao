@@ -1,4 +1,5 @@
-// Lista de sugestões da IA (sem correspondência exata).
+// Lista de sugestões da IA. Todo PRODUTO lido passa por aqui, inclusive o certo (#4413 PR 3): o
+// vendedor confirma um a um. O texto pede conferência; não diz que a busca falhou.
 // Extraída verbatim de src/components/UnifiedAIAssistant.tsx (god-component split).
 import { Package, Wrench, Lightbulb, Plus, Pencil } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -39,7 +40,7 @@ export function SuggestionsList({
         <Lightbulb className="w-3.5 h-3.5" /> Sugestões ({suggestions.length})
       </p>
       <p className="text-xs text-muted-foreground">
-        Não encontrei correspondência exata, mas esses itens podem ser o que você procura:
+        Confira produto e quantidade antes de adicionar. Se houver mais de uma opção, escolha a certa.
       </p>
       {suggestions.map((sug, idx) => {
         const prod = sug.type === 'product' && sug.product_id ? catalog.find(p => p.id === sug.product_id) : null;

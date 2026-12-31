@@ -51,8 +51,11 @@ export const respostaSonda = criarRespostaSonda("recommend");
  * `v1.9-estoque-desconhecido` (2026-11-21): estoque `null` (#4087) deixou de descartar o produto
  * como "sem estoque" e sai na resposta como `null` em vez de 0 fabricado — só o saldo SABIDAMENTE
  * ≤ 0 tira o candidato (`_shared/estoque-desconhecido.ts`).
+ *
+ * `v1.10-registro-confere` (2026-12-26): aceite/rejeição que o banco recusa vira 500 em vez de
+ * `logged: true`; impressão recusada vai para o log da edge (`_shared/recommend-registro.ts`).
  */
-export const VERSAO = "v1.9-estoque-desconhecido";
+export const VERSAO = "v1.10-registro-confere";
 
 /** Efeito citado no 400 de `probe` ambíguo. */
 export const EFEITO =

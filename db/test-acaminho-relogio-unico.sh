@@ -31,6 +31,9 @@ DATA="$(mktemp -d "/tmp/pgtest-${SLUG}.XXXXXX")/data"
 MIG_VIVA="$REPO_ROOT/supabase/migrations/20261101090000_reposicao_compra_suspensa.sql"
 MIG="$REPO_ROOT/supabase/migrations/20261118120000_reposicao_acaminho_relogio_do_sync.sql"
 FIXTURE_VIVA="$REPO_ROOT/db/embalagem-motor-rpc.sql"
+# shellcheck disable=SC1091  # helper versionado ao lado
+. "$REPO_ROOT/db/lib/portal-aberto.sh"
+FIXTURE_VIVA="$(portal_aberto "$FIXTURE_VIVA")" || exit 1   # a Sayerlack é o fornecedor de teste: sem isto, vermelho todo fim de semana
 # md5(prosrc) do motor na PROD (psql-ro, 2026-11-18) — o pré-voo: a viva do repo É a da prod.
 MD5_PROD_VIVA="93b2407ddde45cbb068478f5acf86c85"
 
@@ -48,8 +51,8 @@ trap cleanup EXIT
 # (db/test-gate-estoque-nao-confirmado.sh R1-R6 + 6 falsificações). A troca tem de casar EXATAMENTE 7 vezes (linha,
 # grupo, membro inativo ×2, gatilho e as 2 da POS-RF1 da cauda): outro número = o texto mudou e o isolamento viraria no-op calado.
 FIXTURE="$(dirname "$DATA")/fixture-sem-gate-retrato.sql"
-perl -0pe '$n = s/v_retrato_ref - INTERVAL \x2724 hours\x27/v_retrato_ref - INTERVAL \x273650 days\x27/g; END { exit($n == 9 ? 0 : 3) }' \
-  "$FIXTURE_VIVA" > "$FIXTURE" || { echo "ISOLAMENTO: limiar do retrato fora do sync nao casou 9x na fixture"; exit 1; }
+perl -0pe '$n = s/v_retrato_ref - INTERVAL \x2724 hours\x27/v_retrato_ref - INTERVAL \x273650 days\x27/g; END { exit($n == 10 ? 0 : 3) }' \
+  "$FIXTURE_VIVA" > "$FIXTURE" || { echo "ISOLAMENTO: limiar do retrato fora do sync nao casou 10x na fixture"; exit 1; }
 "$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale=C >/dev/null
 "$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp" -l "/tmp/pg-${SLUG}.log" -w start >/dev/null
 "$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres prove
@@ -110,7 +113,10 @@ CREATE TABLE public.sales_orders (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   omie_reconciliado_em timestamptz, deleted_at timestamptz);
 CREATE TABLE public.omie_products (omie_codigo_produto bigint, account text, descricao text, familia text, ativo boolean, tipo_produto text, metadata jsonb DEFAULT '{}');
 CREATE TABLE public.sku_grupo_producao (empresa text, sku_codigo_omie text, grupo_codigo text);
-CREATE TABLE public.sku_leadtime_history (empresa text, sku_codigo_omie text, quantidade_recebida numeric, valor_total numeric);
+CREATE TABLE public.sku_leadtime_history (empresa text, tracking_id uuid, sku_codigo_omie text, quantidade_recebida numeric, valor_total numeric);
+-- [NOTA A CAMINHO] o motor lê a nota emitida sem PC (20261225220000): stub vazio (nada a caminho aqui).
+CREATE TABLE public.purchase_orders_tracking (id uuid, empresa text, numero_pedido text, status text, nfe_chave_acesso text,
+  t2_data_faturamento timestamptz, t4_data_recebimento timestamptz);
 CREATE VIEW public.v_sku_leadtime_efetivo AS
   SELECT empresa, sku_codigo_omie, quantidade_recebida, valor_total FROM public.sku_leadtime_history;
 CREATE TABLE public.reposicao_motor_run (

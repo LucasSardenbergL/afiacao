@@ -53,15 +53,30 @@ export interface RespostaDisparo {
   falhas?: number | null;
   aguardando_portal_sayerlack?: number | null;
   portal_fechado?: number | null;
+  // Edge v1.28+: fora a Sayerlack, fornecedor não atende de sábado 0h a segunda 6h.
+  fim_de_semana?: number | null;
   portal_recusa_definitiva?: number | null;
   // Edge v1.18+: desfechos que antes só iam para o log. Bundle velho não manda → undefined.
   nao_disparados?: number | null;
+  // Edge v1.27+: por que não saíram. Bundle velho não manda → texto genérico.
+  motivos_nao_disparados?: string[] | null;
+  portal_requer_conciliacao?: number | null;
   disparados_sem_registro?: number | null;
   // Edge v1.19+: PO lançado à mão no Omie com o contrato do portal — o disparo NÃO criou outro.
   po_manual_no_omie?: number | null;
   // Edge v1.21+: reenvio recusado porque os itens já estão em pedido mais novo.
   recomprado_em_outro_pedido?: number | null;
   pedidos_novos?: number[] | null;
+  // Edge v1.22+: recomprado com disparo anterior sem desfecho — só consultou o Omie.
+  recompra_com_disparo_pendente?: number | null;
+  // Edge v1.23+: dos acima, os que o Omie negou e esperam o prazo; e o "Conferir" que não achou mais recompra.
+  recompra_aguarda_prazo?: number | null;
+  consulta_sem_recompra?: number | null;
+  // Edge v1.24+: o Omie negou, mas a liberação do cancelamento deu erro.
+  recompra_liberacao_falhou?: number | null;
+  // Edge v1.29+: "Conferir no Omie" de falha que não foi recomprada: pendência aberta, ou encerrada porque o Omie negou.
+  disparo_sem_desfecho?: number | null;
+  disparo_encerrado_sem_po?: number | null;
 }
 
 // Traduz a resposta da edge disparar-pedidos-aprovados num toast.
@@ -82,6 +97,72 @@ export function interpretarRespostaDisparo(
       tone: 'error',
       message: `Pedido #${pedidoId}: o pedido de compra existe no Omie, mas não ficou registrado aqui. Confira o PC no Omie (código AFI-${pedidoId}) — um novo disparo reaproveita o mesmo código e reconcilia, não duplica`,
     };
+  }
+  if ((data?.consulta_sem_recompra ?? 0) > 0) {
+    return {
+      tone: 'info',
+      message: `Pedido #${pedidoId}: os itens não estão mais em outro pedido. Nada foi enviado. Atualize a tela para ver a ação certa`,
+    };
+  }
+  if ((data?.disparo_encerrado_sem_po ?? 0) > 0) {
+    return {
+      tone: 'success',
+      message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido. Nada foi enviado. Pode re-disparar; se não, o item volta a entrar na próxima sugestão de compra`,
+    };
+  }
+  if ((data?.disparo_sem_desfecho ?? 0) > 0 && ok === 0) {
+    if ((data?.recompra_liberacao_falhou ?? 0) > 0) {
+      return { tone: 'error', message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas deu erro ao liberar a compra do item. Nada foi enviado. Confira de novo em alguns minutos` };
+    }
+    if ((data?.recompra_aguarda_prazo ?? 0) > 0) {
+      return { tone: 'info', message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas houve movimento há menos de 15 minutos ou o pedido mudou. Confira de novo em 15 minutos` };
+    }
+    return { tone: 'warning', message: `Pedido #${pedidoId}: a consulta ao Omie não confirmou nem negou o pedido de compra. Nada foi enviado, e o item segue sem compra nova. Procure AFI-${pedidoId} no Omie ou confira de novo mais tarde` };
+  }
+  if ((data?.recompra_liberacao_falhou ?? 0) > 0) {
+    return {
+      tone: 'error',
+      message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas deu erro ao liberar o cancelamento. Nada foi enviado. Confira de novo em alguns minutos`,
+    };
+  }
+  if ((data?.recompra_aguarda_prazo ?? 0) > 0) {
+    return {
+      tone: 'info',
+      message: `Pedido #${pedidoId}: o Omie confirmou que não tem este pedido, mas o cancelamento ainda não foi liberado: houve movimento há menos de 15 minutos ou o pedido mudou. Confira de novo em 15 minutos`,
+    };
+  }
+  if ((data?.recompra_com_disparo_pendente ?? 0) > 0) {
+    const listaNovos = (data?.pedidos_novos ?? []).map((n) => `#${n}`).join(', ') || 'mais novo';
+    const novo = textoRecomprado({ pedidosNovos: data?.pedidos_novos ?? [] }).toLowerCase();
+    return {
+      tone: 'warning',
+      message: ok > 0
+        ? `Pedido #${pedidoId}: o pedido de compra já existia no Omie e foi registrado agora. Mas os itens também estão no pedido ${listaNovos}: cancele ou ajuste um dos dois, senão a compra sai em dobro`
+        : `Pedido #${pedidoId}: ${novo}. Nada foi enviado. A consulta ao Omie não confirmou o pedido de compra de um disparo anterior: procure AFI-${pedidoId} no Omie`,
+    };
+  }
+  // Antes do "não saiu" genérico: a edge soma este caso em nao_disparados.
+  if ((data?.fim_de_semana ?? 0) > 0) {
+    return {
+      tone: 'warning',
+      message: `Pedido #${pedidoId}: o fornecedor não atende no fim de semana. Nada foi enviado e o pedido ficou como estava — dispare de novo a partir de segunda 06:00`,
+    };
+  }
+  // Uma parte do pedido (ou ele inteiro) NÃO saiu nesta tentativa. Vem antes dos sucessos: num pedido dividido, a parte que
+  // saiu escondia a que ficou. Recompra e PO manual têm mensagem própria abaixo, com o que fazer.
+  const naoSairam = data?.nao_disparados ?? 0;
+  const sairam = ok + aguardandoPortal;
+  if (naoSairam > 0 && !data?.recomprado_em_outro_pedido && !data?.po_manual_no_omie) {
+    const partes = [
+      ...(sairam > 0 ? [`${sairam} parte(s) enviada(s) ou em envio`] : []),
+      sairam > 0 ? `${naoSairam} não disparada(s) nesta tentativa` : 'não foi disparado nesta tentativa',
+      ...(fail > 0 ? [`${fail} com falha`] : []),
+    ];
+    const motivos = data?.motivos_nao_disparados?.length ? data.motivos_nao_disparados : ['Confira a linha do pedido antes de tentar de novo'];
+    return { tone: fail > 0 ? 'error' : 'warning', message: `Pedido #${pedidoId}: ${partes.join(', ')}. ${sairam > 0 ? 'Sobre a que ficou: ' : ''}${motivos.join(' ')}` };
+  }
+  if ((data?.portal_requer_conciliacao ?? 0) > 0) {
+    return { tone: 'warning', message: `Pedido #${pedidoId}: o portal pode ter recebido este pedido, então nada foi reenviado. Abra o pedido, confira no portal e concilie` };
   }
   if (ok > 0) {
     return { tone: 'success', message: `Pedido #${pedidoId} disparado e registrado no Omie` };
@@ -119,14 +200,6 @@ export function interpretarRespostaDisparo(
     return {
       tone: 'warning',
       message: `Pedido #${pedidoId}: recusa definitiva do portal Sayerlack. Nada foi enviado — cancele o pedido (o ciclo regrava) ou corrija o cadastro e use "Forçar reenvio" no portal`,
-    };
-  }
-  // O claim não saiu (cancelamento venceu a corrida, RPC indisponível ou resposta inesperada):
-  // o pedido estava no lote e NÃO saiu nesta tentativa. A causa não é afirmada.
-  if ((data?.nao_disparados ?? 0) > 0) {
-    return {
-      tone: 'warning',
-      message: `Pedido #${pedidoId}: não foi disparado nesta tentativa. Confira a linha do pedido antes de tentar de novo`,
     };
   }
   return { tone: 'info', message: `Pedido #${pedidoId}: nada a disparar` };
@@ -211,6 +284,7 @@ export function resumoSyncRecalc(
   estoqueOk: boolean,
   statusOk: boolean,
   recalc: { ok: boolean; pedidos: number; erro?: string } | null,
+  fimDeSemana = false,
 ): { tone: 'success' | 'warning' | 'error'; message: string } {
   if (!estoqueOk && !statusOk) {
     return { tone: 'error', message: 'Falha ao sincronizar estoque e status do Omie. Não recalculei — tente novamente.' };
@@ -227,6 +301,9 @@ export function resumoSyncRecalc(
     return { tone: 'warning', message: `Omie sincronizado, mas o recálculo das sugestões falhou${detalhe}. Use "Recalcular sugestões".` };
   }
   const n = recalc.pedidos;
+  if (fimDeSemana && n === 0) {
+    return { tone: 'success', message: 'Omie sincronizado. Compras pausadas no fim de semana: as sugestões voltam ao cálculo na segunda, 06:15.' };
+  }
   return {
     tone: 'success',
     message: `Omie sincronizado e sugestões recalculadas (${n} ${n === 1 ? 'pedido' : 'pedidos'}). Confira os itens antes de aprovar.`,
@@ -268,12 +345,13 @@ const STATUS_REENVIO_SEGURO_FRONT: ReadonlySet<StatusEnvioPortal> = new Set<Stat
 // Decide a ação disponível no PortalDrawer p/ um status de envio ao portal.
 // indeterminado_requer_conciliacao → conciliar com AVISO (risco de duplicar).
 // aceito_portal_sem_protocolo → conciliar sem aviso (PO quase-certamente já existe).
-export function decidirAcaoPortal(status: StatusEnvioPortal | null | undefined): AcaoPortal {
+// jaNaFabrica (tem protocolo): a fábrica já tem o pedido; reenviar seria outra encomenda.
+export function decidirAcaoPortal(status: StatusEnvioPortal | null | undefined, jaNaFabrica = false): AcaoPortal {
   const s = (status ?? 'nao_aplicavel') as StatusEnvioPortal;
   if (STATUS_CONCILIAVEIS_FRONT.has(s)) {
     return { kind: 'conciliar', warn: s === 'indeterminado_requer_conciliacao' };
   }
-  if (STATUS_REENVIO_SEGURO_FRONT.has(s)) {
+  if (STATUS_REENVIO_SEGURO_FRONT.has(s) && !jaNaFabrica) {
     return { kind: 'reenviar' };
   }
   return { kind: 'nenhuma' };
@@ -320,18 +398,21 @@ export function podeCancelarPorRecusaDefinitiva(p: {
 // Por isso: com `erro_nao_retentavel` a linha NUNCA oferece disparo. O "Forçar reenvio" (para motivo
 // de CADASTRO já corrigido) continua no drawer, admin-only e com confirmação — de propósito longe da
 // linha. Aprovado → Cancelar direto na linha; `falha_envio` + erro_nao_retentavel → só o drawer.
-export type AcaoLinhaAtencao = 'override' | 'cancelar' | 'disparar' | 'nenhuma';
+export type AcaoLinhaAtencao = 'override' | 'cancelar' | 'conferir' | 'disparar' | 'nenhuma';
 
 export function acaoLinhaAtencao(
   p: {
     status: string;
     status_envio_portal: StatusEnvioPortal | null | undefined;
     resposta_canal: { gate?: unknown; [key: string]: unknown } | null | undefined;
+    disparo_claim_em?: string | null;
   },
   podeOverride: boolean,
   /** Os itens já estão em pedido mais novo (ver ./falha-recomprada): nenhum disparo, nem o do mínimo — só cancelar. */
   recomprado = false,
 ): AcaoLinhaAtencao {
+  // Com disparo sem desfecho o banco recusa cancelar: antes, consultar o Omie. Se ele negar o PO, a pendência se encerra.
+  if (recomprado && p.disparo_claim_em) return 'conferir';
   if (recomprado) return 'cancelar';
   if (p.status_envio_portal === 'erro_nao_retentavel') {
     return podeCancelarPorRecusaDefinitiva(p) ? 'cancelar' : 'nenhuma';
@@ -411,9 +492,12 @@ export function ehAbaixoMinimoBenigno(p: {
   status: string;
   status_envio_portal: StatusEnvioPortal | null | undefined;
   resposta_canal: { gate?: unknown; [key: string]: unknown } | null | undefined;
+  disparo_claim_em?: string | null;
 }): boolean {
   return (
     ehGateMinimoFaturamento(p) &&
+    // Disparo sem resposta do Omie segura a compra do item até alguém conferir: nunca é benigno.
+    !p.disparo_claim_em &&
     !STATUS_PORTAL_PRECISA_ATENCAO.has((p.status_envio_portal ?? 'nao_aplicavel') as StatusEnvioPortal)
   );
 }
@@ -426,6 +510,7 @@ export function particionarAtencao<T extends {
   status: string;
   status_envio_portal: StatusEnvioPortal | null | undefined;
   resposta_canal: { gate?: unknown; [key: string]: unknown } | null | undefined;
+  disparo_claim_em?: string | null;
 }>(lista: readonly T[]): { vermelha: T[]; abaixoMinimo: T[] } {
   const vermelha: T[] = [];
   const abaixoMinimo: T[] = [];

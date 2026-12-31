@@ -11,6 +11,7 @@
 // o mesmo `ListarPedidos` — REDUNDANT aqui é reportado, nunca re-tentado.
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff, corsHeaders } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { atenderSondaOptions } from "../_shared/sonda-cron.ts";
 import { classificarFaultCota, clienteCotaDoAmbiente, comVezOmie, metodoCoordenado } from "../_shared/omie-cota.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
@@ -379,6 +380,9 @@ Deno.serve(async (req) => {
   }
   const auth = await authorizeCronOrStaff(req);
   if (!auth.ok) return auth.response;
+  // Humano só master (P2 da revisão dos lotes 8 a 11, 25/12/2026): nenhuma tela chama; o cron segue passando.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, "sincronizar a fila de separação");
+  if (recusaMaster) return recusaMaster;
 
   const corpoBruto: unknown = req.method === "POST" ? await req.json().catch(() => ({})) : {};
   const decisaoSonda = classificarSonda(corpoBruto);

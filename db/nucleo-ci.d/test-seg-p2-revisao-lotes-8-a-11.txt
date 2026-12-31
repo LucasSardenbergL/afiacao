@@ -1,0 +1,4 @@
+# P2 da revisão dos lotes 8 a 11 do scanner: "só equipe lê" em 7 tabelas, UPDATE de fin_alertas só nas 5 colunas dos botões,
+# buckets promocoes e aumentos só master grava. 72 casos por rodada; estado de produção antes, migrations 2x, controle sem
+# sabotagem, 18 sabotagens que derrubam só os casos de cada uma e 6 mutilações que a postcondição recusa.
+db/test-seg-p2-revisao-lotes-8-a-11.sh 27

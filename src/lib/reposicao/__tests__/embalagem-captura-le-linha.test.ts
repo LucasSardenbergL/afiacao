@@ -52,4 +52,15 @@ describe('captura Sayerlack: leitura da linha em edição', () => {
     expect(l.texto_linha_raw).toContain('WP01.3900QT');
     expect(l.texto_linha_raw).not.toContain('WP01.3900GL');
   });
+
+  // Incidente 2026-12-24: "0,0000" passava como preço pronto e a leitura saía antes de o portal preencher a linha.
+  it.each([['0,0000', false], ['0,00', false], ['', false], ['74,4348', true], ['1.306,49', true]])(
+    'espera do preço: "%s" → pronto = %s', (valor, pronto) => {
+      const ini = fonte.indexOf('function()', fonte.indexOf('// Espera o preço popular na linha'));
+      const fim = fonte.indexOf('}, { timeout: budgetFor(', ini) + 1;
+      if (ini < 0 || fim <= ini) throw new Error('espera do preço não encontrada na edge');
+      document.querySelectorAll('td')[1].innerHTML = `<input type="hidden" value="99"><input value="${valor}">`;
+      const espera = new Function(`return (${fonte.slice(ini, fim).replace(/\\\\/g, '\\')});`)() as () => boolean;
+      expect(espera()).toBe(pronto);
+    });
 });

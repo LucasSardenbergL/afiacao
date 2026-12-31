@@ -1,0 +1,2 @@
+# As duas aprovações só aprovam a condição vista e ativa, com o pedido travado (duas conexões), e 12 sabotagens (20261231160000).
+db/test-reposicao-aprovar-do-lote.sh 45

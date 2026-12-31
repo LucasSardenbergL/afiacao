@@ -3,6 +3,14 @@ import { authorizeCron, corsHeaders } from "../_shared/auth.ts";
 import { atenderSondaOptions } from "../_shared/sonda-cron.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 
+/** O join to-one volta como OBJETO; sem os tipos gerados, o supabase-js o infere como lista. */
+interface FerramentaComCategoria {
+  id: string;
+  generated_name?: string | null;
+  custom_name?: string | null;
+  tool_categories?: { name?: string } | null;
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     // Sonda de deploy por cron (F4, onda 1). Só responde com a credencial HMAC válida; sem ela o
@@ -75,7 +83,7 @@ Deno.serve(async (req) => {
           .select('*')
           .eq('inativo', false);
 
-        const orderItems = tools.map((tool: { id: string; generated_name?: string | null; custom_name?: string | null; tool_categories?: { name?: string } | null }) => {
+        const orderItems = (tools as unknown as FerramentaComCategoria[]).map((tool) => {
           const categoryName = tool.tool_categories?.name?.toLowerCase() || '';
           const matchingService = (servicos || []).find((s: { descricao: string; omie_codigo_servico?: string }) => 
             s.descricao.toLowerCase().includes(categoryName)

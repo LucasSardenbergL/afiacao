@@ -7,8 +7,10 @@
 // - A Cloudflare CORTA a alocação quando a credencial expira, e uma ligação em curso não troca de
 //   credencial. Por isso só serve para ligar a credencial com ≥ MARGEM_LIGACAO_MS de vida.
 // - Buscas simultâneas viram uma só; uma busca que falhou não descarta a credencial ainda válida.
-// - Não usa o `invokeFunction`: ele manda todo não-2xx ao logger de erro, e a edge dormente (503
-//   enquanto o founder não cadastra o secret) encheria o Sentry a cada página aberta.
+// - Não usa o `invokeFunction`: ele manda todo não-2xx ao logger de erro, e o staff sem ramal
+//   (403) encheria o Sentry a cada página aberta.
+// - Edge dormente (founder ainda não cadastrou o secret) = 200 com `ok:false` + `codigo`; até a
+//   v1.0 dela era 503, e os dois formatos são lidos.
 
 export const MARGEM_LIGACAO_MS = 3 * 60 * 60 * 1000;
 const TIMEOUT_BUSCA_MS = 1500;
@@ -50,7 +52,8 @@ export async function buscarIceServers(
     try {
       const { data, error } = await invocar(controle.signal);
       if (error) return { ok: false, codigo: codigoDoErro(error) };
-      const corpo = data as { iceServers?: unknown; expiraEm?: unknown } | null;
+      const corpo = data as { iceServers?: unknown; expiraEm?: unknown; ok?: unknown; codigo?: unknown } | null;
+      if (corpo?.ok === false && typeof corpo.codigo === 'string') return { ok: false, codigo: corpo.codigo };
       const expiraEmMs = typeof corpo?.expiraEm === 'string' ? Date.parse(corpo.expiraEm) : NaN;
       if (!listaValida(corpo?.iceServers) || !Number.isFinite(expiraEmMs)) {
         return { ok: false, codigo: 'resposta_invalida' };

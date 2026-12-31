@@ -12,7 +12,7 @@ vi.mock('sonner', () => ({
 }));
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', email: 'lucas@x.com' }, isMaster: true }) }));
-vi.mock('../aprovar-disparar', () => ({ aprovarEDisparar: vi.fn() }));
+vi.mock('../aprovar-disparar', async (original) => ({ ...(await original<typeof import('../aprovar-disparar')>()), aprovarEDisparar: vi.fn() }));
 
 import { supabase } from '@/integrations/supabase/client';
 import { aprovarEDisparar } from '../aprovar-disparar';
@@ -181,6 +181,24 @@ describe('useDetalhesModal — recusa não se disfarça de aprovação (4493/449
     await act(async () => { await result.current.aprovarMutation.mutateAsync(); });
     expect(onApproved).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('sem trocar a condição, manda ao servidor a que o pedido tinha ao abrir', async () => {
+    const { result } = await montarPronto();
+    await act(async () => { await result.current.aprovarMutation.mutateAsync(); });
+    expect(aprovarEDisparar).toHaveBeenCalledWith(expect.objectContaining({ condicaoVista: { codigo: '001', origem: null } }));
+    expect(vi.mocked(aprovarEDisparar).mock.calls[0][0].lote, 'guardrail continua aprovável no individual').toBeUndefined();
+  });
+
+  it('trocando a condição, grava antes e manda a nova como escolha humana', async () => {
+    const { result } = await montarPronto();
+    act(() => result.current.setCondicaoCodigo('A07'));
+    await waitFor(() => expect(result.current.condicaoSelecionada?.codigo).toBe('A07'));
+    await act(async () => { await result.current.aprovarMutation.mutateAsync(); });
+    const iGrava = ops.findIndex((o) => o.table === 'pedido_compra_sugerido' && o.op === 'update');
+    expect(ops[iGrava].payload).toMatchObject({ condicao_pagamento_codigo: 'A07', condicao_origem: 'manual_humano' });
+    expect(iGrava).toBeLessThan(ops.findIndex((o) => o.op === 'disparo'));
+    expect(aprovarEDisparar).toHaveBeenCalledWith(expect.objectContaining({ condicaoVista: { codigo: 'A07', origem: 'manual_humano' } }));
   });
 
   it('trocar a condição num pedido que sumiu (UPDATE 0 linhas): erro visível e NADA dispara', async () => {

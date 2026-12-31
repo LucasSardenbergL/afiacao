@@ -32,6 +32,7 @@ import * as desligarFuncionario from "../desligar-funcionario/versao.ts";
 import * as trocarVendedorOmie from "../omie-cliente-trocar-vendedor/versao.ts";
 import * as pvExclusaoOmie from "../omie-pv-exclusao-reconciliar/versao.ts";
 import * as deparaAuto from "../reposicao-depara-sayerlack-auto/versao.ts";
+import * as sinaisBatch from "../sinais-batch/versao.ts";
 import * as omieCliente from "../omie-cliente/versao.ts";
 import * as recommendMod from "../recommend/versao.ts";
 import * as cashflow from "../fin-cashflow-engine/versao.ts";
@@ -143,6 +144,7 @@ const EDGES: Array<{ nome: string; mod: ModSonda }> = [
   { nome: "process-nfe", mod: processNfe },
   { nome: "sayerlack-captura-precos", mod: capturaPrecos },
   { nome: "reposicao-depara-sayerlack-auto", mod: deparaAuto },
+  { nome: "sinais-batch", mod: sinaisBatch },
   // Terceira leva (#1767): escrita money-path no NOSSO banco, nenhuma delas tinha sensor. A leitura
   // pura (fin-funding, fin-valor-engine, …) ficou de fora de propósito: chamá-la já é grátis, então
   // a sonda não resolve problema que ela tenha.

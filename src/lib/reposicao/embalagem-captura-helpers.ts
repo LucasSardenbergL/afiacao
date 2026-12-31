@@ -55,6 +55,9 @@ export interface CapturaItemBruto {
   preco_venda_raw?: string | null; // "Preço Venda" = R$/embalagem LÍQUIDO (o número-alvo)
   preco_un_raw?: string | null; // "Preço UN" = R$/embalagem tabela (contraprova)
   desconto_raw?: string | null; // "% Desconto" por embalagem (contraprova)
+  // Condição de pagamento selecionada na tela quando a linha foi lida. A captura só LÊ: é a que o portal traz ao abrir
+  // o pedido. O preço de tabela muda com ela, por isso viaja junto do preço.
+  condicao_raw?: string | null;
 }
 
 type ResultadoLeitura = 'ok' | 'nao_encontrado' | 'falha';
@@ -70,7 +73,8 @@ export interface LeituraEmbalagem {
 
 // Decide a qualidade da leitura de UMA embalagem. Prova money-path do spike-A:
 // Preço Venda = Preço UN × (1 − desconto) fecha nas 2 embalagens → o cross-check
-// distingue leitura inequívoca ('portal_capturado_ok') de degradada ('parcial').
+// prova que o número é de UMA embalagem. "Preço Venda" é o TOTAL DA LINHA (#2459): sem a prova, ou com ela
+// divergente, pode ser o total de N embalagens → não grava (precisão > recall).
 export function decidirLeituraEmbalagem(item: CapturaItemBruto): LeituraEmbalagem {
   const sku = item.sku_portal;
   if (!item.achado) {
@@ -100,6 +104,11 @@ export function decidirLeituraEmbalagem(item: CapturaItemBruto): LeituraEmbalage
   const pu = parseBRL(item.preco_un_raw ?? '');
   const desc = parsePercentBR(item.desconto_raw ?? '');
   const descValido = desc != null && desc >= 0 && desc < 100;
+  // As células cruas vão no detalhe da recusa: sem elas o diagnóstico fica cego (captura de 2026-12-24).
+  const lido = ` | lido: Preço Venda "${(item.preco_venda_raw ?? '').substring(0, 30)}", Preço UN "${(item.preco_un_raw ?? '').substring(0, 30)}", % Desconto "${(item.desconto_raw ?? '').substring(0, 30)}"`;
+  const semPreco = (motivo: string): LeituraEmbalagem => ({
+    sku_portal: sku, resultado: 'falha', preco: null, fonte: null, detalhe: motivo + lido,
+  });
   const derivado = pu != null && pu > 0 && descValido ? pu * (1 - desc / 100) : null;
 
   if (pv != null && pv > 0) {
@@ -108,23 +117,12 @@ export function decidirLeituraEmbalagem(item: CapturaItemBruto): LeituraEmbalage
       if (diff <= TOLERANCIA_CROSSCHECK) {
         return { sku_portal: sku, resultado: 'ok', preco: pv, fonte: 'portal_capturado_ok', detalhe: null };
       }
-      return {
-        sku_portal: sku,
-        resultado: 'ok',
-        preco: pv,
-        fonte: 'portal_capturado_parcial',
-        detalhe: `cross-check divergente: Preço Venda ${pv} vs Preço UN×(1−desc) ${derivado.toFixed(4)} (${(diff * 100).toFixed(2)}%)`,
-      };
+      return semPreco(`cross-check divergente: Preço Venda ${pv} vs Preço UN×(1−desc) ${derivado.toFixed(4)} (${(diff * 100).toFixed(2)}%)`);
     }
-    return {
-      sku_portal: sku,
-      resultado: 'ok',
-      preco: pv,
-      fonte: 'portal_capturado_parcial',
-      detalhe: 'cross-check indisponível (Preço UN/% Desconto ilegíveis) — preço-venda sem contraprova',
-    };
+    return semPreco('cross-check indisponível (Preço UN/% Desconto ilegíveis) — preço-venda sem contraprova');
   }
-  if (derivado != null && derivado > 0) {
+  // Desconto 0 com Preço Venda ainda vazio = linha pela metade: gravaria o preço de tabela cheio.
+  if (derivado != null && derivado > 0 && desc !== 0) {
     return {
       sku_portal: sku,
       resultado: 'ok',
@@ -133,13 +131,7 @@ export function decidirLeituraEmbalagem(item: CapturaItemBruto): LeituraEmbalage
       detalhe: `preço-venda ilegível; derivado de Preço UN×(1−desc) = ${derivado.toFixed(4)}`,
     };
   }
-  return {
-    sku_portal: sku,
-    resultado: 'falha',
-    preco: null,
-    fonte: null,
-    detalhe: 'células de preço ilegíveis — nenhum preço gravado (ausente ≠ zero)',
-  };
+  return semPreco('células de preço ilegíveis — nenhum preço gravado (ausente ≠ zero)');
 }
 
 // Data civil de São Paulo (o "mês do run" é o mês do NEGÓCIO, não o de UTC).
@@ -163,9 +155,12 @@ export function mesSaoPaulo(iso: string): string {
   return dia ? dia.slice(0, 7) : '';
 }
 
+export type ModoCaptura = 'spike' | 'full' | 'sem_preco';
+
 export interface RunResumo {
   status: 'running' | 'ok' | 'parcial' | 'falha';
   iniciado_em: string;
+  modo?: ModoCaptura | null; // ausente = tratado como da captura mensal
 }
 
 export type DecisaoRun =
@@ -176,11 +171,15 @@ export type DecisaoRun =
 // - lock: run 'running' recente barra QUALQUER disparo (running órfão > janela não barra);
 // - cron: run 'ok' no mês (SP) → saída-cedo idempotente; run 'parcial' NÃO barra (auto-retry 11/12);
 // - cron/reajuste: run 'falha' no mesmo dia (SP) → circuit-breaker (não re-martelar o portal hoje);
-// - manual: staff decide — só o lock barra.
+// - manual: staff decide — só o lock barra;
+// - 'sem_preco' (item de pedido sem preço): só o lock barra. A espera entre tentativas é por ITEM, no banco
+//   (reposicao_sem_preco_portal_skus). E a rodada dele nunca conta como a mensal: senão um item avulso lido no dia 5
+//   cancelaria a captura do mês inteiro.
 export function decidirExecucaoRun(
   runs: RunResumo[],
   agoraIso: string,
   disparo: 'cron' | 'manual' | 'reajuste',
+  modo: ModoCaptura = 'full',
 ): DecisaoRun {
   const agoraMs = Date.parse(agoraIso);
   const janelaMs = RUN_ATIVO_JANELA_MIN * 60_000;
@@ -189,15 +188,16 @@ export function decidirExecucaoRun(
     const ini = Date.parse(r.iniciado_em);
     if (Number.isFinite(ini) && agoraMs - ini < janelaMs) return { executa: false, motivo: 'run_ativo' };
   }
-  if (disparo === 'manual') return { executa: true };
+  if (disparo === 'manual' || modo === 'sem_preco') return { executa: true };
+  const daMensal = runs.filter((r) => r.modo !== 'sem_preco');
   if (disparo === 'cron') {
     const mesAgora = mesSaoPaulo(agoraIso);
-    if (mesAgora && runs.some((r) => r.status === 'ok' && mesSaoPaulo(r.iniciado_em) === mesAgora)) {
+    if (mesAgora && daMensal.some((r) => r.status === 'ok' && mesSaoPaulo(r.iniciado_em) === mesAgora)) {
       return { executa: false, motivo: 'ja_ok_no_mes' };
     }
   }
   const diaAgora = diaSaoPaulo(agoraIso);
-  if (diaAgora && runs.some((r) => r.status === 'falha' && diaSaoPaulo(r.iniciado_em) === diaAgora)) {
+  if (diaAgora && daMensal.some((r) => r.status === 'falha' && diaSaoPaulo(r.iniciado_em) === diaAgora)) {
     return { executa: false, motivo: 'circuit_breaker_dia' };
   }
   return { executa: true };
@@ -247,6 +247,8 @@ export interface InsertPreco {
   run_id: string;
   observacao: string | null;
   criado_por: string;
+  sku_portal: string;
+  condicao_portal: string | null;
 }
 
 // Linha p/ sku_preco_fornecedor_capturado — ou null (linha sem preço NÃO existe
@@ -254,9 +256,11 @@ export interface InsertPreco {
 // PrecoEmbalagemDialog (o leitor useEmbalagemConsulta é o mesmo).
 export function montarInsertPreco(
   l: LeituraEmbalagem,
-  ctx: { empresa: string; skuCodigoOmie: string; runId: string },
+  ctx: { empresa: string; skuCodigoOmie: string; runId: string; condicao?: string | null; modo?: ModoCaptura },
 ): InsertPreco | null {
   if (l.resultado !== 'ok' || l.fonte == null) return null;
+  // Item avulso só recebe preço com a conta provada, e o status próprio o deixa fora da troca de embalagem do motor.
+  if (ctx.modo === 'sem_preco' && l.fonte !== 'portal_capturado_ok') return null;
   if (!(typeof l.preco === 'number' && Number.isFinite(l.preco) && l.preco > 0)) return null;
   return {
     // case-trap: esta tabela usa 'oben' minúsculo (≠ sku_fornecedor_externo 'OBEN')
@@ -267,10 +271,30 @@ export function montarInsertPreco(
     moeda: 'BRL',
     preco_tipo: 'liquido',
     fonte: l.fonte,
-    status: 'ok',
+    status: ctx.modo === 'sem_preco' ? 'item_avulso' : 'ok',
     run_id: ctx.runId,
     observacao: l.detalhe,
     criado_por: 'edge:sayerlack-captura-precos',
+    sku_portal: l.sku_portal.trim().toUpperCase(),
+    condicao_portal: condicaoLida(ctx.condicao),
+  };
+}
+
+// Condição legível, ou null. "Selecione" é o texto do campo vazio.
+export function condicaoLida(raw: string | null | undefined): string | null {
+  const t = (raw ?? '').replace(/\s+/g, ' ').trim();
+  return t && !/^selecione/i.test(t) ? t.substring(0, 120) : null;
+}
+
+// Preço que vai para item de pedido precisa dizer em que condição foi lido: sem ela, a leitura vira falha.
+export function exigirCondicao(l: LeituraEmbalagem, condicao: string | null | undefined): LeituraEmbalagem {
+  if (l.resultado !== 'ok' || condicaoLida(condicao)) return l;
+  return {
+    sku_portal: l.sku_portal,
+    resultado: 'falha',
+    preco: null,
+    fonte: null,
+    detalhe: 'condição de pagamento ilegível no portal — preço não gravado',
   };
 }
 
@@ -296,6 +320,34 @@ export function podePersistirRun(
     };
   }
   return { pode: true, motivo: null };
+}
+
+// O que a rodada deixou para trás no portal. O banco decide por isto, nunca pelo texto do erro:
+//   queda_limpa — caiu antes de abrir linha, ou com a grade comprovadamente vazia: o item não lido volta em 90 min;
+//   recusa      — senha, cliente, rascunho de alguém ou limpeza sem prova: o automático inteiro para por 20 h;
+//   incerta     — o transporte caiu e o navegador remoto pode seguir aberto: o portal fica reservado até o teto dele;
+//   null        — rodada sem nada a declarar.
+export type SituacaoRodada = 'queda_limpa' | 'recusa' | 'incerta' | null;
+
+const QUEDAS = ['EXCEPTION', 'NAVIGATION_FAILED', 'BUDGET_EXHAUSTED'];
+
+export function situacaoDaRodada(r: {
+  transporteFalhou: boolean;
+  httpStatus: number;
+  success: boolean | null; // null = resposta sem corpo legível
+  erroTipo: string | null;
+  mexeuNoRascunho: boolean | null;
+  linhasFinais: number | null;
+  temNaoLidos: boolean;
+  persistenciaRecusada: boolean;
+}): SituacaoRodada {
+  if (r.transporteFalhou) return 'incerta';
+  // 429/503 = o navegador nem abriu. Qualquer outra resposta ilegível não diz onde parou.
+  if (r.success === null) return r.httpStatus === 429 || r.httpStatus === 503 ? 'queda_limpa' : 'incerta';
+  const limpo = r.mexeuNoRascunho === false || r.linhasFinais === 0;
+  if (!limpo || r.persistenciaRecusada) return 'recusa';
+  if (r.success) return r.temNaoLidos ? 'queda_limpa' : null;
+  return QUEDAS.includes(r.erroTipo ?? '') ? 'queda_limpa' : 'recusa';
 }
 
 // Modo spike captura 1 grupo, determinístico: o grupo do menor sku_portal
@@ -349,5 +401,72 @@ export function classificarLinhasRascunho(
   return {
     cancelaveis: reais.length > 0 && desconhecidas.length === 0,
     desconhecidas,
+  };
+}
+
+export interface PrecoEmbalagemDoRun {
+  grupo_id: string;
+  sku_codigo_omie: string;
+  sku_portal: string;
+  fator_para_base: number | null;
+  preco: number | null;
+  ativo_no_omie: boolean | null; // null = status desconhecido
+}
+
+export interface EmbalagemQueCompensa {
+  sku_codigo_omie: string;
+  sku_portal: string;
+  preco: number;
+  comprada_hoje: string; // sku_portal da embalagem ativa mais barata do grupo
+  custo_equivalente: number; // a MESMA quantidade comprada na embalagem ativa
+  economia: number;
+}
+
+// Embalagem INATIVA no Omie não é comprada pelo motor, mesmo mais barata: quem decide reativar é o founder
+// (pedido dele, 2026-12-25: a fábrica tira embalagem sem venda; "se voltar a aparecer e estiver mais barato,
+// me avisar"). Só entra com inatividade comprovada e contra embalagem comprovadamente ativa lida no mesmo run —
+// status ou preço ausente não vira aviso.
+export function embalagensInativasQueCompensam(precos: PrecoEmbalagemDoRun[]): EmbalagemQueCompensa[] {
+  const validos = precos.flatMap((p) => {
+    const preco = p.preco ?? NaN;
+    const fator = p.fator_para_base ?? NaN;
+    return Number.isFinite(preco) && preco > 0 && Number.isFinite(fator) && fator > 0 ? [{ ...p, preco, fator }] : [];
+  });
+  const saida: EmbalagemQueCompensa[] = [];
+  for (const inativa of validos.filter((p) => p.ativo_no_omie === false)) {
+    const ativas = validos.filter((p) => p.ativo_no_omie === true && p.grupo_id === inativa.grupo_id);
+    if (ativas.length === 0) continue;
+    const melhor = ativas.reduce((a, b) => (b.preco / b.fator < a.preco / a.fator ? b : a));
+    const custoEquivalente = (melhor.preco / melhor.fator) * inativa.fator;
+    const economia = Math.round((custoEquivalente - inativa.preco) * 100) / 100;
+    if (economia <= 0) continue; // empate até o centavo não é "mais barato"
+    saida.push({
+      sku_codigo_omie: inativa.sku_codigo_omie,
+      sku_portal: inativa.sku_portal,
+      preco: inativa.preco,
+      comprada_hoje: melhor.sku_portal,
+      custo_equivalente: Math.round(custoEquivalente * 100) / 100,
+      economia,
+    });
+  }
+  return saida.sort((a, b) => b.economia - a.economia);
+}
+
+export function textoAvisoEmbalagem(itens: EmbalagemQueCompensa[]): { titulo: string; mensagem: string } {
+  const rs = (n: number) => 'R$ ' + n.toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return {
+    titulo:
+      itens.length === 1
+        ? itens[0].sku_portal + ' voltou a compensar no portal Sayerlack'
+        : itens.length + ' embalagens voltaram a compensar no portal Sayerlack',
+    mensagem:
+      itens
+        .map(
+          (i) =>
+            i.sku_portal + ': ' + rs(i.preco) + '. A mesma quantidade em ' + i.comprada_hoje + ' sai por ' +
+            rs(i.custo_equivalente) + ' (economia de ' + rs(i.economia) + ').',
+        )
+        .join('\n') +
+      '\n\nEstas embalagens estão inativas no Omie, por isso o sistema segue comprando a outra. Para voltar a comprar, reative o item no Omie.',
   };
 }

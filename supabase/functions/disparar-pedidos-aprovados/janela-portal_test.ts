@@ -1,5 +1,5 @@
 // `eq` local em vez de std/assert remoto: `test:edges` roda com `--no-remote`.
-import { abririaEnvioNovoAoPortal, ehRecusaDefinitivaPortal, portalSayerlackFechado } from "./janela-portal.ts";
+import { abririaEnvioNovoAoPortal, ehRecusaDefinitivaPortal, outrosFornecedoresFechados, portalSayerlackFechado } from "./janela-portal.ts";
 
 function eq(atual: unknown, esperado: unknown, msg: string) {
   if (atual !== esperado) throw new Error(`${msg}: esperado ${esperado}, veio ${atual}`);
@@ -24,6 +24,18 @@ for (const [iso, esperado, rotulo] of casos) {
   });
 }
 
+Deno.test("outros fornecedores: fechados o sábado e o domingo inteiros, até segunda 06:00 SP", () => {
+  const outros: Array<[string, boolean, string]> = [
+    ["2026-10-10T02:59:59Z", false, "sexta 23:59:59"],
+    ["2026-10-10T03:00:00Z", true, "sábado 00:00"],
+    ["2026-10-10T14:59:00Z", true, "sábado 11:59, com o portal da Sayerlack aberto"],
+    ["2026-10-11T15:00:00Z", true, "domingo"],
+    ["2026-10-12T08:59:59Z", true, "segunda 05:59:59"],
+    ["2026-10-12T09:00:00Z", false, "segunda 06:00"],
+  ];
+  for (const [iso, esperado, rotulo] of outros) eq(outrosFornecedoresFechados(new Date(iso)), esperado, rotulo);
+});
+
 Deno.test("abre envio novo: nao_aplicavel, pendente, erro_retentavel, null", () => {
   for (const st of ["nao_aplicavel", "pendente_envio_portal", "erro_retentavel", null]) {
     eq(abririaEnvioNovoAoPortal(st, null), true, String(st));
@@ -33,6 +45,9 @@ Deno.test("abre envio novo: nao_aplicavel, pendente, erro_retentavel, null", () 
 Deno.test("NÃO abre envio novo: protocolo em mãos, conciliação, em voo", () => {
   eq(abririaEnvioNovoAoPortal("sucesso_portal", "123"), false, "sucesso com protocolo");
   eq(abririaEnvioNovoAoPortal("enviado_portal", "123"), false, "enviado com protocolo");
+  for (const st of ["erro_retentavel", "falha_envio_portal", "pendente_envio_portal", null]) {
+    eq(abririaEnvioNovoAoPortal(st, "123"), false, `${st} com protocolo: a fábrica já tem`);
+  }
   eq(abririaEnvioNovoAoPortal("aceito_portal_sem_protocolo", null), false, "aceito sem protocolo");
   eq(abririaEnvioNovoAoPortal("indeterminado_requer_conciliacao", null), false, "indeterminado");
   eq(abririaEnvioNovoAoPortal("enviando_portal", null), false, "em voo");

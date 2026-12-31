@@ -54,7 +54,7 @@ fim()  { printf '{"type":"result","subtype":"success","result":"%s","total_cost_
 gp()   { printf '{\\"id\\":\\"p\\",\\"latest_commit_sha\\":\\"%s\\"}' "$1"; }
 { init connected; uso t1 get_project; res t1 "$(gp @HEAD@)"; uso t2 deploy_project
   res t2 '{\"status\":\"pending\",\"deployment_id\":\"dep-123\"}'; fim "VIGIA=DISPARADO dep-123"; } > "$TMP/stream-ok.jsonl"
-for c in ledger recibos sem_ar adiante_limpo adiante_camada ar_divergente lock store intencao buraco caches carimbo prova; do cp "$TMP/stream-ok.jsonl" "$TMP/stream-$c.jsonl"; done
+for c in ledger recibos sem_ar adiante_limpo adiante_camada ar_divergente lock store intencao buraco caches carimbo prova dev_novo; do cp "$TMP/stream-ok.jsonl" "$TMP/stream-$c.jsonl"; done
 DEPR='{\"status\":\"pending\",\"deployment_id\":\"dep-9\"}'
 # PR 3 — controle do protocolo: cada stream tem deploy aceito (deployment_id lido), mas FORA do roteiro
 { init connected; uso t1 get_project; res t1 "$(gp @HEAD@)"; uso t2 deploy_project "{\"project_id\":\"$PROJ\",\"name\":\"outro\"}"; res t2 "$DEPR"; } > "$TMP/stream-viol_nome.jsonl"
@@ -96,6 +96,10 @@ if [ "$1" = --decidir ] && [ -f "$LVT/decisao" ]; then
 fi
 if [ -f "$LVT/ar-fixo" ]; then echo "ar=$(cat "$LVT/ar-fixo") x"; echo VEREDITO=MECANICA
 elif [ -f "$LVT/ar-novo" ] && [ -f "$LVT/ar-alvo" ]; then echo "ar=$(cat "$LVT/ar-alvo") x"; echo VEREDITO=MECANICA
+elif [ -f "$LVT/ar-novo" ] && [ -s "$LVT/ar-sequencia" ]; then   # 1 linha por leitura do ar; a última se repete
+  l=$(head -1 "$LVT/ar-sequencia"); [ "$(wc -l < "$LVT/ar-sequencia")" -gt 1 ] && { sed 1d "$LVT/ar-sequencia" > "$LVT/ar-seq.tmp"; mv "$LVT/ar-seq.tmp" "$LVT/ar-sequencia"; }
+  case "$l" in main) echo "ar=$(cut -c1-8 "$LVT/head") x"; echo VEREDITO=JA_NO_AR ;; velho) echo "ar=aaaaaaaa x"; echo VEREDITO=PUBLICAR ;;
+    *) echo "  motivo: CARIMBO_INVALIDO: 0 carimbos em $l"; echo VEREDITO=MECANICA ;; esac
 elif [ -f "$LVT/ar-novo" ]; then echo "ar=$(cut -c1-8 "$LVT/head") x"; echo VEREDITO=JA_NO_AR
 else echo "ar=aaaaaaaa x"; echo VEREDITO=PUBLICAR; fi
 EOF
@@ -417,6 +421,52 @@ r_carimbo_cedo() {
   [ "$(cat "$e/carimbo-invalido")" = 1 ] && [ "$CHAMADAS" = "" ] && [ ! -f "$TMP/fb-visto" ]
 }
 r_carimbo_cedo && ok "B1: 1º tick sem carimbo → só conta (nada de fallback antes de N)" || nok "carimbo_cedo: $(tail -2 "$LOGV")"
+# Build novo no ar com `__BUILD_SHA__="dev"` depois do NOSSO deploy (vigia.log 27/12 17:53, d3facf3d; 37 das 56
+# FALHOU até ali): não é "o ar segue no antigo". Sai da espera, não debita tentativa e republica no tick seguinte.
+DEV_X='/assets/index-X.js (visto: __BUILD_SHA__=dev;window.__BUILD_EN, git: sem-repo/sem-pasta)'
+r_dev_novo() {
+  local e="$TMP/est-dev_novo"; rm -rf "$e"; mkdir -p "$e"; rm -f "$TMP/fb-visto"; echo "$A1" > "$e/ar-ultimo"
+  printf '%s\n' velho "$DEV_X" > "$TMP/ar-sequencia"
+  LVT_MANTEM=1 roda dev_novo; rm -f "$TMP/ar-sequencia"
+  tem "NO_AR_SEM_CARIMBO" && tem "git: sem-repo/sem-pasta" && ! tem "FALHOU" && [ ! -f "$TENT" ] && [ ! -f "$e/intencao" ] \
+    && [ "$(cat "$e/ar-ultimo")" = "$A1" ] || { echo "  1º tick"; return 1; }
+  # 2º tick: o gate inteiro decide a partir do ar-ultimo, e publica já (sem 5 ticks nem 1200 s de intenção)
+  printf '%s\n' "$MEC" > "$TMP/decisao"
+  printf 'AR_FALLBACK=%s\nar=%s x\nAR=%s\nVEREDITO=PUBLICAR\n' "$A1" "${A1:0:8}" "$A1" > "$TMP/decisao-fb"
+  LVT_MANTEM=1 roda dev_novo; rm -f "$TMP/decisao" "$TMP/decisao-fb"
+  [ "$(cat "$TMP/fb-visto" 2>/dev/null)" = "$A1" ] && [ "$CHAMADAS" = 1 ] && tem "PUBLICAR sem-carimbo.." && tem "PUBLICADO" \
+    && ! tem "AVISO: MECANICA" || { echo "  2º tick"; return 1; }
+}
+r_dev_novo && ok "dev no ar após o deploy → NO_AR_SEM_CARIMBO, sem FALHOU, e republica no tick seguinte" || nok "dev_novo: $(tail -4 "$LOGV")"
+# o gate segue valendo na republicação: camada pendente = RETIDO, zero disparo
+r_dev_retido() {
+  local e="$TMP/est-dev_novo"; rm -rf "$e"; mkdir -p "$e"; echo "$A1" > "$e/ar-ultimo"
+  echo "$DEV_X" > "$TMP/ar-sequencia"; LVT_MANTEM=1 roda dev_novo; rm -f "$TMP/ar-sequencia"
+  printf '%s\n' "$MEC" > "$TMP/decisao"; printf 'AR_FALLBACK=%s\nRETIDO=migration:x\nVEREDITO=RETIDO\n' "$A1" > "$TMP/decisao-fb"
+  LVT_MANTEM=1 roda dev_novo; rm -f "$TMP/decisao" "$TMP/decisao-fb"
+  tem "NO_AR_SEM_CARIMBO" && [ "$CHAMADAS" = "" ] && tem "RETIDO"
+}
+r_dev_retido && ok "dev no ar + camada pendente → RETIDO, não republica" || nok "dev_retido: $(tail -4 "$LOGV")"
+# dev DE NOVO na republicação: aí é falha com backoff — nunca laço de Publish
+r_dev_2x() {
+  local e="$TMP/est-dev_novo"; rm -rf "$e"; mkdir -p "$e"; echo "$A1" > "$e/ar-ultimo"; echo 4 > "$e/carimbo-invalido"
+  printf '%s\n' "$MEC" > "$TMP/decisao"; echo "$DEV_X" > "$TMP/ar-sequencia"
+  printf 'AR_FALLBACK=%s\nar=%s x\nAR=%s\nVEREDITO=PUBLICAR\n' "$A1" "${A1:0:8}" "$A1" > "$TMP/decisao-fb"
+  LVT_MANTEM=1 LVT_ESPERA=4 roda dev_novo; rm -f "$TMP/decisao" "$TMP/decisao-fb" "$TMP/ar-sequencia"
+  tem "FALHOU" && tem "sem carimbo" && ! tem "NO_AR_SEM_CARIMBO" && [ -f "$TENT" ]
+}
+r_dev_2x && ok "dev de novo na republicação → FALHOU com backoff (não vira laço)" || nok "dev_2x: $(tail -4 "$LOGV")"
+# 1 leitura só não basta (o deploy pode estar trocando); e bundle sem carimbo que NÃO é dev não encurta nada
+r_dev_1x() {
+  local e="$TMP/est-dev_novo"; rm -rf "$e"; printf '%s\n' "$DEV_X" main > "$TMP/ar-sequencia"
+  roda dev_novo; rm -f "$TMP/ar-sequencia"; tem "PUBLICADO" && ! tem "NO_AR_SEM_CARIMBO"
+}
+r_dev_1x && ok "1 leitura dev e depois a main → PUBLICADO" || nok "dev_1x: $(tail -4 "$LOGV")"
+r_nao_dev() {
+  local e="$TMP/est-dev_novo"; rm -rf "$e"; echo '/assets/index-X.js (visto: nenhum __BUILD_SHA__)' > "$TMP/ar-sequencia"
+  LVT_ESPERA=4 roda dev_novo; rm -f "$TMP/ar-sequencia"; tem "FALHOU" && ! tem "NO_AR_SEM_CARIMBO"
+}
+r_nao_dev && ok "bundle sem __BUILD_SHA__ nenhum → FALHOU como antes" || nok "nao_dev: $(tail -4 "$LOGV")"
 # B5: RETIDO que acaba em JA_NO_AR → aviso de camada não atestada + divida-camadas; acabar em NADA não é dívida
 RET5='ar=aaaaaaaa x
 Camadas pendentes até x (ar=aaaaaaaa; aplicar ANTES do Publish — DDL → edges):
@@ -672,6 +722,15 @@ falsifica m3_dono 's/dica="PR #\${dn%%|\*} (\${dn#\*|}): \$dica"/true/' r_m7
 falsifica m5_segura 's/^    if \[ -f "\$EST\/edge-envio" \]; then$/    if false; then/' r_m5_segura
 # shellcheck disable=SC2016
 falsifica m5_so_edge 's/^    case "\$(linha RETIDO)" in edge:\*) edges deploy ;; esac$/    edges deploy/' r_m5_deploy
+
+# dev no ar: sem o ramo, volta o FALSO "o ar segue em"; sem a guarda de AR_ANTES, dev repetido vira laço de Publish;
+# com 1 leitura só, a troca em andamento conta como desfecho
+# shellcheck disable=SC2016
+falsifica dev_ramo 's/^  if \[ -n "\$AR_ANTES" \] && \[ -n "\$DEV_VISTO" \]/  if false \&\& [ -n "$DEV_VISTO" ]/' r_dev_novo
+# shellcheck disable=SC2016
+falsifica dev_laco 's/^  if \[ -n "\$AR_ANTES" \] && \[ -n "\$DEV_VISTO" \]/  if [ -n "$DEV_VISTO" ]/' r_dev_2x
+# shellcheck disable=SC2016
+falsifica dev_1leitura 's/ && \[ "\$DEV_VISTO" = "\$DEV_ANTES" \]; then$/; then/' r_dev_1x
 
 [ "$FALHAS" -eq 0 ] && { echo "TEST-LOVABLE-VIGIA: OK ($OKS)"; exit 0; }
 echo "TEST-LOVABLE-VIGIA: $FALHAS falha(s)"; exit 1

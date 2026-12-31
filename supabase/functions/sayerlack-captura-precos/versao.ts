@@ -39,8 +39,23 @@ export const respostaSonda = criarRespostaSonda("sayerlack-captura-precos");
  * `v1.5-le-item-escolhido`: a conferência do item lê só a opção escolhida da linha, não a lista inteira de produtos.
  *
  * `v1.6-clique-real-no-item`: o item é escolhido com clique real de mouse; o click() do DOM não escolhia nada no select2.
+ *
+ * `v1.7-espera-preco`: espera o preço MAIOR que zero ("0,0000" passava como pronto), registra as células lidas e só grava
+ * preço cuja conta fecha para UMA embalagem.
+ *
+ * `v1.8-segura-worker`: a captura completa passa dos 150s do gateway; o waitUntil mantém o worker vivo até gravar.
+ *
+ * `v1.9-avisa-embalagem`: avisa por e-mail quando embalagem inativa no Omie volta ao portal mais barata que a comprada.
+ *
+ * `v2.0-item-sem-preco`: modo 'sem_preco' busca o item sem preço de pedido sugerido e leva o preço a ele; toda leitura
+ * registra a condição de pagamento da tela; modo desconhecido é recusado em vez de virar captura completa.
+ *
+ * `v2.1-portal-fechado`: de sábado 12h a segunda 6h (SP) o portal está desligado e nada é tentado (`portal_fechado`).
+ *
+ * `v2.2-linha-propria`: só apaga linha que é desta leitura; declara a `situacao` da rodada (queda, recusa ou incerta);
+ * recusa rodada com duas condições de pagamento e retira de pedido pendente o preço de condição antiga.
  */
-export const VERSAO = "v1.6-clique-real-no-item";
+export const VERSAO = "v2.2-linha-propria";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

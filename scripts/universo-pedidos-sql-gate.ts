@@ -102,6 +102,7 @@ export const REGISTRO_UNIVERSO_PEDIDOS: Readonly<Record<string, EntradaRegistro>
   'public.reconciliar_pedidos_omie': { tipo: 'escritor', motivo: 'sincronização Omie: reconcilia TODO status, cancelado inclusive' },
   // ── propósito ───────────────────────────────────────────────────────────────────────────────
   'public.order_feed': { tipo: 'proposito', motivo: 'feed de pedidos da equipe: mostra todo status (orçamento, rascunho, cancelado); só esconde o apagado' },
+  'public.agente_pedido_sombra_pedido': { tipo: 'proposito', motivo: 'mede o agente de pedido: aplica a denylist canônica, mas DEPOIS de juntar a linha do envio com a gêmea da sincronização — antes, o envio (que segue `enviado`) ressuscitaria o pedido cancelado (db/test-agente-pedido-sombra.sh)' },
   'public.pedidos_ids_do_vendedor': { tipo: 'proposito', motivo: '"Meus pedidos" do /sales: ids do vendedor no MESMO universo do order_feed (todo status, só esconde o apagado) — cruzado com a view' },
   'public.selfservice_meus_pedidos': { tipo: 'proposito', motivo: 'self-service: o cliente vê os próprios pedidos em todo status (view-gate)' },
   'public.v_pedido_snapshot_proprio': { tipo: 'proposito', motivo: 'lookup por id do snapshot de contato do PRÓPRIO pedido (onda D 4a): o universo é o do detalhe que pediu o id, não de venda' },

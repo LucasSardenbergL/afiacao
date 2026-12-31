@@ -34,6 +34,10 @@ export interface PedidoSugerido {
   pedido_anterior_valor: number | null;
   delta_vs_anterior_perc: number | null;
   status: Status;
+  /** Disparo que não chegou ao desfecho: o Omie pode ter este PO. Com ele, o banco recusa o cancelamento. */
+  disparo_claim_em?: string | null;
+  /** Última tentativa de disparo; `disparo_claim_em` guarda a primeira. */
+  disparo_claim_ultimo_em?: string | null;
   mensagem_bloqueio: string | null;
   omie_pedido_compra_numero: string | null;
   aprovado_em: string | null;
@@ -95,6 +99,11 @@ export interface CondicaoPagamento {
 
 export interface PedidoItem {
   id: number;
+  // Os três números como TEXTO, do jeito que estão no banco. A aprovação os devolve para o servidor comparar: o preço com
+  // promoção passa das 15 casas que o número do JavaScript guarda, e a comparação acusaria mudança que não houve.
+  qtde_final_txt?: string | null;
+  preco_unitario_txt?: string | null;
+  fator_embalagem_portal_txt?: string | null;
   pedido_id: number;
   sku_codigo_omie: string;
   sku_descricao: string | null;
@@ -129,4 +138,10 @@ export interface PedidoItem {
   // qtde_sem_teto = o que o motor compraria sem o cap. Só visual (explica final < sugerida).
   teto_cobertura_aplicado?: boolean | null;
   qtde_sem_teto?: number | null;
+  // Preço buscado no portal para item sem preço (migration 20261226233000). Só vale como origem enquanto
+  // preco_portal_unitario for igual a preco_unitario: depois disso alguém, ou o envio, trocou o preço.
+  preco_portal_unitario?: number | null;
+  preco_portal_lido_em?: string | null;
+  preco_portal_condicao?: string | null;
+  preco_portal_motivo?: string | null; // por que segue sem preço
 }

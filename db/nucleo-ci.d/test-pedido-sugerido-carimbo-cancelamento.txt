@@ -1,0 +1,5 @@
+# P2-B da revisão retroativa de 25/12 (20261226030100): cancelado_por/cancelado_em de pedido_compra_sugerido passam a
+# ser gravados pelo banco (quem está logado + relógio do servidor) na entrada em cancelado*, e congelados fora dela —
+# por UPDATE direto e pelas RPCs. Estado de prod por fixture; 5 recusas de PÓS; 11 sabotagens com controle na mesma
+# rodada (conjunto de casos divergentes = conjunto que devia divergir).
+db/test-pedido-sugerido-carimbo-cancelamento.sh 19

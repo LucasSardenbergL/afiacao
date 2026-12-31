@@ -6,6 +6,7 @@ import { TableCell, TableRow } from '@/components/ui/table';
 import { quantidadeCompraCanonica } from '@/lib/reposicao/qtde-portal';
 import { SeloRaioX } from '@/components/reposicao/raioX/SeloRaioX';
 import { useDecisoesRaioX } from '@/components/reposicao/raioX/useDecisoesRaioX';
+import { ORDEM_ITENS_PADRAO, ordenarItens } from './ordenar-itens';
 import { formatBRL } from './shared';
 
 /**
@@ -49,9 +50,10 @@ export function ItensPreviewLinha({
         .select('id, sku_codigo_omie, sku_descricao, qtde_sugerida, qtde_final, preco_unitario, fator_embalagem_portal')
         .eq('pedido_id', pedidoId)
         .order('id', { ascending: true })
-        .range(0, MAX_PREVIA); // MAX_PREVIA+1 linhas: a sobra só diz "tem mais"
+        .range(0, 999); // lê o pedido inteiro: o teto da prévia corta DEPOIS de ordenar por valor
       if (error) throw error;
-      return (itens ?? []) as ItemPreview[];
+      // Mesma ordem padrão do modal; ordenar antes do corte garante que os maiores valores aparecem.
+      return ordenarItens((itens ?? []) as ItemPreview[], ORDEM_ITENS_PADRAO);
     },
   });
 

@@ -25,6 +25,8 @@ const count = (hay: string, needle: string) => hay.split(needle).length - 1;
 // bot fica visível em vez de mascarada. NÃO substitui a canária de comportamento, só a fonte.
 
 const ANALYZE = 'supabase/functions/analyze-unified-order/index.ts';
+// O miolo da edge (prompt, IA, resgate, resposta) mora no núcleo compartilhado desde a F1.3 do agente de pedido.
+const EXTRACAO = 'supabase/functions/_shared/extracao-pedido.ts';
 const AUDIT = 'supabase/functions/algorithm-a-audit/index.ts';
 
 // Recortes do edge de vendas para vigiar o WIRING da criação de PV (e não só a presença de tokens):
@@ -69,7 +71,7 @@ function mirrorBlockNamed(s: string, label: string): string {
 // sai por lista fechada (`montarRespostaAnalise`) e o item nasce pela MESMA `nascerItemProduto` da lista.
 // Estes pins são TEXTUAIS porque a edge roda no Lovable Cloud (fora do vitest), e o deploy pelo chat já
 // reverteu esta edge 1× (08431871); a canária {canary:true} fecha o ciclo provando o bundle SERVIDO.
-const SAIDA_IA = 'supabase/functions/analyze-unified-order/saida-ia.ts';
+const SAIDA_IA = 'supabase/functions/_shared/extracao-pedido-saida-ia.ts';
 const TIPOS_IA_FRONT = 'src/components/unifiedAI/types.ts';
 const USE_UNIFIED_ORDER = 'src/hooks/useUnifiedOrder.ts';
 const USE_CART = 'src/hooks/unifiedOrder/useCart.ts';
@@ -88,11 +90,13 @@ function camposDaLista(fonte: string, nome: string): string[] {
 }
 
 describe('guardrail money-path: analyze-unified-order NÃO precifica (a IA só identifica)', () => {
-  const src = read(ANALYZE);
+  const src = read(EXTRACAO);
   const codigo = removerComentarios(src);
+  const handler = removerComentarios(read(ANALYZE));
   const saida = read(SAIDA_IA);
 
-  it('sentinela: leu os arquivos reais (edge + fronteira de saída)', () => {
+  it('sentinela: leu os arquivos reais (edge + núcleo + fronteira de saída)', () => {
+    expect(handler, 'a edge deixou de chamar o núcleo — os pins abaixo mediriam código órfão').toMatch(/await extrairPedido\(/);
     expect(src).toContain('montarRespostaAnalise');
     expect(saida).toContain('export function montarRespostaAnalise');
   });
@@ -101,6 +105,7 @@ describe('guardrail money-path: analyze-unified-order NÃO precifica (a IA só i
     // Medido SEM comentários: a prosa que explica a remoção cita esses nomes de propósito.
     for (const proibido of ['unit_price', 'mergeCustomerPrices', 'priceMap', 'ListarPedidos', 'localPrices']) {
       expect(codigo, `REGRESSÃO: \`${proibido}\` voltou ao código da analyze-unified-order — a edge volta a ser um 2º decisor de preço`).not.toContain(proibido);
+      expect(handler, `REGRESSÃO: \`${proibido}\` voltou ao handler da analyze-unified-order`).not.toContain(proibido);
     }
   });
 
@@ -110,19 +115,34 @@ describe('guardrail money-path: analyze-unified-order NÃO precifica (a IA só i
 
   it('a resposta do fluxo real CONSOME a fronteira de saída (não basta definir/importar)', () => {
     expect(vereditoFronteira(codigo, 'montarRespostaAnalise')).toBe('ok');
-    expect(codigo, 'a Response do fluxo real não serializa o retorno da fronteira').toMatch(
-      /const corpoResposta = montarRespostaAnalise\(\{[\s\S]*?\}\);\s*return new Response\(JSON\.stringify\(corpoResposta\)/,
+    expect(codigo, 'o núcleo não devolve o retorno da fronteira').toMatch(
+      /const corpoResposta = montarRespostaAnalise\(\{[\s\S]*?\}\);\s*return \{ ok: true, resposta: corpoResposta \}/,
+    );
+    // O 2º caminho é o da política `agente` (F1.4), com a fronteira dela: `montarRespostaAgente`, lista fechada sem
+    // empresa nem preço. Um 3º caminho tem de nascer com a sua.
+    expect(vereditoFronteira(codigo, 'montarRespostaAgente')).toBe('ok');
+    expect(codigo, 'a política agente não devolve o retorno da fronteira dela').toMatch(
+      /if \(agente\) \{\s*const respostaAgente = montarRespostaAgente\([\s\S]*?\}\);\s*return \{ ok: true, resposta: respostaAgente \}/,
+    );
+    expect(codigo.match(/ok: true,/g), 'nasceu mais um caminho de sucesso — ele também tem de sair por uma fronteira').toHaveLength(2);
+    // A outra metade do elo: o handler serve o que o núcleo devolveu, sem remontar.
+    expect(handler, 'a Response do fluxo real não serializa o retorno do núcleo').toMatch(
+      /const resultado = await extrairPedido\([\s\S]*?"tela",\s*\);\s*return new Response\(JSON\.stringify\(resultado\.ok \? resultado\.resposta : resultado\.corpo\)/,
     );
   });
 
   it('nenhum JSON de resposta monta `products:` À MÃO com conteúdo (só pela fronteira) — um literal cru reabriria o preço', () => {
     // `products: []` é legítimo: a resposta 400 de "nenhuma foto legível" não tem item, logo não tem preço.
     // O `\s*` vai DENTRO do lookahead: fora dele o backtracking encolhe o espaço e `products: []` casa.
-    const CRU = /JSON\.stringify\(\{[^)]*\bproducts\s*:(?!\s*\[\s*\])/;
+    // As duas formas de montar corpo: `JSON.stringify({…})` no handler e `falhaDaExtracao("motivo", status, {…})` no núcleo.
+    const CRU = /(?:JSON\.stringify\(|\bfalhaDaExtracao\("\w+", [\w.]+, )\{[^)]*\bproducts\s*:(?!\s*\[\s*\])/;
     expect(codigo).not.toMatch(CRU);
+    expect(handler).not.toMatch(CRU);
     // CALIBRAÇÃO: a forma velha da resposta do fluxo real CASA, e a vazia legítima não.
     expect('return new Response(JSON.stringify({\n      products: validProducts,\n').toMatch(CRU);
     expect('return new Response(JSON.stringify({\n          products: [], services: [],').not.toMatch(CRU);
+    expect('return falhaDaExtracao("saida_invalida", 422, {\n      products: validProducts,\n').toMatch(CRU);
+    expect('return falhaDaExtracao("saida_invalida", 422, {\n      products: [], services: [],').not.toMatch(CRU);
   });
 
   it('CONTRATO edge×front: as listas fechadas de saída batem campo a campo com os tipos que o front lê', () => {
@@ -241,7 +261,7 @@ describe('guardrail (classe B1): sanitizador .or() do PostgREST — todo espelho
     expect(blocoFonte.corpo).toContain('function isSearchablePostgrestTerm(term: string): boolean {');
     expect(blocoFonte.corpo.match(CURINGA_LIKE), 'B1-SENTINELA: a assinatura não casa a regex da fonte').toHaveLength(1);
     expect(codigos.length, 'B1-SENTINELA: o walker não andou').toBeGreaterThan(1000);
-    expect(espelhos.map((e) => e.f)).toEqual(expect.arrayContaining([ANALYZE, MCP_TOOL]));
+    expect(espelhos.map((e) => e.f)).toEqual(expect.arrayContaining([EXTRACAO, MCP_TOOL]));
     expect(gerados.map((e) => e.f)).toEqual(expect.arrayContaining([MCP_BUNDLE]));
     // Herda o alarme de sobre-limpeza (limpeza-fonte.test.ts, teto 150): stripper que come código lê a
     // cópia como comentário, e a DESCOBERTA fica verde por cegueira.
@@ -292,7 +312,11 @@ describe('guardrail (classe B1): sanitizador .or() do PostgREST — todo espelho
   });
 
   it('B1-GATE-EDGE: a analyze-unified-order gateia o termo DEGENERADO antes de todo .or() com termo do texto', () => {
-    const codigo = removerComentarios(read(ANALYZE));
+    const codigo = removerComentarios(read(EXTRACAO));
+    expect(
+      removerComentarios(read(ANALYZE)).match(/\.or\s*\(/g),
+      'B1-GATE-EDGE: nasceu um .or( no handler — a busca por termo mora no núcleo, com o gate',
+    ).toBeNull();
     // PR 3.3: a busca de clientes por termo do texto passou a rodar em paralelo (mapearComTeto) e
     // TODOS os termos entram (o `.slice(0, 5)` saiu). O gate do termo degenerado continua no MESMO
     // ponto: a lista que alimenta a consulta é a filtrada.
@@ -300,7 +324,7 @@ describe('guardrail (classe B1): sanitizador .or() do PostgREST — todo espelho
       /mapearComTeto\(\s*nameTerms\.filter\(isSearchablePostgrestTerm\)/,
     );
     // A busca de PRODUTOS saiu do banco (PR 3.3): ranqueia o catálogo inteiro em memória
-    // (busca-candidatos.ts), sem predicado PostgREST montado com o termo — nada a gatear ali.
+    // (extracao-pedido-busca-candidatos.ts), sem predicado PostgREST montado com o termo — nada a gatear ali.
     expect(codigo, 'B1-GATE-EDGE: a busca de produtos voltou a ser .or() por termo').not.toMatch(/searchTerms/);
     expect(codigo, 'B1-GATE-EDGE: sentinela — a busca em memória sumiu').toMatch(/buscarCandidatosPorTexto\(/);
     // Censo: 1 `.or(` com veredito (perfis), via `ilikeOr`, gateado acima. Contagem tolerante a espaço:
@@ -341,17 +365,17 @@ describe('guardrail (classe B1): sanitizador .or() do PostgREST — todo espelho
 // apagou o wiring de uma edge 4h depois do merge. Só assert POSITIVO aqui: `not.toMatch` sobre
 // fonte com comentários removidos viraria tautologia verde (§"O ALVO mente" do money-path.md).
 describe('guardrail money-path: analyze-unified-order mantém o prompt caching LIGADO', () => {
-  const src = read(ANALYZE);
+  const src = read(EXTRACAO);
   const codigo = removerComentarios(src);
-  const modulo = read('supabase/functions/analyze-unified-order/prompt-sistema.ts');
+  const modulo = read('supabase/functions/_shared/extracao-pedido-prompt-sistema.ts');
 
   it('sentinela: leu o edge real e o módulo de montagem do prompt', () => {
-    expect(src).toContain('prompt-sistema.ts');
+    expect(src).toContain('extracao-pedido-prompt-sistema.ts');
     expect(modulo).toMatch(/export function montarSystemBlocks/);
   });
 
   it('o edge USA o montador: importa E chama (≥2 menções)', () => {
-    expect(codigo, 'edge não importa mais de prompt-sistema.ts').toMatch(/from "\.\/prompt-sistema\.ts"/);
+    expect(codigo, 'edge não importa mais de prompt-sistema.ts').toMatch(/from "\.\/extracao-pedido-prompt-sistema\.ts"/);
     expect(
       codigo,
       'REGRESSÃO: edge não chama mais montarSystemBlocks — voltou ao prompt de string única?',
@@ -4064,7 +4088,7 @@ describe('canária VERSIONADA: analyze-unified-order (a IA não precifica)', () 
   const src = read(ANALYZE);
   const saida = read(SAIDA_IA);
   const deployDoc = read(DEPLOY_DOC);
-  const CONTRATO = 'ia-nao-precifica-v3';
+  const CONTRATO = 'ia-nao-precifica-v4';
 
   it('a canária emite o VERSION MARKER `contrato` LITERAL no fonte da edge — e CONSOME a medição de saida-ia.ts', () => {
     // LITERAL e no index.ts: é por ele que o `canaria-contrato-bump-gate` localiza a canária. Numa
@@ -4072,7 +4096,7 @@ describe('canária VERSIONADA: analyze-unified-order (a IA não precifica)', () 
     expect(
       src,
       'sumiu o marcador `contrato` literal da canária de preço — o gate de bump fica cego e um deploy velho responderia a canária velha',
-    ).toMatch(/contrato: ['"]ia-nao-precifica-v3['"]/);
+    ).toMatch(/contrato: ['"]ia-nao-precifica-v4['"]/);
     expect(removerComentarios(saida), 'a medição não pode carregar o contrato (ele é do envelope, no index.ts)').not.toMatch(/\bcontrato\s*:/);
     expect(removerComentarios(src), 'o ramo da canária não espalha a medição de canariaSemPreco()').toMatch(
       /decisaoCanaria\.tipo === ['"]sonda['"][\s\S]{0,600}\.\.\.canariaSemPreco\(\)/,
@@ -4083,13 +4107,13 @@ describe('canária VERSIONADA: analyze-unified-order (a IA não precifica)', () 
     // Sem esta ponta o card seguiria exigindo o contrato velho: vermelho para a edge nova e — pior — verde
     // para a edge que ainda precifica. A troca só discrimina com o Publish E o deploy (deploy.md §Canárias).
     const card = read('src/lib/governanca/canaria-preco.ts');
-    expect(card).toMatch(/const CONTRATO_ESPERADO = ['"]ia-nao-precifica-v3['"]/);
+    expect(card).toMatch(/const CONTRATO_ESPERADO = ['"]ia-nao-precifica-v4['"]/);
   });
 
   it('a LINHA da tabela do deploy.md fixa o MESMO marcador (senão o verificador não sabe o que exigir)', () => {
     expect(
       deployDoc,
-      'a linha do `analyze-unified-order` na tabela de canárias não fixa `ia-nao-precifica-v3` — o founder leria `—` e aceitaria `ok` sozinho',
+      'a linha do `analyze-unified-order` na tabela de canárias não fixa `ia-nao-precifica-v4` — o founder leria `—` e aceitaria `ok` sozinho',
     ).toMatch(linhaDaTabela('analyze-unified-order', CONTRATO));
   });
 

@@ -1,0 +1,2 @@
+# A Sayerlack não recebe sugestão com o portal fechado: janela SQL × a do disparo, os dois geradores reais, o reenvio e 9 sabotagens; e a mesma janela para todos os fornecedores, com o sábado inteiro fora para quem não é a Sayerlack.
+db/test-sayerlack-portal-fechado.sh 67

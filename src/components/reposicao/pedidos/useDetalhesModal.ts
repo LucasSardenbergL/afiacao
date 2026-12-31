@@ -8,11 +8,13 @@ import { usePodeEscreverCompras } from '@/components/reposicao/escrita-compras';
 import { toast } from 'sonner';
 import { logger } from '@/lib/logger';
 import { PedidoSugerido, PedidoItem, CondicaoPagamento } from './types';
-import { aprovarEDisparar } from './aprovar-disparar';
+import { aprovarEDisparar, itensConferidos } from './aprovar-disparar';
+import { buscarPrecoNoPortal, lerPrecosDoPedido, precosQueChegaram, temItemParaBuscar } from './preco-portal';
 import { podeEditarPrecoPedido, precoEditValido } from './preco-edit';
 import { removerItensDoPedido, type ResultadoRemocao } from './remover-itens-pedido';
 import { AjusteRecusado, montarAjustes, salvarAjustesDoPedido, semOsGravados } from './salvar-ajustes-pedido';
 import { motivoBloqueioAprovacao } from './fila-do-dia';
+import { aceitaCondicaoPadrao, salvarCondicaoPadrao } from './condicao-padrao';
 import { quantidadeCompraInteira } from '@/lib/reposicao/compras-otimizador-helpers';
 import { quantidadeCompraCanonica } from '@/lib/reposicao/qtde-portal';
 import {
@@ -71,7 +73,7 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
       if (!pedido) return [] as PedidoItem[];
       const { data, error } = await supabase
         .from('pedido_compra_item')
-        .select('*')
+        .select('*, qtde_final_txt:qtde_final::text, preco_unitario_txt:preco_unitario::text, fator_embalagem_portal_txt:fator_embalagem_portal::text')
         .eq('pedido_id', pedido.id)
         .order('id', { ascending: true });
       if (error) throw error;
@@ -216,6 +218,28 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
     },
   });
 
+  const buscarPrecoMutation = useMutation({
+    mutationFn: async () => {
+      if (!pedido) throw new Error(PEDIDO_SUMIU);
+      return buscarPrecoNoPortal(pedido.id);
+    },
+    onSuccess: ({ comPreco, semPreco, leituraFalhou }) => {
+      if (leituraFalhou) toast.error('A leitura do portal falhou. O motivo está na linha do item.');
+      if (comPreco > 0) toast.success(comPreco === 1 ? '1 item recebeu o preço do portal' : `${comPreco} itens receberam o preço do portal`);
+      if (semPreco > 0 && !leituraFalhou) toast.warning(`${semPreco === 1 ? '1 item continua' : `${semPreco} itens continuam`} sem preço. O motivo está na linha.`);
+      if (comPreco === 0 && semPreco === 0 && !leituraFalhou) toast.info('Nenhum item sem preço para buscar.');
+    },
+    onError: (e: Error) => {
+      logger.error('Erro ao buscar preço no portal', { error: e });
+      toast.error(`Preço não buscado: ${e.message}`);
+    },
+    // Também no erro: se a conexão cair, a leitura continua no servidor e pode já ter gravado.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['pedido-itens', pedido?.id] });
+      queryClient.invalidateQueries({ queryKey: ['pedidos-ciclo'] });
+    },
+  });
+
   const condicaoSelecionada = useMemo(
     () => condicoes.find((c) => c.codigo === condicaoCodigo) ?? null,
     [condicoes, condicaoCodigo],
@@ -252,6 +276,25 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
     },
   });
 
+  const usarSempreMutation = useMutation({
+    mutationFn: async () => {
+      if (!pedido?.fornecedor_nome || !condicaoSelecionada) throw new Error('Selecione a condição primeiro.');
+      await salvarCondicaoPadrao({
+        empresa: pedido.empresa,
+        fornecedor: pedido.fornecedor_nome,
+        condicao: condicaoSelecionada,
+        usuario: user?.email ?? 'sistema',
+        podeEscrever,
+      });
+      return condicaoSelecionada.descricao;
+    },
+    onSuccess: (descricao) => toast.success(`Próximos pedidos deste fornecedor nascem com ${descricao}`),
+    onError: (e: Error) => {
+      logger.error('Erro ao salvar condição padrão do fornecedor', { error: e });
+      toast.error(`Condição padrão não salva: ${e.message}`);
+    },
+  });
+
   // Estado da leitura dos itens: erro com cache velho ainda é "erro" — o operador precisa
   // saber que o que vê pode não ser o que vai sair.
   const itensEstado: 'carregando' | 'erro' | 'ok' = isLoading ? 'carregando' : itensFalhou ? 'erro' : 'ok';
@@ -266,6 +309,15 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
       if (!pedido) return;
       // Mesma regra do botão, reforçada aqui: aprova-se o que se conferiu (itens LIDOS).
       if (motivoBloqueioAprov) throw new Error(motivoBloqueioAprov);
+      // O preço do portal chega sozinho: item que a tela mostra sem preço pode já ter um, que ninguém conferiu.
+      const semPrecoNaTela = (itens ?? []).some((i) => i.preco_unitario == null && precoEdits[i.id] === undefined);
+      if (semPrecoNaTela && precosQueChegaram(itens ?? [], precoEdits, await lerPrecosDoPedido(pedido.id)).length > 0) {
+        queryClient.invalidateQueries({ queryKey: ['pedido-itens', pedido.id] });
+        throw new Error('O preço do portal chegou agora em item deste pedido. Confira o valor e aprove de novo.');
+      }
+      // Fotografado ANTES de salvar: é o que a pessoa conferiu, com os ajustes dela. Preço que chegar daqui até a
+      // aprovação faz o servidor recusar, sob trava (a leitura acima só cobre até ela).
+      const itensVistos = itensConferidos(itens ?? [], montarAjustes(itens ?? [], edits, precoEdits));
       // Salvar ajustes primeiro se houver — de QUANTIDADE ou de PREÇO. Só olhar `edits` descartava
       // a edição só-de-preço no "Aprovar e disparar", e o disparo lia o preço velho do banco (M-03).
       if (Object.keys(edits).length > 0 || Object.keys(precoEdits).length > 0) {
@@ -280,6 +332,9 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
         pedidoId: pedido.id,
         empresa: pedido.empresa,
         usuario: user?.email ?? 'sistema',
+        itensVistos,
+        // Trocada aqui = acabou de ser gravada como escolha humana; senão, a que o pedido tinha ao abrir.
+        condicaoVista: { codigo: condicaoCodigo, origem: condicaoMudou ? 'manual_humano' : pedido.condicao_origem ?? null },
       });
     },
     onSuccess: (result) => {
@@ -287,6 +342,7 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
         // Aprovação RECUSADA: o modal fica aberto. Fechar aqui parecia "aprovado" (4493/4497,
         // 2026-11-18) — o toast some em segundos e o operador seguia achando que tinha ido.
         toast.error(result.mensagem, { duration: 15000 });
+        queryClient.invalidateQueries({ queryKey: ['pedido-itens', pedido?.id] });
         queryClient.invalidateQueries({ queryKey: ['pedidos-ciclo'] });
         return;
       }
@@ -485,6 +541,8 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
   const podeEditarPreco = podeEscrever && podeEditarPrecoPedido(pedido?.status);
 
   return {
+    buscarPrecoMutation,
+    podeBuscarPreco: podeEditar && temItemParaBuscar(pedido, itens ?? []),
     condicoes,
     itens,
     isLoading,
@@ -510,6 +568,8 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
     condicaoMudou,
     salvarMutation,
     salvarCondicaoMutation,
+    usarSempreMutation,
+    podeUsarSempre: podeEscrever && aceitaCondicaoPadrao(pedido?.fornecedor_nome),
     aprovarMutation,
     removerItemMutation,
     descontinuarMutation,

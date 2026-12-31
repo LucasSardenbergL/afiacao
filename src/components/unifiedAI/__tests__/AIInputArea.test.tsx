@@ -127,3 +127,23 @@ describe('AIInputArea', () => {
     expect(props.onImageSelect).toHaveBeenCalledTimes(2);
   });
 });
+
+// Achado A6 (2026-12-26): os quatro botões (206px no toque) cobriam o texto digitado.
+describe('AIInputArea — botões não cobrem o texto', () => {
+  it('só flutuam sobre o campo com mouse em tela larga; no toque e na tela estreita ficam abaixo', () => {
+    setup();
+    const botoes = screen.getByTestId('ia-botoes-entrada');
+    expect(botoes.querySelectorAll('button')).toHaveLength(4);
+    expect(botoes.classList.contains('absolute')).toBe(false);
+    expect(botoes.classList.contains('sm:absolute')).toBe(true);
+    expect(botoes.classList.contains('[@media(pointer:coarse)]:static')).toBe(true);
+  });
+
+  it('o campo só reserva o canto direito quando os botões estão nele', () => {
+    setup();
+    const c = screen.getByRole('textbox').classList;
+    expect(c.contains('sm:pr-40')).toBe(true);
+    expect(c.contains('[@media(pointer:coarse)]:pr-3')).toBe(true);
+    expect([...c].filter((x) => /^pr-/.test(x))).toEqual([]);
+  });
+});

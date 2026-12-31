@@ -87,3 +87,28 @@ export function reaberturaPortal(agora: Date): Date | null {
   }
   return null;
 }
+
+/**
+ * true ⇔ o último cálculo rodou no fim de semana de compras (a mesma janela do portal), então o motor não sugeriu compra de
+ * fornecedor nenhum (`reposicao_portal_fechado_para`, 20261227230000). Olha a hora do CÁLCULO, não a de agora: no sábado entre 12:00 e a
+ * rodada seguinte as sugestões ainda estão lá, e na segunda elas só voltam quando o motor rodar de novo.
+ */
+export function comprasPausadas(ultimoCalculo: string | null): boolean {
+  const calc = ultimoCalculo ? Date.parse(ultimoCalculo) : NaN;
+  return Number.isFinite(calc) && portalSayerlackFechado(new Date(calc));
+}
+
+/**
+ * true ⇔ o último cálculo rodou no sábado antes das 12:00: só a Sayerlack recebe sugestão, os outros fornecedores não atendem
+ * no sábado (`reposicao_portal_fechado_para`, 20261228000000).
+ */
+export function soSayerlackNoCalculo(ultimoCalculo: string | null): boolean {
+  const calc = ultimoCalculo ? Date.parse(ultimoCalculo) : NaN;
+  return Number.isFinite(calc) && !comprasPausadas(ultimoCalculo)
+    && FMT_PORTAL.formatToParts(new Date(calc)).find((p) => p.type === 'weekday')?.value === 'Sat';
+}
+
+/** true ⇔ `agora` é sábado antes das 12:00 (SP): só a Sayerlack atende. */
+export function sabadoSoSayerlack(agora: Date): boolean {
+  return soSayerlackNoCalculo(agora.toISOString());
+}

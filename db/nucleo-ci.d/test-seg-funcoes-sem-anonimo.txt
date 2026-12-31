@@ -1,0 +1,3 @@
+# 20261227180000: 22 funções que gravam (reposição e financeiro) deixam de ser chamáveis por anon; equipe e servidor
+# continuam. 67 casos por rodada; 5 sabotagens, cada uma acusada pela PÓS e pela bateria; função ausente aborta inteira.
+db/test-seg-funcoes-sem-anonimo.sh 17

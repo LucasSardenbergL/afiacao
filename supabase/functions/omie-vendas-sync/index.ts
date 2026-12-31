@@ -9,7 +9,7 @@ import { buscarClienteEstrito, docDoPedido, erroDeIdentidadeDoPedido, type Lista
 import { gravarConfirmacao, linhaConfirmacao } from "./confirmacao-cadastro.ts";
 import { fantasiaParaExibicao, fontesDaRazaoFiscalVendas, razaoFiscalParaCadastro, razaoParaExibicao, razaoSemCpf, temCpfMascarado } from "../_shared/razao-fiscal.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
-import { codigosComContatoVisivel } from "../_shared/pii-carteira.ts";
+import { codigosComContatoVisivel, type LeitorCarteira } from "../_shared/pii-carteira.ts";
 import { decidirRevelacao, lerCodigoRevelar, mascararLinhaBusca } from "./pii-busca.ts";
 import { omieDateToIso, classifyOmieTransient, classifyPedidosPage, mensagemDaParada, gerarJanelasMensais } from "./pagination.ts";
 import { concluirSyncProdutos, erroComFalhasAcumuladas, type FalhasCatalogo, gravarPaginaCatalogo, novasFalhasCatalogo } from "./catalogo-gravacao.ts";
@@ -18,6 +18,7 @@ import { edicaoExigeGate, gateCredito, MENSAGEM_CREDITO_INDISPONIVEL } from "./g
 import { gateV2Efetivo } from "./gate-v2.ts";
 import { calendarioDaParcela, parcelaEfetiva, registrarRevisao, totalCentavos } from "./revisao-credito.ts";
 import { centavosDaLinhaExata, reaisDosCentavos, somaDasLinhasEmCentavos } from "../_shared/centavos-exato.ts";
+import { contarItemSemCodigo, contarPuladosDaRpc, contarSemCodigo, puladosZerados } from "./pedidos-pulados.ts";
 import { contadoresVendedorZerados, registrarVendedoresDaPagina } from "./vendedor-pedido.ts";
 import { OBS_PREFIX, padroesDaConta } from "./observacao-padrao.ts";
 import { contadoresCondicaoZerados, registrarCondicoesDaPagina } from "./condicao-pedido.ts";
@@ -1193,6 +1194,8 @@ async function syncPedidos(
   // QUEM VENDEU (./vendedor-pedido.ts): sensor com denominador — lidos/atualizados/falhas por run.
   const vendedorAcc = contadoresVendedorZerados();
   const condicaoAcc = contadoresCondicaoZerados();
+  // Pulados que antes sumiam sem rastro (./pedidos-pulados.ts). Só observa: não muda o que é importado.
+  const pulados = puladosZerados();
   let leasePerdido = false;          // o banco recusou o heartbeat: outro worker tomou a janela
   let reachedEnd = false;            // true SÓ no fim real do Omie (null = "Não existem registros", ou página vazia)
   let lastErrorKind: 'rate_limit' | 'transient' | 'http' | null = null;
@@ -1530,7 +1533,7 @@ async function syncPedidos(
       const codigoCliente = cab.codigo_cliente;
       const codigoPedido = cab.codigo_pedido;
       const numeroPedido = cab.numero_pedido;
-      if (!codigoCliente || !codigoPedido) continue;
+      if (!codigoCliente || !codigoPedido) { contarSemCodigo(pulados, codigoPedido, numeroPedido); continue; }
 
       const customerUserId = clientCache.get(codigoCliente) || null;
       if (!customerUserId) { skippedNoClient++; continue; }
@@ -1670,6 +1673,8 @@ async function syncPedidos(
         }
       }
 
+      contarItemSemCodigo(pulados, codigoPedido, detalhes.length, itensRpc.length);
+
       // G-a NO CLIENTE: identidade repetida entre linhas do MESMO pedido é PIOR que ausente —
       // ela cria a condição `G-b` da `reconciliar_pedidos_omie` (identidade duplicada no ATUAL),
       // que faz o reconciliador PULAR aquele pedido para sempre. Ausente é reversível (degrada
@@ -1734,7 +1739,9 @@ async function syncPedidos(
         // aplicada, grant, schema, conexão), LANÇAR — senão o sync fica verde sem gravar nada e
         // o fin_sync_log marca 'complete' mascarando perda total (achado /codex challenge).
         throw new Error(`[sync_pedidos][${account}] RPC criar_pedidos_com_itens falhou pág ${pagina}: ${rpcErr.message}`);
-      } else if (rpcRes) {
+      }
+      contarPuladosDaRpc(pulados, rpcRes, pedidosRpc);
+      if (rpcRes) {
         const r = rpcRes as { inserted?: number; repaired?: number; items?: number; skipped_complete?: number; skipped_no_items?: number; divergence?: unknown[]; failed?: unknown[] };
         totalSynced += (r.inserted || 0) + (r.repaired || 0);
         totalItems += r.items || 0;
@@ -1780,7 +1787,7 @@ async function syncPedidos(
   // Completude = FIM REAL alcançado (null/página vazia), NUNCA pagina>totalPaginas.
   // Pausa (transitório/erro) ou budget de página esgotado ⟹ complete=false, retoma do `pagina`.
   const complete = reachedEnd && !leasePerdido;
-  return { lastErrorMessage, leasePerdido, totalSynced, totalItems, totalFailed, skippedNoClient, skippedExisting, itensLidos, itensComIdentidade, pedidosIdentidadeAmbigua, pedidosDescontoIlegivel, amostraDescontoIlegivel, pedidosQuantidadeIlegivel, amostraQuantidadeIlegivel, ...vendedorAcc, ...condicaoAcc, totalPaginas, lastPage: pagina - 1, nextPage: complete ? null : pagina, complete, lastErrorKind };
+  return { lastErrorMessage, leasePerdido, totalSynced, totalItems, totalFailed, skippedNoClient, skippedExisting, itensLidos, itensComIdentidade, pedidosIdentidadeAmbigua, pedidosDescontoIlegivel, amostraDescontoIlegivel, pedidosQuantidadeIlegivel, amostraQuantidadeIlegivel, ...pulados, ...vendedorAcc, ...condicaoAcc, totalPaginas, lastPage: pagina - 1, nextPage: complete ? null : pagina, complete, lastErrorKind };
 }
 
 // ── Reparo dos órfãos PRESOS (pai sem itens, fora da janela do cron) ──────────────────
@@ -3154,7 +3161,7 @@ Deno.serve(async (req) => {
         const clientes = await listarClientesVendas(String(search), account);
         // Onda D 4b-3: PII só da carteira/cobertura do chamador (ou da gestão); cron/sem JWT → tudo mascarado.
         const visiveisBusca = await codigosComContatoVisivel(
-          supabaseAdmin, supabaseDoUsuario, userId, account, clientes.map((c) => Number(c.codigo_cliente)),
+          supabaseAdmin as unknown as LeitorCarteira, supabaseDoUsuario as unknown as LeitorCarteira | null, userId, account, clientes.map((c) => Number(c.codigo_cliente)),
         );
         result = {
           success: true,
@@ -3179,7 +3186,9 @@ Deno.serve(async (req) => {
           throw new Error("[revelar_cliente] cliente não encontrado na Omie");
         }
         const linha = linhaDaBusca(cadastro);
-        const visiveis = await codigosComContatoVisivel(supabaseAdmin, supabaseDoUsuario, userId, account, [codigo]);
+        const visiveis = await codigosComContatoVisivel(
+          supabaseAdmin as unknown as LeitorCarteira, supabaseDoUsuario as unknown as LeitorCarteira | null, userId, account, [codigo],
+        );
         const naCarteira = visiveis === "todos" || visiveis.has(codigo);
         let usuariosDoCodigo = new Set<string>();
         let linhasRpc: Array<{ customer_user_id?: string | null; document?: string | null; cnpj?: string | null }> = [];
@@ -3514,7 +3523,7 @@ Deno.serve(async (req) => {
           contexto: "criacao",
           codigoCliente: ident.codigo_cliente,
           parcela: parcelaCriacao,
-          items,
+          items: items as Parameters<typeof criarPedidoVenda>[4],
           userId,
         });
         // Trava de crédito Fase 2: bloqueia cliente com vencido 60+ sem exceção DESTE pedido.
@@ -4192,7 +4201,7 @@ Deno.serve(async (req) => {
           contexto: "edicao",
           codigoCliente: omieCodigoClienteEdit,
           parcela: parcelaEdicao,
-          items: editItems,
+          items: editItems as EditItemInput[],
           userId,
           // A revisão só grava se ESTA tentativa ainda está reservada (mesma transação): um save abandonado pela
           // tela não deixa revisão por cima da do save que o substituiu (Codex no diff).
@@ -4472,7 +4481,7 @@ Deno.serve(async (req) => {
 
           newDetForPayload.push({
             ide: { codigo_item_integracao: itemCode },
-            produto: { codigo_produto: item.omie_codigo_produto, quantidade: item.quantidade, valor_unitario: item.valor_unitario },
+            produto: { codigo_produto: item.omie_codigo_produto as number, quantidade: item.quantidade, valor_unitario: item.valor_unitario },
           });
         }
 

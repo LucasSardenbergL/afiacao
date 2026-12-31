@@ -141,3 +141,11 @@ Deno.test("texto dinâmico é escapado no HTML", () => {
   const html = htmlImplantado("OBEN", [r({ protocolo_portal: "2126906", fornecedor: "<script>x</script>" })], APP, "agora");
   naoContem(html, "<script>", "fornecedor escapado");
 });
+
+Deno.test("consulta que nada criou não gera e-mail; PO sem registro avisa mesmo vindo de consulta", () => {
+  const avisa = (extra: Partial<ResultadoEmail>) =>
+    planejarEmailsDoDisparo("producao", [r({ pedido_id: 501, status_final: "nao_disparado", ...extra })]).problemas.length;
+  if (avisa({ so_consulta: true }) !== 0) throw new Error("consulta sem desfecho gerou e-mail");
+  if (avisa({}) !== 1) throw new Error("disparo recusado deixou de avisar");
+  if (avisa({ so_consulta: true, status_final: "disparado_sem_registro" }) !== 1) throw new Error("PO sem registro deixou de avisar");
+});

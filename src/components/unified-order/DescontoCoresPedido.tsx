@@ -46,7 +46,7 @@ export function DescontoCoresPedido({ nCores, onAplicar }: DescontoCoresPedidoPr
         }}
         placeholder="%"
         aria-label="Desconto do pedido para as cores (%)"
-        className="h-6 w-14 text-xs text-right"
+        className="h-6 w-14 text-xs text-right [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-16 [@media(pointer:coarse)]:px-2"
       />
       <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={!valido} onClick={aplicar}>
         Aplicar

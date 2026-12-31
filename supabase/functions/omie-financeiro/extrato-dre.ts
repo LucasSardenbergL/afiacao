@@ -18,11 +18,15 @@
 //                   R$ 139k herdaria a receita bruta de 1.01.
 //   4. `teto`     — tarifa/rendimento com lançamento ≥ R$ 1.000 (decisão do founder, 2026-11-28):
 //                   medido, essas categorias carregam PIX de até R$ 50k que não são tarifa.
-//   5. `incluir`.
-// Os quatro primeiros ficam FORA do resultado, mas VISÍVEIS em `detalhamento.extrato` e no motivo
+//   5. `receita_sem_titulo` — entrada (EXTR) cuja linha é receita_bruta (v1.38, decisão do founder,
+//                   2026-12-29): venda nasce de título. A conta Omie.CASH da colacor_sc recebe Pix de vendas
+//                   da oben e da colacor, que já contam lá: R$ 220,7 mil viraram receita da SC em set–dez/2026.
+//                   A `dobra` só olha a PRÓPRIA empresa e o Omie não diz quem pagou, então sai toda.
+//   6. `incluir`.
+// Os cinco primeiros ficam FORA do resultado, mas VISÍVEIS em `detalhamento.extrato` e no motivo
 // de confiança — nunca somem.
 
-const VERSAO_EXTRATO = "extrato-v1";
+const VERSAO_EXTRATO = "extrato-v2";
 /** Teto por lançamento nas categorias de tarifa/rendimento (R$). Decisão do founder 2026-11-28. */
 export const TETO_LANCAMENTO_EXTRATO = 1000;
 /** Códigos que, por NOME nas 3 empresas, são tarifa/despesa bancária (2.05.04/2.05.99) ou rendimento (1.02.02). */
@@ -46,7 +50,7 @@ export function janelaDobraDias(linha: string | null | undefined): number {
 const MAX_ITENS_LISTADOS = 10;
 
 type Natureza = "EXTP" | "EXTR";
-export type DestinoExtrato = "incluir" | "invalido" | "dobra" | "sem_mapa" | "teto";
+export type DestinoExtrato = "incluir" | "invalido" | "dobra" | "sem_mapa" | "teto" | "receita_sem_titulo";
 
 export interface LancamentoExtrato {
   natureza: Natureza;
@@ -135,6 +139,7 @@ export function triarLancamento(
   if (CODIGOS_COM_TETO.has(l.categoria_codigo) && LINHAS_COM_TETO.has(c.linha) && l.valor >= TETO_LANCAMENTO_EXTRATO) {
     return "teto";
   }
+  if (l.natureza === "EXTR" && c.linha === "receita_bruta") return "receita_sem_titulo";
   return "incluir";
 }
 
@@ -150,6 +155,7 @@ export interface ResumoExtrato {
   invalido: Balde;
   sem_mapa: Balde & { codigos: string[] };
   teto: Balde & { maiores: ItemPendente[] };
+  receita_sem_titulo: Balde & { maiores: ItemPendente[] };
 }
 
 export function novoResumoExtrato(): ResumoExtrato {
@@ -161,6 +167,7 @@ export function novoResumoExtrato(): ResumoExtrato {
     invalido: { qtd: 0, valor: 0 },
     sem_mapa: { qtd: 0, valor: 0, codigos: [] },
     teto: { qtd: 0, valor: 0, maiores: [] },
+    receita_sem_titulo: { qtd: 0, valor: 0, maiores: [] },
   };
 }
 
@@ -196,26 +203,32 @@ export function acumularResumoExtrato(
       }
       return;
     case "teto":
-      r.teto.qtd++;
-      r.teto.valor = r2(r.teto.valor + v);
-      r.teto.maiores.push({ data: l.data_movimento, natureza: l.natureza, codigo: l.categoria_codigo, valor: r2(v) });
-      r.teto.maiores.sort((a, b) => b.valor - a.valor || a.data.localeCompare(b.data));
-      if (r.teto.maiores.length > MAX_ITENS_LISTADOS) r.teto.maiores.length = MAX_ITENS_LISTADOS;
+    case "receita_sem_titulo": {
+      const balde = r[destino];
+      balde.qtd++;
+      balde.valor = r2(balde.valor + v);
+      balde.maiores.push({ data: l.data_movimento, natureza: l.natureza, codigo: l.categoria_codigo, valor: r2(v) });
+      balde.maiores.sort((a, b) => b.valor - a.valor || a.data.localeCompare(b.data));
+      if (balde.maiores.length > MAX_ITENS_LISTADOS) balde.maiores.length = MAX_ITENS_LISTADOS;
       return;
+    }
   }
 }
 
 /**
- * Motivo de confiança quando há extrato FORA da DRE por falta de decisão (sem mapa, teto ou
- * inválido). `dobra` não entra: é o mesmo fato já contado pelo título. `null` = nada pendente.
+ * Motivo de confiança quando há extrato FORA da DRE por falta de decisão (sem mapa, teto,
+ * receita sem título ou inválido). `dobra` não entra: é o mesmo fato já contado pelo título. `null` = nada pendente.
  */
 export function motivoExtratoPendente(r: ResumoExtrato): string | null {
-  const qtd = r.sem_mapa.qtd + r.teto.qtd + r.invalido.qtd;
+  const qtd = r.sem_mapa.qtd + r.teto.qtd + r.receita_sem_titulo.qtd + r.invalido.qtd;
   if (qtd === 0) return null;
-  const valor = r2(r.sem_mapa.valor + r.teto.valor + r.invalido.valor);
+  const valor = r2(r.sem_mapa.valor + r.teto.valor + r.receita_sem_titulo.valor + r.invalido.valor);
   const partes: string[] = [];
   if (r.sem_mapa.qtd > 0) partes.push(`${r.sem_mapa.qtd} sem mapa (${r.sem_mapa.codigos.join(", ")})`);
   if (r.teto.qtd > 0) partes.push(`${r.teto.qtd} acima de R$ ${TETO_LANCAMENTO_EXTRATO} em tarifa/rendimento`);
+  if (r.receita_sem_titulo.qtd > 0) {
+    partes.push(`${r.receita_sem_titulo.qtd} em categoria de venda sem título, R$ ${r.receita_sem_titulo.valor.toFixed(2)} (origem a confirmar: pode ser venda de outra empresa do grupo)`);
+  }
   if (r.invalido.qtd > 0) partes.push(`${r.invalido.qtd} com valor inválido`);
   return `Extrato: ${qtd} lançamento(s) sem título fora da DRE (R$ ${valor.toFixed(2)}) — ${partes.join("; ")}. Revisar a categoria no Omie.`;
 }

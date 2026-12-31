@@ -103,6 +103,15 @@ describe("classifyEnvelopeStatus — Camada 1 (Browserless)", () => {
     expect(r.needsReconciliation).toBe(false);
   });
 
+  it("GRADE_ITEM_TROCADO (código aprovado fora da grade) → erro_nao_retentavel", () => {
+    const r = classifyEnvelopeStatus({ ...base, erroTipo: "GRADE_ITEM_TROCADO", efetivarAttempted: false });
+    expect(r).toMatchObject({ status: "erro_nao_retentavel", safeToRetry: false, needsReconciliation: false });
+  });
+  it("GRADE_COM_LINHA_A_MAIS (linha que o pedido não digitou) → erro_nao_retentavel", () => {
+    const r = classifyEnvelopeStatus({ ...base, erroTipo: "GRADE_COM_LINHA_A_MAIS", efetivarAttempted: false });
+    expect(r).toMatchObject({ status: "erro_nao_retentavel", safeToRetry: false, needsReconciliation: false });
+  });
+
   it("GRUPO_LEADTIME_MISMATCH → erro_nao_retentavel", () => {
     const r = classifyEnvelopeStatus({ ...base, erroTipo: "GRUPO_LEADTIME_MISMATCH", efetivarAttempted: false });
     expect(r.status).toBe("erro_nao_retentavel");

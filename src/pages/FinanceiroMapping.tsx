@@ -121,7 +121,8 @@ const FinanceiroMapping = () => {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Mapeamento DRE</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Configurar como cada categoria do Omie é classificada na DRE gerencial
+            Configurar como cada categoria do Omie é classificada na DRE gerencial. A mudança vale para os meses
+            abertos; mês fechado só muda se for reaberto.
           </p>
         </div>
         <Select value={company} onValueChange={v => setCompany(v as Company | '_default')}>

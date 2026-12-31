@@ -74,7 +74,8 @@ export const respostaSonda = criarRespostaSonda("fin-cashflow-engine");
 // `saldo_tesouraria` (saldo − folha_30d) passa a descontar a folha medida. Lê fin_categoria_fluxo_mapping
 // (service_role); deixa de ler fin_config_cashflow.folha_categorias_codigos. Sem migration.
 // v2.7 → v2.8: linhas cr_omie/cp_omie ganham `fluxo_linha` do mapa do DFC (./linha-fluxo.ts) — só rótulo; valores idênticos.
-export const VERSAO = "v2.14-snapshot-so-master";
+// v2.15: só anotações de tipo (erros do build-errors.log do Lovable). O JavaScript gerado do index.ts é idêntico ao da anterior.
+export const VERSAO = "v2.15-so-tipos";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

@@ -82,7 +82,9 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // v1.35 (2026-12-04): action `reler_titulos`, SÓ LEITURA (releitura-titulos.ts) — relê por `nCodTitulo` uma lista curta
 //   de títulos de UMA empresa, sob o lease da conta e fora do `logSync`, e classifica cada chave arquivada como viva,
 //   apagada ou inconclusiva com as linhas cruas como evidência. Não grava espelho, marca nem log. Sync inalterado.
-export const VERSAO = "v1.35-reler-titulos";
+// v1.37 (2026-12-27): parcela de empréstimo casada com o Endividamento abre em juros e principal (docs/historico/dre-juros-pelo-endividamento.md).
+// v1.38 (2026-12-29): entrada do extrato sem título não vira receita de venda; imposto conferido contra o período da guia (docs/historico/dre-pix-sem-titulo-e-conferencia-imposto.md).
+export const VERSAO = "v1.38-pix-sem-titulo-e-periodo-da-guia";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

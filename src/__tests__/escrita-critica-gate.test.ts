@@ -111,12 +111,10 @@ const E1_DIVIDA: ReadonlyMap<string, number> = new Map([
   ['src/pages/Auth.tsx', 2],
   ['src/pages/FinanceiroConciliacao.tsx', 1],
   ['src/pages/GovernanceMathParams.tsx', 3],
-  ['src/pages/GovernancePermissions.tsx', 1],
-  ['src/pages/GovernanceUsers.tsx', 1],
   // ProductionOrders.tsx QUITADO: o `.update` de `in_progress` passou a capturar `{ data, error }`
   // e a exigir a linha devolvida — antes o toast "Produção iniciada!" saía mesmo sem gravar.
   // src/pages/RecebimentoConferencia.tsx QUITADO (PR 1.4, Codex P2.1): o UPDATE do fim da conferência checa erro e 1 linha.
-  ['src/services/financeiroV2Service.ts', 2],
+  // financeiroV2Service.ts QUITADO: o registro no histórico do fechamento devolve se gravou, e a tela avisa quando não gravou.
   ['supabase/functions/biometric-auth/index.ts', 3],
   ['supabase/functions/conciliar-pedido-portal/index.ts', 1],
   ['supabase/functions/disparar-pedidos-aprovados/index.ts', 5],
@@ -124,7 +122,7 @@ const E1_DIVIDA: ReadonlyMap<string, number> = new Map([
   // sítio único `alertarFornecedor()`. Era o alerta de "senha do portal expirou" — uma
   // escrita cega no caminho que EXISTE para avisar o founder de que o pedido parou;
   // falhando calada, o silêncio do banco somava ao silêncio que o PR conserta.
-  ['supabase/functions/enviar-pedido-portal-sayerlack/index.ts', 7], // #PR captura de custo: 2 escritas passaram a capturar error (9→7)
+  ['supabase/functions/enviar-pedido-portal-sayerlack/index.ts', 5], // #PR captura de custo (9→7); #4904: conferência da reserva e watchdog capturam error (7→5)
   ['supabase/functions/extrair-sinais-ligacao/index.ts', 1],
   ['supabase/functions/gerar-pedidos-diario/index.ts', 2],
   ['supabase/functions/gmail-webhook-receiver/index.ts', 5],
@@ -145,7 +143,6 @@ const E1_DIVIDA: ReadonlyMap<string, number> = new Map([
   ['supabase/functions/pedido-programado-extrair/index.ts', 1],
   ['supabase/functions/process-recurring-orders/index.ts', 1],
   ['supabase/functions/rag-reindex/index.ts', 3],
-  ['supabase/functions/recommend/index.ts', 2],
   ['supabase/functions/sayerlack-captura-precos/index.ts', 1],
   ['supabase/functions/scoring-recalc-client/index.ts', 1],
   ['supabase/functions/sync-reprocess/index.ts', 1],

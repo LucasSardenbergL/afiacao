@@ -17,6 +17,8 @@ import { exigirLeitura } from "../_shared/leitura-critica.ts";
 import { comRegistro, type DbRegistro } from "../_shared/registro-execucao.ts";
 import { criarColetorObservacao, type LinhaObservada } from "./observacao-po.ts";
 import { problemasDeEtapaDaPagina } from "./etapa-desconhecida.ts";
+import { avaliarPaginaPedidos } from "./pagina-pedidos.ts";
+import { lerSaldoPendente, type OmieSaldoPendenteResponse } from "./saldo-pendente.ts";
 import { registroComPrazo } from "./registro-com-prazo.ts";
 import { criarAcumuladorFisico } from "./fisico.ts";
 import {
@@ -93,24 +95,6 @@ interface OmiePosEstoqueResponse {
 }
 
 // Item do método ListarSaldoPendente (response.saldo_pendente_lista[])
-interface OmieSaldoPendenteItem {
-  id_prod?: number;
-  codigo_local_estoque?: number;
-  qtde_saida?: number;
-  qtde_entrada?: number; // <- pedidos de compra abertos
-  [k: string]: unknown;
-}
-
-interface OmieSaldoPendenteResponse {
-  pagina?: number;
-  total_de_paginas?: number;
-  registros?: number;
-  total_de_registros?: number;
-  saldo_pendente_lista?: OmieSaldoPendenteItem[];
-  faultcode?: string;
-  faultstring?: string;
-}
-
 async function callOmie<T>(
   appKey: string,
   appSecret: string,
@@ -448,7 +432,7 @@ async function computePendenteViaPedidosCompra(
   const posComoApp = new Set<string>();    // POs vistas como app (no em_transito) — de-dup + detectar divergência app↔manual
   const posComoManual = new Set<string>(); // POs contadas como manual (pendente Omie) — de-dup + detectar divergência app↔manual
   const problemas: string[] = [];          // [Codex P1] fail-closed: dado torto → NÃO grava pendente (preserva anterior)
-  let pedidosVistos = 0, pedidosApp = 0, paginasLidas = 0, fim = false;
+  let pedidosVistos = 0, pedidosApp = 0, paginasLidas = 0, pisoPaginas = 0, fim = false;
   // Observação do conjunto que o motor contou (PR0 da baixa de PO): anotada nos MESMOS pontos de decisão abaixo,
   // sem mudar o que conta. 1 registro por PO (coletor) — a reaparição colidiria na PK. O handler publica.
   // Unidade (unidade-omie.ts): o saldo de um PO DO APP (carimbo AFI-) num SKU com conv entra em unidades Omie no
@@ -460,12 +444,11 @@ async function computePendenteViaPedidosCompra(
 
   for (let pagina = 1; pagina <= MAX_PAGINAS_PED; pagina++) {
     const resp = await callOmiePedidos(appKey, appSecret, pagina, dataDe, dataAte, deadline);
-    if (resp?.faultstring) {
-      if (FIM_SEM_REGISTROS.test(resp.faultstring)) { fim = true; break; }
-      throw new Error(`PesquisarPedCompra fault: ${resp.faultstring}`);
-    }
-    const pedidos = resp?.pedidos_pesquisa ?? [];
-    if (pedidos.length === 0) { fim = true; break; }   // página vazia = FIM real (não nTotalPaginas)
+    // Página vazia = FIM real; resposta sem a lista, fault sem texto ou vazia antes do total declarado LANÇA (v1.13).
+    const veredito = avaliarPaginaPedidos<OmiePedConsulta>(resp, pagina, pisoPaginas, FIM_SEM_REGISTROS);
+    if (veredito.fim) { fim = true; break; }
+    pisoPaginas = veredito.piso;
+    const pedidos = veredito.pedidos;
     const fp = fingerprintPagina(pedidos);
     if (fp && fpsVistos.has(fp)) {
       throw new Error(`PesquisarPedCompra REPETIÇÃO de página (pág ${pagina}) — abort anti-overcount/double-buy`);
@@ -728,47 +711,6 @@ function opsDoBanco(
   };
 }
 
-// Teto anti-runaway do ListarSaldoPendente: 200 × 500/pág = 100k linhas de saldo >> realidade COLACOR.
-const MAX_PAGINAS_SALDO_PENDENTE = 200;
-
-async function computePendenteViaSaldoPendente(
-  appKey: string, appSecret: string, habilitadoMap: Map<string, string | null>,
-  membro: (sku: string) => boolean,
-  deadline: number,
-): Promise<{ pendente: Map<string, number>; pendenteMembros: Map<string, number> }> {
-  const pendente = new Map<string, number>();
-  const pendenteMembros = new Map<string, number>();
-  let pPag = 1, pTot = 1;
-  while (pPag <= pTot) {
-    const resp = await callOmie<OmieSaldoPendenteResponse>(
-      appKey, appSecret, "ListarSaldoPendente",
-      { pagina: pPag, registros_por_pagina: PAGE_SIZE, tipo: "ENTRADA" },
-      deadline,
-    );
-    // Piso monotônico + teto fail-fast (_shared/omie-paginacao.ts): o `?? 1` por resposta
-    // encolhia o teto e um pendente PARCIAL era gravado com pendenteConfiavel=true.
-    pTot = proximoTotalPaginas(pTot, resp.total_de_paginas, MAX_PAGINAS_SALDO_PENDENTE);
-    const lista = resp.saldo_pendente_lista ?? [];
-    const veredicto = avaliarPagina(lista.length, pPag, pTot);
-    if (veredicto === "anomalia") {
-      // Página vazia ANTES do fim declarado = fault disfarçado; o caller COLACOR converte o
-      // throw em pendente NÃO-confiável → coluna PRESERVADA (nunca o parcial, nunca zeros).
-      throw new Error(`página ${pPag}/${pTot} do ListarSaldoPendente veio vazia antes do fim declarado — abortando (retrato parcial)`);
-    }
-    if (veredicto === "fim") break;
-    for (const item of lista) {
-      const codigo = String(item.id_prod ?? "").trim();
-      if (!codigo) continue;
-      const destino = habilitadoMap.has(codigo) ? pendente : membro(codigo) ? pendenteMembros : null;
-      if (destino === null) continue;
-      destino.set(codigo, (destino.get(codigo) ?? 0) + Number(item.qtde_entrada ?? 0));
-    }
-    pPag++;
-  }
-  console.log(`[omie-sync-estoque] ListarSaldoPendente: ${pendente.size} SKUs com entrada pendente.`);
-  return pendente;
-}
-
 // O que vai para acoes_execucoes.detalhes num run que publicou: o relógio por fase e o desfecho ('completo' ou
 // 'parcial' — o status do registro diz que a EXECUÇÃO terminou; o desfecho do par mora aqui) — a série que deixa
 // responder, com denominador, quantos runs chegaram perto do deadline e em que fase. Na recusa ou falha o comRegistro
@@ -871,9 +813,9 @@ Deno.serve(async (req) => {
       }
 
       // 1) SKUs habilitados
-      const { data: habilitadosRows, error: habErr } = await supabase
+      const { data: habilitadosRows, error: habErr, count: habTotal } = await supabase
         .from("sku_parametros")
-        .select("sku_codigo_omie, sku_descricao")
+        .select("sku_codigo_omie, sku_descricao", { count: "exact" })
         .eq("empresa", empresa)
         .eq("habilitado_reposicao_automatica", true);
 
@@ -883,6 +825,10 @@ Deno.serve(async (req) => {
         sku_codigo_omie: number | string;
         sku_descricao: string | null;
       }>;
+      // O teto de linhas do PostgREST corta calado: o SKU omitido ficaria com o saldo velho e o run sairia 'completo'.
+      if (habTotal !== habilitados.length) {
+        throw new Error(`sku_parametros: leitura incompleta dos habilitados (${habilitados.length} de ${habTotal ?? "?"})`);
+      }
       const habilitadoMap = new Map<string, string | null>();
       for (const r of habilitados) {
         habilitadoMap.set(String(r.sku_codigo_omie), r.sku_descricao ?? null);
@@ -925,7 +871,9 @@ Deno.serve(async (req) => {
       // A MESMA leitura dá a unidade do pendente do PO (unidade-omie.ts): sem ela, o pendente OBEN não é publicável —
       // o motor converte o em trânsito do grupo WP e o PO cru entraria em embalagens onde o estoque conta litros.
       let membrosGrupo = new Set<string>();
+      let habilitadosDoGrupo = new Set<string>();
       let membrosErro: string | null = null;
+      let equivalenciaIncompleta: string | null = null;
       let convPendente: ReturnType<typeof convPendentePorSku> | null = null;
       const { data: membrosRows, error: membrosErr, count: membrosTotal } = await supabase
         .from("sku_embalagem_equivalencia")
@@ -942,13 +890,12 @@ Deno.serve(async (req) => {
         // Leitura sem prova de completude (teto de linhas do PostgREST): o membro omitido podia ter u NULL e o
         // motor cair no fallback onde a edge converte — vira problema (recusa), não um grupo "inteiro" de mentira.
         if (membrosTotal !== linhasEquiv.length) {
-          convPendente.problemas.push(`equivalência incompleta: ${linhasEquiv.length} de ${membrosTotal ?? "?"} linhas`);
+          equivalenciaIncompleta = `equivalência incompleta: ${linhasEquiv.length} de ${membrosTotal ?? "?"} linhas`;
+          convPendente.problemas.push(equivalenciaIncompleta);
         }
-        membrosGrupo = new Set(
-          linhasEquiv
-            .map((r) => String(r.sku_codigo_omie))
-            .filter((sku) => !habilitadoMap.has(sku)),
-        );
+        const doGrupo = linhasEquiv.map((r) => String(r.sku_codigo_omie));
+        membrosGrupo = new Set(doGrupo.filter((sku) => !habilitadoMap.has(sku)));
+        habilitadosDoGrupo = new Set(doGrupo.filter((sku) => habilitadoMap.has(sku)));
       }
       const ehMembro = (sku: string) => membrosGrupo.has(sku);
       const fisico = criarAcumuladorFisico((sku) => habilitadoMap.has(sku), totalEsperado, ehMembro);
@@ -1020,8 +967,21 @@ Deno.serve(async (req) => {
           const doMembro = { pendenteMembros: r.pendenteMembros, membrosPendenteIlegiveis: r.membrosPendenteIlegiveis };
           return { pendente: r.pendente, confiavel: r.confiavel, problemas: r.problemas, observacao: r, ...doMembro };
         }
-        const s = await computePendenteViaSaldoPendente(appKey, appSecret, habilitadoMap, ehMembro, deadline);
-        return { pendente: s.pendente, confiavel: true, problemas: [], observacao: null, pendenteMembros: s.pendenteMembros };
+        // Sem a equivalência inteira não se sabe quem é membro: o pendente do omitido sumiria com o run 'completo'.
+        const semMembros = membrosErro !== null ? `equivalência não lida: ${membrosErro}` : equivalenciaIncompleta;
+        if (semMembros !== null) {
+          return { pendente: new Map(), confiavel: false, problemas: [semMembros], observacao: null };
+        }
+        const s = await lerSaldoPendente(
+          (pagina) =>
+            callOmie<OmieSaldoPendenteResponse>(
+              appKey, appSecret, "ListarSaldoPendente",
+              { pagina, registros_por_pagina: PAGE_SIZE, tipo: "ENTRADA" },
+              deadline,
+            ),
+          (sku) => habilitadoMap.has(sku), ehMembro, parseQtd,
+        );
+        return { ...s, confiavel: true, problemas: [], observacao: null };
       };
       return await concluirRun(opsDoBanco(supabase, empresa, lerPendente), {
         empresa,
@@ -1029,7 +989,8 @@ Deno.serve(async (req) => {
         fisico: { veredito: vereditoFisico, encontrados: fisico.encontrados, paginas: totalPaginas, faseMs: faseFisicoMs,
           membros: fisico.membros, membrosIlegiveis: fisico.membrosIlegiveis, membrosErro,
           // Sem a leitura da equivalência não se sabe quem é membro: nenhuma linha de ausente é escrita (publicacao.ts).
-          membrosGrupo: membrosErro === null ? membrosGrupo : undefined },
+          membrosGrupo: membrosErro === null ? membrosGrupo : undefined,
+          habilitadosDoGrupo: membrosErro === null ? habilitadosDoGrupo : undefined },
         iniciadoEm: startedAt.getTime(),
         limiteCauda: deadline + FOLGA_CAUDA_MS,
         prazos: {

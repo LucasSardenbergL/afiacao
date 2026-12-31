@@ -232,3 +232,41 @@ describe('ItensTable — teto de cobertura', () => {
     expect(screen.queryByText('limitado pelo teto de cobertura')).toBeNull();
   });
 });
+
+describe('ItensTable — ordenação', () => {
+  // Fora de ordem nos dois critérios; o barato tem o maior preço unitário (ordena por valor, não por preço).
+  const linhas = [
+    linha({ id: 1, sku_codigo_omie: '1', sku_descricao: 'Base B', qtde_final: 1, preco_unitario: 50, _qtd: 1, _valor: 50 }),
+    linha({ id: 2, sku_codigo_omie: '2', sku_descricao: 'Verniz C', qtde_final: 100, preco_unitario: 5, _qtd: 100, _valor: 500 }),
+    linha({ id: 3, sku_codigo_omie: '3', sku_descricao: 'Ácido A', qtde_final: 10, preco_unitario: 10, _qtd: 10, _valor: 100 }),
+  ];
+  const ordemNaTela = () => screen.getAllByText(/^(Base B|Verniz C|Ácido A)$/).map((e) => e.textContent);
+
+  it('abre no pareto de valor (maior valor de linha primeiro)', () => {
+    setup({ linhas });
+    expect(ordemNaTela()).toEqual(['Verniz C', 'Ácido A', 'Base B']);
+  });
+
+  it('A–Z ordena pela descrição (acento não joga para o fim) e volta para valor', () => {
+    setup({ linhas });
+    fireEvent.click(screen.getByText('A–Z'));
+    expect(ordemNaTela()).toEqual(['Ácido A', 'Base B', 'Verniz C']);
+    fireEvent.click(screen.getByText('A–Z')); // reclicar na ativa não desliga a ordem
+    expect(ordemNaTela()).toEqual(['Ácido A', 'Base B', 'Verniz C']);
+    fireEvent.click(screen.getByText('Maior valor'));
+    expect(ordemNaTela()).toEqual(['Verniz C', 'Ácido A', 'Base B']);
+  });
+
+  it('valor em edição não move a linha; a edição atinge o item certo', () => {
+    const editadas = linhas.map((l) => (l.id === 1 ? { ...l, _qtd: 99, _valor: 4950 } : l));
+    const props = setup({ linhas: editadas });
+    expect(ordemNaTela()).toEqual(['Verniz C', 'Ácido A', 'Base B']);
+    fireEvent.change(screen.getAllByRole('spinbutton')[0], { target: { value: '7' } });
+    expect(props.onEditQty).toHaveBeenCalledWith(2, '7');
+  });
+
+  it('item sem preço vai para o fim, depois do de valor zero', () => {
+    setup({ linhas: [linha({ id: 1, sku_descricao: 'Base B', preco_unitario: null }), linha({ id: 2, sku_descricao: 'Verniz C', preco_unitario: 0 })] });
+    expect(ordemNaTela()).toEqual(['Verniz C', 'Base B']);
+  });
+});

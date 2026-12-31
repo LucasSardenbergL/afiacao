@@ -160,18 +160,18 @@ describe('decidirLeituraEmbalagem', () => {
     achado: true,
     texto_linha_raw: '1 WP01.3900QT SELADORA 74,4348',
     preco_venda_raw: '74,4348',
-    preco_un_raw: '',
-    desconto_raw: '',
+    preco_un_raw: '86,4167', // a conta fecha: 86,4167 × (1 − 13,8678%)
+    desconto_raw: '13,8678',
   };
 
-  it('preço válido + código conferido → ok', () => {
+  it('preço válido com a conta fechada + código conferido → ok', () => {
     const r = decidirLeituraEmbalagem(base);
     expect(r.resultado).toBe('ok');
     expect(r.preco).toBeCloseTo(74.4348, 4);
   });
 
   it('preço 0 → falha (nunca fabrica zero)', () => {
-    const r = decidirLeituraEmbalagem({ ...base, preco_venda_raw: '0,00' });
+    const r = decidirLeituraEmbalagem({ ...base, preco_venda_raw: '0,00', preco_un_raw: '', desconto_raw: '' });
     expect(r.resultado).toBe('falha');
     expect(r.preco).toBeNull();
   });

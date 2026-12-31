@@ -17,7 +17,7 @@ export const respostaSonda = criarRespostaSonda("omie-pv-exclusao-reconciliar");
  */
 // v1.1 (2026-12-06, alerta 801) — `_shared/omie-cota.ts`: vez OCUPADA (outra edge no meio de UMA chamada)
 // passa a ser consultada a cada 2 s até o teto de espera, em vez de desistir pelo vencimento do lease (150 s).
-export const VERSAO = "v1.1-cota-ocupada-espera";
+export const VERSAO = "v1.2-humano-so-master";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

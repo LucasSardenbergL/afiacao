@@ -8,6 +8,7 @@
 // alerta o founder e nunca reenvia sozinho.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import {
   assuntoResposta,
@@ -160,6 +161,9 @@ Deno.serve(async (req) => {
 
   const auth = await authorizeCronOrStaff(req);
   if (!auth.ok) return auth.response;
+  // Humano só master (P2 da revisão dos lotes 8 a 11, 25/12/2026): nenhuma tela chama; o cron segue passando.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, "enviar o e-mail ao fornecedor");
+  if (recusaMaster) return recusaMaster;
 
   // ⚠️ SONDA DE VERSÃO — antes de qualquer IO: ela não envia nada. Ver versao.ts / _shared/sonda-versao.ts.
   const corpoBruto: unknown = req.method === "POST" ? await req.json().catch(() => ({})) : {};

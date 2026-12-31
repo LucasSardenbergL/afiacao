@@ -55,6 +55,8 @@ Já resolvidos, o painel está atrasado: `nvoip-calls` (410) e autoria na base d
 
 **REVISÃO INDEPENDENTE (Codex) PENDENTE:** a cota reabre em 2026-12-26 18:50, junto com os lotes 8 e 9.
 
+**Revisão por Fable no lugar do Codex (2026-12-25, decisão do founder):** revisor adversarial em contexto separado, conferindo em produção. Nenhum P0/P1. P2 e P3 em [scanner-lovable-revisao-fable-lotes-8-a-11.md](scanner-lovable-revisao-fable-lotes-8-a-11.md).
+
 ## Produção (2026-12-24)
 
 | Camada | Prova |

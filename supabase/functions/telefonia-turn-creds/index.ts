@@ -2,8 +2,9 @@
 // Plano: docs/superpowers/plans/2026-12-13-telefonia-fase-7-infra.md.
 //
 // Provedor: Cloudflare Realtime TURN. Secrets (o founder cadastra): CLOUDFLARE_TURN_KEY_ID e
-// CLOUDFLARE_TURN_KEY_API_TOKEN. Sem eles → 503 `turn_nao_configurado` e o front segue com STUN:
-// esta edge pode estar no ar DORMENTE.
+// CLOUDFLARE_TURN_KEY_API_TOKEN. Sem eles → 200 `ok:false` + `turn_nao_configurado` e o front segue
+// com STUN: esta edge pode estar no ar DORMENTE. É 200 de propósito: o editor do Lovable mostra "O app
+// encontrou um erro" para todo não-2xx de edge, e a busca roda no boot de qualquer página.
 //
 // Quem recebe: staff COM ramal próprio (vendor_sip_credentials). Quem não tem ramal não liga, então
 // não precisa de relay (Codex, 2026-12-13). O cron alcança só a sonda.
@@ -62,7 +63,7 @@ Deno.serve(async (req) => {
     const keyId = Deno.env.get("CLOUDFLARE_TURN_KEY_ID");
     const token = Deno.env.get("CLOUDFLARE_TURN_KEY_API_TOKEN");
     if (!keyId || !token) {
-      return json({ ok: false, codigo: "turn_nao_configurado", error: "TURN ainda não configurado" }, 503);
+      return json({ ok: false, codigo: "turn_nao_configurado", error: "TURN ainda não configurado" });
     }
 
     const { url, init } = montarPedidoCloudflare(keyId, token, TTL_SEGUNDOS);

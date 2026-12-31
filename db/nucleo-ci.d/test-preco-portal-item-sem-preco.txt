@@ -1,0 +1,5 @@
+# Preço do portal para item sem preço (20261226233000): IPI, fator, condição, prazo e código da leitura; preço existente
+# intocado; total do cabeçalho; gatilho que não derruba a geração; cron só com chave e alvo; ACL.
+# Queda do portal espera 90 min; falha do item, senha recusada e motivo desconhecido, 20 h (20261227220000).
+# Situação da rodada, pausa geral depois de recusa e aposentadoria por condição (20261227233000).
+db/test-preco-portal-item-sem-preco.sh 92  falsificar=55

@@ -1,0 +1,2 @@
+# Meta manual (ponto de pedido + máximo fixados): nenhum escritor automático altera.
+db/test-meta-manual.sh 34

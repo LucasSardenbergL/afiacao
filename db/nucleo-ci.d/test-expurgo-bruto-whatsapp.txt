@@ -1,0 +1,5 @@
+# Agente de pedido, fatia F0.1 (20261225175400): o expurgo LGPD apaga o bruto do webhook do WhatsApp pela data de
+# recebimento, com ou sem a marca de processamento; parada materializada, recusa de p_dias < 90, legal_hold das
+# mensagens e ACL seguem. 11 controles + 9 de falsificação inline (condição antiga de volta → só E1/E5 vermelhos;
+# PÓS de conteúdo, PRE anti-deriva com rollback, PÓS de ACL), C e pt_BR.UTF-8.
+db/test-expurgo-bruto-whatsapp.sh 20

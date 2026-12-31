@@ -23,6 +23,17 @@ export function portalSayerlackFechado(agora: Date): boolean {
   return false;
 }
 
+/**
+ * Fora a Sayerlack, nenhum fornecedor da OBEN atende no fim de semana (founder, 2026-12-27): sábado e domingo inteiros,
+ * até segunda 06:00. A mesma janela no banco é `reposicao_portal_fechado_para` (20261228000000).
+ */
+export function outrosFornecedoresFechados(agora: Date): boolean {
+  return FMT.formatToParts(agora).find((p) => p.type === "weekday")?.value === "Sat" || portalSayerlackFechado(agora);
+}
+
+export const MENSAGEM_FIM_DE_SEMANA =
+  "Fornecedor não atende no fim de semana (sábado 0h → segunda 6h). Nada foi enviado e o pedido ficou como estava.";
+
 export const MENSAGEM_PORTAL_FECHADO =
   "Portal Sayerlack fora do ar (sábado 12h → segunda 6h). O pedido segue aprovado e nada foi enviado.";
 
@@ -36,7 +47,7 @@ export function abririaEnvioNovoAoPortal(
   portalProtocolo: string | null | undefined,
 ): boolean {
   const st = statusEnvioPortal ?? "";
-  if ((st === "enviado_portal" || st === "sucesso_portal") && portalProtocolo) return false;
+  if (portalProtocolo) return false; // a fábrica já tem: segue só para o Omie
   if (st === "aceito_portal_sem_protocolo" || st === "indeterminado_requer_conciliacao") return false;
   if (st === "enviando_portal") return false;
   if (ehRecusaDefinitivaPortal(st)) return false;

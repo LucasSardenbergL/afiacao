@@ -55,6 +55,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff, corsHeaders } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import {
   decidirRetentativaCmcSnapshot,
   MAX_TENTATIVAS_CMC_SNAPSHOT,
@@ -262,6 +263,9 @@ Deno.serve(async (req: Request) => {
 
   const auth = await authorizeCronOrStaff(req);
   if (!auth.ok) return auth.response;
+  // Humano só master (lote 11 do scanner, 24/12/2026): nenhuma tela chama; o cron segue passando.
+  const recusa = await recusarHumanoNaoMaster(req, auth, "regravar o histórico de custo (CMC)");
+  if (recusa) return recusa;
 
   const json = (payload: unknown, status = 200) =>
     new Response(JSON.stringify(payload, null, 2), {

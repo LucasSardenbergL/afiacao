@@ -9,14 +9,17 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { supabase } from '@/integrations/supabase/client';
-import { aprovarEDisparar, mensagemRecusaAprovacao } from '../aprovar-disparar';
+import { aprovarEDisparar, itensConferidos, mensagemRecusaAprovacao } from '../aprovar-disparar';
 
 // Mock "achatado" de propósito: `vi.mocked(supabase.rpc)` carrega a união de TODAS as RPCs do types.ts, e a cada
 // RPC nova ela cresce até o TS2589 ("excessively deep") — medido quando o types.ts ganhou as RPCs do e-mail ao CRS.
 const mockedRpc = vi.mocked(supabase.rpc) as unknown as Mock<(...args: unknown[]) => unknown>;
 const mockedInvoke = vi.mocked(supabase.functions.invoke);
 
-const params = { pedidoId: 130, empresa: 'OBEN', usuario: 'lucas@x.com' };
+const itensVistos = [
+  { id: 1, sku_codigo_omie: '900001', qtde_final: '2', fator_embalagem_portal: null, preco_unitario: '10.123456789012345678' },
+];
+const params = { pedidoId: 130, empresa: 'OBEN', usuario: 'lucas@x.com', itensVistos, condicaoVista: { codigo: '030', origem: 'padrao_fornecedor' } };
 
 beforeEach(() => {
   mockedRpc.mockReset();
@@ -31,9 +34,12 @@ describe('aprovarEDisparar', () => {
     const r = await aprovarEDisparar(params);
 
     // chamou o RPC com os args canônicos
-    expect(mockedRpc).toHaveBeenCalledWith('aprovar_pedido_sugerido', {
+    expect(mockedRpc).toHaveBeenCalledWith('aprovar_pedido_com_condicao', {
       p_pedido_id: 130,
       p_usuario: 'lucas@x.com',
+      p_itens_vistos: itensVistos,
+      p_condicao_codigo: '030',
+      p_condicao_origem: 'padrao_fornecedor',
     });
     // chamou a edge com empresa + pedido_id
     expect(mockedInvoke).toHaveBeenCalledWith('disparar-pedidos-aprovados', {
@@ -142,5 +148,28 @@ describe('mensagemRecusaAprovacao', () => {
     expect(mockedInvoke).not.toHaveBeenCalled();
     expect(r.ok).toBe(false);
     expect(r.mensagem).toContain('o motor regerou a lista');
+  });
+});
+
+describe('itensConferidos: o que a pessoa viu, para o servidor comparar', () => {
+  const item = {
+    id: 1, sku_codigo_omie: '900001', qtde_final: 2, preco_unitario: 10.123456789012346,
+    qtde_final_txt: '2', preco_unitario_txt: '10.123456789012345678', fator_embalagem_portal_txt: '3.6',
+  };
+  it('manda o texto do banco, e não o número já arredondado', () => {
+    expect(itensConferidos([item], [])).toEqual([
+      { id: 1, sku_codigo_omie: '900001', qtde_final: '2', preco_unitario: '10.123456789012345678', fator_embalagem_portal: '3.6' },
+    ]);
+  });
+  it('item sem preço vai como nulo, nunca zero', () => {
+    expect(itensConferidos([{ ...item, preco_unitario: null, preco_unitario_txt: null }], [])[0].preco_unitario).toBeNull();
+  });
+  it('ajuste de quantidade troca só a quantidade', () => {
+    const [v] = itensConferidos([item], [{ item_id: 1, qtde_esperada: 2, qtde_final: 5 }]);
+    expect(v).toMatchObject({ qtde_final: '5', preco_unitario: '10.123456789012345678' });
+  });
+  it('ajuste de preço troca o preço', () => {
+    const [v] = itensConferidos([item], [{ item_id: 1, qtde_esperada: 2, qtde_final: 2, preco_unitario: 12.5 }]);
+    expect(v.preco_unitario).toBe('12.5');
   });
 });

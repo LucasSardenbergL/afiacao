@@ -26,8 +26,8 @@ import {
   textoDasMensagens,
   textoDoSystem,
 } from "../_shared/harness-ia_test.ts";
-import { montarSystemBlocks } from "./prompt-sistema.ts";
-import { NOME_TOOL_TRANSCRICAO } from "./transcricao.ts";
+import { montarSystemBlocks } from "../_shared/extracao-pedido-prompt-sistema.ts";
+import { NOME_TOOL_TRANSCRICAO } from "../_shared/extracao-pedido-transcricao.ts";
 
 // Credencial FALSA do Omie: a busca de cliente sai, e o harness responde sem corpo do Omie — o caso
 // "Omie não respondeu direito" (falha legível como "não sei", não "nenhum cliente").
@@ -66,6 +66,9 @@ const PERFIL = { user_id: "u-cliente", name: `LOHAN MOVEIS ${C.perfil} ${FECHA}`
 let catalogoBanco: unknown[] = [PRODUTO_BANCO];
 let respostaAnalise: Record<string, unknown> = { products: [], services: [], suggestions: [], message: "ok", customer: null };
 let perfisBanco: unknown[] = [PERFIL];
+/** Histórico: o que `order_items` e `orders` devolvem. */
+let itensBanco: unknown = [];
+let pedidosBanco: unknown = [];
 /** `null` = o Omie responde sem corpo (o caso "não sei"); lista = `clientes_cadastro`. */
 let omieClientes: unknown[] | null = null;
 /** `true` = a busca de perfil responde o 400 do PostgREST (LGPD log). */
@@ -91,6 +94,10 @@ h.responderForaDoGate((r) => {
       return json(perfisBanco);
     case "/api/v1/geral/clientes/":
       return omieClientes === null ? json([]) : json({ clientes_cadastro: omieClientes, total_de_paginas: 1 });
+    case "/rest/v1/order_items":
+      return json(itensBanco);
+    case "/rest/v1/orders":
+      return json(pedidosBanco);
     case "/rest/v1/omie_servicos":
       return json([{ omie_codigo_servico: 900, descricao: `Afiação de serra ${C.servico} ${FECHA}` }]);
     default:
@@ -1232,5 +1239,19 @@ Deno.test("LGPD log: a busca de perfil falha e o PostgREST ecoa o filtro — o t
     exigirSemCanario(log, ["busca de perfil falhou", "PGRST100"]);
   } finally {
     falhaPerfis = false;
+  }
+});
+
+Deno.test("Codex F1.3: histórico de produtos malformado não derruba o de serviços", async () => {
+  itensBanco = {};
+  pedidosBanco = [{ items: [], service_type: "afiacao" }];
+  try {
+    await analisar("lixa", { customerUserId: "u-1" });
+    const enviado = JSON.stringify(ia.chamadas);
+    if (!enviado.includes("Serviços já utilizados: afiacao")) throw new Error("o prompt perdeu o serviço já utilizado");
+  } finally {
+    itensBanco = [];
+    pedidosBanco = [];
+    restaurar();
   }
 });

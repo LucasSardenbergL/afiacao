@@ -91,4 +91,66 @@ do mínimo de faturamento, do split e do portal. O motor não conta `falha_envio
 seguinte; os dois pedidos disparados eram compra em dobro. Vale para o override do mínimo e para o retry automático. A regra é
 a RPC `reposicao_falha_recomprada`; sem resposta dela ⇒ `nao_disparado` (fail-closed). ⚠️ PRÉ-CONDIÇÃO DE BANCO: migration
 20261224190000 ANTES desta edge, senão todo reenvio de `falha_envio` é recusado. Resposta/log ganham `recomprado_em_outro_pedido`.
+
+`v1.22-recomprada-so-consulta` (2026-12-24): a trava da v1.21 passa a valer também para o pedido com disparo sem desfecho
+(`disparo_claim_em` preenchido), que a RPC isentava. Reenviar recupera o PO que o Omie criou sem responder; mas, se a tentativa
+não criou nada, comprava em dobro. Agora, recomprado + pendência ⇒ SÓ `ConsultarPedCompra` por `AFI-<id>`: achou, registra o PO
+e avisa que os itens também estão no pedido novo; não achou ou erro, `nao_disparado`, nada criado e pendência aberta. Sem
+recompra, a recuperação por `IncluirPedCompra` segue igual. Resposta ganha `recompra_com_disparo_pendente`. Banco: migration
+20261224233000 (sem ela a RPC responde "livre" e o comportamento é o da v1.21; com ela e a edge v1.21, recusa sem consultar).
+
+`v1.23-recomprada-encerra-sem-po` (2026-12-24): na consulta do recomprado, a negativa do Omie que cita este `AFI-<id>` encerra a
+pendência por `reposicao_encerrar_disparo_sem_po` e o desfecho vira `recomprado_em_outro_pedido` (dá para cancelar). O banco recusa
+o encerramento se houve atividade nos últimos 15 min (`recompra_aguarda_prazo`). Corpo ganha `so_consulta`, do botão "Conferir no
+Omie": exige `pedido_id`, nunca chega ao `IncluirPedCompra` e alcança a recusa definitiva do portal; sem recompra responde
+`consulta_sem_recompra`. Banco: migration 20261224235500 (sem ela a RPC não existe e a pendência só continua aberta).
+
+`v1.24-recompra-rechecada` (2026-12-25): a trava da recompra rodava só no início do run, e a recompra podia nascer nos minutos até
+o envio (pedidos anteriores, espera do portal). `barrarRecomprado` roda de novo colada no envio ao portal e no claim que antecede o
+`IncluirPedCompra`; barrado ali, nada é criado e nenhuma pendência fica aberta. Sobra a janela entre essa pergunta e o efeito:
+instantes no Omie, mas dezenas de segundos no portal Sayerlack, cujo envio roda em background depois da pergunta. Resposta ganha `recompra_liberacao_falhou` (o Omie negou, a RPC deu erro), antes
+confundido com consulta sem resposta. "Conferir no Omie" sem desfecho não gera mais e-mail de problema. Sem migration.
+
+`v1.25-recompra-status-do-banco` (2026-12-25): as perguntas coladas no portal e no Omie pulavam o pedido lido como aprovado no
+início do run; se outro disparo o levasse a `falha_envio` no meio e o motor recomprasse, passava. Agora quem diz o status é o banco:
+uma pergunta a mais por pedido aprovado, e sem resposta não envia. Barrado no meio do run, o log mantém o canal real (portal,
+simulação), e o PO achado na consulta guarda quem liberou o mínimo. Sem migration.
+
+`v1.26-so-o-reservado-foi-enviado` (2026-12-26, achado do Codex no #4849): o 202 do portal valia como "envio iniciado" mesmo com a
+lista de reservados vazia (já em voo, ou recomprado depois da última pergunta). Agora só com o próprio id em `pedido_ids`; sem ele,
+a trava da recompra é refeita e o desfecho é `recomprado_em_outro_pedido` ou `nao_disparado`, sem gravar nada. O pré-claim perdido
+segue o mesmo caminho. Se outro disparo reservou primeiro, o envio está em curso: `aguardando_portal_sayerlack`, sem e-mail de problema
+e sem gravar (gravar renovava o relógio do watchdog). Funciona com a edge do portal nova ou anterior.
+
+`v1.27-disparo-nao-renova-o-relogio` (2026-12-27, revisão do #4870): "Disparar" num pedido com resultado incerto regravava
+`atualizado_em` e reiniciava os 15 min que "a fábrica não recebeu" espera. A linha segue registrando o motivo, sem o carimbo.
+A resposta ganhou `motivos_nao_disparados`, para a tela dizer por que não saiu, e
+`portal_requer_conciliacao`, que antes aparecia como "nada a disparar".
+
+`v1.28-fim-de-semana-so-sayerlack` (2026-12-27, pedido do founder): fora a Sayerlack, nenhum fornecedor atende no fim de semana. Pedido
+da OBEN de outro fornecedor não sai de sábado 0h a segunda 6h: `fim_de_semana`, sem gravar nada, em qualquer modo (o dry_run também cria PO real). Não há
+reenvio automático; quem dispara na segunda é o founder. Também somado em `nao_disparados`, para a tela anterior avisar.
+
+`v1.29-conferir-sem-recompra` (2026-12-29): o banco passou a segurar a compra do item enquanto o disparo está sem desfecho
+(`20261229170000`), então a falha deixou de ser recomprada e "Conferir no Omie" precisava valer sem recompra. `so_consulta` em
+`falha_envio` com `disparo_claim_em`: o Omie tem o PO ⇒ registra; nega ⇒ encerra a pendência (`disparo_encerrado_sem_po`); sem
+veredito ⇒ nada muda (`disparo_sem_desfecho`). Nunca chama `IncluirPedCompra`.
 ```
+
+Ainda na v1.29, da 3ª revisão do Codex (2026-12-30), antes do deploy:
+
+- **A conferência apagava o aviso ao fornecedor.** Gravava `resposta_canal` só pelo id. Um re-disparo concorrente que já tivesse registrado
+  o PO e avisado o fornecedor perdia essa prova, e a tela mandava avisar de novo. Agora grava só se `disparo_claim_em` ainda é o que ela leu;
+  zero linhas com o mesmo PO na releitura conta como registrado.
+- **"Re-disparar não duplica" era falso com o portal divergente.** Protocolo + `erro_retentavel` (ex.: depois de "Forçar reenvio") abria outro
+  envio à fábrica. Protocolo preenchido prova que ela já tem o pedido: a edge fecha o estado (`sucesso_portal`, condicional ao lido) e segue
+  só para o Omie. O drawer não oferece "Forçar reenvio" com protocolo.
+
+Da 4ª revisão, ainda antes do deploy:
+
+- **A guarda não pode depender de `disparo_claim_em`.** A primeira versão exigia protocolo E marca; a conferência limpa a marca no meio de um
+  re-disparo, e a porta reabria. Regra: a prova é o fato permanente (o protocolo), nunca a marca temporária que outro fluxo apaga.
+- **Releitura que falha não lança:** o tratamento de falha gravaria a linha e renovaria `atualizado_em`, o relógio do watchdog.
+- **A reconciliação por duplicata** tinha o mesmo defeito da conferência (apagava o aviso ao fornecedor) e ganhou a mesma condição. Só vale depois do claim deste run (5ª
+  revisão): erro anterior com "já cadastrado" no texto gravaria sem condição.
+- **Aprovado com disparo interrompido** segurava os itens sem aparecer na fila de atenção. Agora aparece depois de 15 min.

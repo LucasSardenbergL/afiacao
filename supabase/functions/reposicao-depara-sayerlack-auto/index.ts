@@ -27,6 +27,7 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { authorizeCronOrStaff, corsHeaders } from '../_shared/auth.ts';
+import { recusarHumanoNaoMaster } from '../_shared/gate-master.ts';
 import { fetchAll } from '../_shared/paginate.ts';
 import { sugerirMapeamentos, validarGabarito, PARSER_VERSION } from '../_shared/sayerlack-sku.ts';
 import { atenderSondaOptions } from '../_shared/sonda-cron.ts';
@@ -46,6 +47,9 @@ Deno.serve(async (req) => {
 
   const auth = await authorizeCronOrStaff(req);
   if (!auth.ok) return auth.response;
+  // Humano só master (lote 11 do scanner, 24/12/2026): nenhuma tela chama; o cron segue passando.
+  const recusa = await recusarHumanoNaoMaster(req, auth, 'gravar o de-para da Sayerlack');
+  if (recusa) return recusa;
 
   // ⚠️ SONDA DE VERSÃO — antes do createClient e de toda leitura, porque daqui pra frente a edge
   // grava de-para de fornecedor (o que torna o item visível ao motor de reposição).

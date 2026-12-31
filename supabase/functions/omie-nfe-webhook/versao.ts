@@ -27,7 +27,8 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 export const respostaSonda = criarRespostaSonda("omie-nfe-webhook");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.5-rpc-transacional";
+// v1.6: só anotações de tipo (erros do build-errors.log do Lovable). O JavaScript gerado do index.ts é idêntico ao da anterior.
+export const VERSAO = "v1.6-so-tipos";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

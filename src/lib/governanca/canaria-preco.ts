@@ -1,7 +1,7 @@
 // Canária comportamental do edge de preço — classificação do resultado.
 //
 // Contexto: o edge `analyze-unified-order` aceita `{canary:true}` (criado no #1089) e roda a MESMA
-// fronteira de saída do fluxo real (`montarRespostaAnalise`, via `canariaSemPreco` em saida-ia.ts)
+// fronteira de saída do fluxo real (`montarRespostaAnalise`, via `canariaSemPreco` em _shared/extracao-pedido-saida-ia.ts)
 // sobre uma fixture cujos itens TRAZEM preço, devolvendo {canary,contrato,precos_na_saida,itens_na_saida,ok}.
 // Como o deploy do Lovable pode REVERTER a edge silenciosamente (o repo fica certo, mas a edge servida
 // não), o widget de Governança chama essa canária e classifica a resposta aqui. É a Opção A da
@@ -32,10 +32,12 @@ export interface ResultadoCanaria {
 // VERSION MARKER da fatia (docs/agent/deploy.md §Canárias, ⚠️ #2). Exigir o VALOR é o que separa
 // "a edge respondeu" de "a edge é a versão que eu deployei": um deploy INTEGRALMENTE VELHO responde a
 // canária VELHA, e sem esta constante o card não teria como desempatar. Bump aqui E na edge
-// (`CONTRATO_CANARIA_PRECO` em supabase/functions/analyze-unified-order/saida-ia.ts), juntos.
+// (`CONTRATO_CANARIA_PRECO` em supabase/functions/_shared/extracao-pedido-saida-ia.ts), juntos.
 // v2 (PR 3.1, "IA honesta"): a lista fechada da saída ganhou `quantidade_inferida` e `descartados`. A v1
 // no ar cai em "canária de OUTRA fatia" — não precifica, mas é o bundle de antes do 3.1.
-const CONTRATO_ESPERADO = "ia-nao-precifica-v3";
+// v4 (F1.3 do agente de pedido): a medição mudou de arquivo (`_shared/`), sem mudar o que atesta. A v3 no ar
+// é o bundle de antes da extração do núcleo.
+const CONTRATO_ESPERADO = "ia-nao-precifica-v4";
 // O contrato da fatia ANTERIOR: no ar, significa que a edge servida ainda PRECIFICA (deploy pendente
 // ou revertido pelo Lovable). Nome próprio porque é o estado mais provável entre o Publish e o deploy.
 const CONTRATO_ANTERIOR = "praticado-vence-omie-v1";

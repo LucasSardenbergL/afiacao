@@ -12,9 +12,11 @@ import {
 } from '@/services/financeiroV2Service';
 import { triggerFinanceiroSync } from '@/services/financeiroService';
 import { supabase } from '@/integrations/supabase/client';
+import { useAuth } from '@/contexts/AuthContext';
 import { toast } from 'sonner';
 import { AuditTrailDrawer } from '@/components/financeiro/AuditTrailDrawer';
 import { parsePostgresFinanceiroError } from '@/lib/financeiro/error-handler';
+import { avisoMesesPulados, mensagemDeFechamento } from '@/lib/financeiro/mes-fechado';
 import { useNavigate, Link } from 'react-router-dom';
 import { useIcMatches } from '@/hooks/useIcMatches';
 import { estadoDeLeitura, naoConsegui } from '@/lib/leitura/estado-de-leitura';
@@ -24,6 +26,7 @@ import {
   Eye, RotateCcw, Plus, History, ShieldCheck, AlertTriangle,
   type LucideIcon,
 } from 'lucide-react';
+import { anosDoSeletor } from '@/lib/financeiro/anos-seletor';
 
 const mesesNome = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 
@@ -42,7 +45,11 @@ const statusConfig: Record<string, { label: string; color: string; icon: LucideI
   reaberto: { label: 'Reaberto', color: 'bg-status-error-bg text-status-error', icon: Unlock },
 };
 
+const avisarHistorico = () => toast.warning('A ação foi feita, mas não entrou no histórico', { description: 'O registro em Log falhou. A trilha em Audit continua gravada.' });
+
 const FinanceiroFechamento = () => {
+  // Só master fecha o mês (founder, 2026-12-27). Quem barra é a RLS; aqui a tela não oferece o que o banco recusaria.
+  const { isMaster } = useAuth();
   const navigate = useNavigate();
   const [company, setCompany] = useState<Company | 'all'>('all');
   const [ano, setAno] = useState(new Date().getFullYear());
@@ -94,9 +101,11 @@ const FinanceiroFechamento = () => {
     setActing(true);
     try {
       // First recalculate DRE for this month
-      await triggerFinanceiroSync('calcular_dre', [co], { ano, meses: [mes] });
-      await criarFechamento(co, ano, mes);
+      const aviso = avisoMesesPulados(await triggerFinanceiroSync('calcular_dre', [co], { ano, meses: [mes] }));
+      const { historicoGravado } = await criarFechamento(co, ano, mes);
       toast.success(`Fechamento ${mesesNome[mes - 1]}/${ano} criado para ${COMPANIES[co].shortName}`);
+      if (aviso) toast.warning('O DRE deste mês não foi recalculado', { description: aviso });
+      if (!historicoGravado) avisarHistorico();
       await load();
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Erro desconhecido';
@@ -120,16 +129,16 @@ const FinanceiroFechamento = () => {
     }
     setActing(true);
     try {
-      await atualizarFechamento(id, acao, detalhes);
+      const { historicoGravado } = await atualizarFechamento(id, acao, detalhes);
       toast.success(`Ação "${acao}" executada com sucesso`);
+      if (!historicoGravado) avisarHistorico();
       await load();
     } catch (e) {
       const parsed = parsePostgresFinanceiroError(e);
       if (parsed.kind === 'mapping_incomplete') {
         setMappingPendentes(parsed.pendentes);
       } else {
-        const message = e instanceof Error ? e.message : 'Erro desconhecido';
-        toast.error('Erro', { description: message });
+        toast.error('Erro', { description: mensagemDeFechamento(e) });
       }
     } finally {
       setActing(false);
@@ -180,6 +189,9 @@ const FinanceiroFechamento = () => {
           <p className="text-sm text-muted-foreground mt-1">
             Controle de fechamento com aprovação, versionamento e audit trail
           </p>
+          {!isMaster && (
+            <p className="text-xs text-muted-foreground mt-1">Só o master pode iniciar, fechar, aprovar ou reabrir um mês.</p>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <Select value={String(ano)} onValueChange={v => setAno(Number(v))}>
@@ -187,7 +199,7 @@ const FinanceiroFechamento = () => {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {[2024, 2025, 2026].map(y => (
+              {anosDoSeletor(2024).map(y => (
                 <SelectItem key={y} value={String(y)}>{y}</SelectItem>
               ))}
             </SelectContent>
@@ -227,7 +239,11 @@ const FinanceiroFechamento = () => {
                   const fech = coFechamentos
                     .filter(f => f.mes === mes)
                     .sort((a, b) => b.versao - a.versao)[0];
-                  const cfg = fech ? statusConfig[fech.status] : null;
+                  // Fechado sem aprovação ainda muda: só o aprovado trava (fin_mes_travado_por), então o rótulo não pode dizer "Fechado".
+                  const aguardaAprovacao = fech?.status === 'fechado' && !fech.aprovado_em;
+                  const cfg = !fech ? null : aguardaAprovacao
+                    ? { label: 'Aguardando aprovação', color: statusConfig.em_revisao.color, icon: Clock }
+                    : statusConfig[fech.status];
                   const Icon = cfg?.icon || Clock;
                   const isFuture = ano > new Date().getFullYear() ||
                     (ano === new Date().getFullYear() && mes > new Date().getMonth() + 1);
@@ -237,7 +253,7 @@ const FinanceiroFechamento = () => {
                       key={mes}
                       className={`p-3 rounded-lg border text-center space-y-2 ${
                         isFuture ? 'opacity-40' : ''
-                      } ${fech?.status === 'fechado' ? 'border-status-success/40 bg-status-success-bg/30' : ''}`}
+                      } ${fech?.status === 'fechado' && !aguardaAprovacao ? 'border-status-success/40 bg-status-success-bg/30' : ''}`}
                     >
                       <p className="text-xs font-medium">{mesesNome[mes - 1].slice(0, 3)}</p>
                       {ehProvisorio(co, mes) && (
@@ -254,25 +270,25 @@ const FinanceiroFechamento = () => {
                             <p className="text-[10px] text-muted-foreground">v{fech.versao}</p>
                           )}
                           <div className="flex flex-col gap-1">
-                            {fech.status === 'aberto' && (
+                            {isMaster && (fech.status === 'aberto' || fech.status === 'reaberto') && (
                               <Button size="sm" variant="outline" className="text-[10px] h-6"
                                 onClick={() => handleAcao(fech.id, 'revisar')} disabled={acting}>
                                 <Eye className="w-3 h-3 mr-1" /> Revisar
                               </Button>
                             )}
-                            {fech.status === 'em_revisao' && (
+                            {isMaster && fech.status === 'em_revisao' && (
                               <Button size="sm" variant="outline" className="text-[10px] h-6"
                                 onClick={() => handleAcao(fech.id, 'fechar')} disabled={acting}>
                                 <Lock className="w-3 h-3 mr-1" /> Fechar
                               </Button>
                             )}
-                            {fech.status === 'fechado' && !fech.aprovado_por && (
+                            {isMaster && aguardaAprovacao && (
                               <Button size="sm" variant="outline" className="text-[10px] h-6"
                                 onClick={() => handleAcao(fech.id, 'aprovar')} disabled={acting}>
                                 <ShieldCheck className="w-3 h-3 mr-1" /> Aprovar
                               </Button>
                             )}
-                            {fech.status === 'fechado' && (
+                            {isMaster && fech.status === 'fechado' && (
                               <Button size="sm" variant="ghost" className="text-[10px] h-6 text-status-error"
                                 onClick={() => {
                                   if (motivoReabertura || confirm('Confirma reabertura?')) {
@@ -299,6 +315,8 @@ const FinanceiroFechamento = () => {
                             </Button>
                           </div>
                         </>
+                      ) : !isFuture && !isMaster ? (
+                        <span className="text-[10px] text-muted-foreground">Não iniciado</span>
                       ) : !isFuture ? (
                         <Button size="sm" variant="outline" className="text-[10px] h-6"
                           onClick={() => handleCriar(co, mes)} disabled={acting}>

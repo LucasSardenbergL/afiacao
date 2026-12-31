@@ -344,7 +344,7 @@ async function syncMetadadosAccount(
           inativo_omie: p.inativo,
           // Controle de lote (pré-requisito K5): ausente ⇒ null, nunca 'N'/0. Mesmo helper no
           // outro escritor agendado (sync-reprocess/products-lote.ts) — o upsert é destrutivo.
-          ...lerLoteCadastro(p),
+          ...lerLoteCadastro(p as Parameters<typeof lerLoteCadastro>[0]),
         },
         updated_at: new Date().toISOString(),
       };

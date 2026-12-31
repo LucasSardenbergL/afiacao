@@ -129,6 +129,8 @@ export interface EntradaPublicacao {
     membrosErro?: string | null;
     /** TODOS os membros de grupo NÃO habilitados, da leitura da equivalência; ausente = a leitura falhou. */
     membrosGrupo?: ReadonlySet<string>;
+    /** Os HABILITADOS que são de grupo (mesma leitura): o ausente do físico com PO aberto também precisa do par. */
+    habilitadosDoGrupo?: ReadonlySet<string>;
     paginas: number;
     faseMs: number;
   };
@@ -533,6 +535,23 @@ export async function concluirRun(ops: OpsPublicacao, e: EntradaPublicacao): Pro
     fonte_sync: FONTE_SEM_POSICAO,
     estoque_pendente_entrada: pm.get(codigo) ?? 0,
   }));
+  // v1.13 — o HABILITADO de grupo ausente do físico: sai de `membrosGrupo` por ser habilitado e do lote principal por não
+  // ter físico, então o pendente LIDO dele se perdia e o grupo recomprava (Codex retroativo do #4847). Mesmo par e mesma
+  // marca de dono; a inativação acima segue valendo. A linha de outra origem continua intocada.
+  if (grupo !== undefined) {
+    for (const codigo of e.fisico.habilitadosDoGrupo ?? []) {
+      if (e.fisico.encontrados.has(codigo)) continue;
+      linhasAusentes.push({
+        empresa: e.empresa,
+        sku_codigo_omie: codigo,
+        estoque_fisico: 0,
+        estoque_disponivel: 0,
+        ultima_sincronizacao: inicioColetaIso,
+        fonte_sync: FONTE_SEM_POSICAO,
+        estoque_pendente_entrada: pend.pendente.get(codigo) ?? 0,
+      });
+    }
+  }
   const ra = await reconciliarAusentes(ops, e, linhasAusentes, inicioColetaIso);
 
   // A observação conta o que o motor contou (habilitados ∪ membros com par ∪ ausentes CONFIRMADOS); o pendente só vale

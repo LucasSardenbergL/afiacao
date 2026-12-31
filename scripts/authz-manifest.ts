@@ -301,6 +301,23 @@ export const AUTHZ_MANIFEST: Record<string, AuthzEntry> = {
     requiredGate: { anyOf: [{ call: 'cap_compras_ler' }] },
     motivo: 'aprova pedido de compra e sela os itens (money-path); DEFINER desde a M1 do selo, gate private.cap_compras_ler',
   },
+  // 2026-12-27 — a aprovação que a tela chama. DEFINER porque aposenta o preço de condição vencida antes de comparar
+  // (`reposicao_aposentar_preco_portal`, fechada para `authenticated`); o gate vem antes de qualquer leitura.
+  'public.aprovar_pedido_conferido': {
+    sensitive: true,
+    requiredGate: { anyOf: [{ call: 'cap_compras_ler' }] },
+    motivo: 'confere os itens vistos na tela e aprova o pedido de compra (money-path); gate private.cap_compras_ler',
+  },
+  'public.aprovar_pedido_com_condicao': {
+    sensitive: true,
+    requiredGate: { anyOf: [{ call: 'cap_compras_ler' }] },
+    motivo: 'confere a condição de pagamento com o pedido travado e delega a aprovar_pedido_conferido (money-path); gate private.cap_compras_ler',
+  },
+  'public.aprovar_pedido_do_lote': {
+    sensitive: true,
+    requiredGate: { anyOf: [{ call: 'cap_compras_ler' }] },
+    motivo: 'recusa guardrail com o pedido travado e delega a aprovar_pedido_com_condicao (money-path); gate private.cap_compras_ler',
+  },
   // 2026-09-06 — as duas primitivas do SELO DE APROVAÇÃO do pedido Sayerlack
   // (migration 20260906170000, spec docs/superpowers/specs/2026-09-05-selo-aprovacao-…).
   // SECDEF por DESENHO, não por conveniência: como INVOKER, um aprovador sem SELECT em
@@ -665,6 +682,7 @@ export const ACKNOWLEDGED_SENSITIVE = new Set<string>([
   'public.sayerlack__resolver_incidente_por_encerrado', // fecha incidente po_no_app cujo PO está na publicação de encerrados fresca+habilitada (resolucao encerrado_omie) — só pelos 2 triggers abaixo; REVOKE PUBLIC/anon/authenticated (20261220161500)
   'public.sayerlack__incidente_fecha_pela_publicacao', // trigger (RETURNS trigger) na publicação de encerrados: chama o resolvedor, fail-open; REVOKE PUBLIC/anon/authenticated (20261220161500)
   'public.sayerlack__incidente_fecha_na_abertura', // trigger (RETURNS trigger) na abertura do incidente: PO já encerrado fecha na hora, fail-open; REVOKE PUBLIC/anon/authenticated (20261220161500)
+  'public.reposicao__condicao_padrao_do_fornecedor', // trigger (RETURNS trigger) no INSERT do pedido sugerido: lê fornecedor_nome para aplicar a condição padrão; REVOKE PUBLIC/anon/authenticated, medido em prod em 2026-12-27 (20261227200000)
   'public.sayerlack__incidente_pelo_espelho', // trigger da 5.4 no espelho (RETURNS trigger): PO que aparece depois de um encerramento da 5.3 vira incidente; fail-open para o sync; REVOKE PUBLIC/anon/authenticated (20261110120000)
   'public.sayerlack_cobertura_situacao_portal', // cobertura da 5.4 (pedidos com PO não faturado) — edge `sayerlack-varrer-pedidos-portal` e o compute do data_health, service_role; REVOKE PUBLIC/anon/authenticated (20261110120000)
   // Observação do conjunto aberto (PR0 da baixa de PO, migration 20261005131331): lê
@@ -765,6 +783,15 @@ export const ACKNOWLEDGED_SENSITIVE = new Set<string>([
   // db/test-reposicao-ruptura-sensor.sh; medido em prod 2026-10-31 (psql-ro): anon/authenticated/
   // service_role/public = false, owner postgres. Se um dia ganhar GRANT, PRECISA de gate.
   'public._reposicao_ruptura_saldo_oben',
+  // Preço do portal para item sem preço: só a edge `sayerlack-captura-precos` (service_role), o gatilho do INSERT do item
+  // e o cron (owner) chamam. Sem GRANT a anon/authenticated: a postcondição da migration aborta se houver, e
+  // db/test-preco-portal-item-sem-preco.sh prova a recusa 42501. Fecho: 20261226233000_preco_portal_item_sem_preco.sql.
+  'public.reposicao_aplicar_preco_portal',
+  // Tira de pedido pendente o preço lido em condição que mudou. Só o gatilho da leitura e `aprovar_pedido_conferido` a chamam:
+  // `REVOKE ALL ... FROM PUBLIC, anon, authenticated` na 20261227233000, com sabotagem `acl_aposenta` na prova.
+  'public.reposicao_aposentar_preco_portal',
+  // Reserva do rascunho do portal: só a mesma edge, com o mesmo fecho.
+  'public.reposicao_captura_portal_reservar',
 ]);
 
 /**
@@ -794,6 +821,9 @@ export const ACKNOWLEDGED_SENSITIVE = new Set<string>([
  * cada linha diz quem chama.
  */
 export const ACL_ONLY_INTERNAL = new Set<string>([
+  // Encerra a pendência de disparo com a negativa do Omie — só a edge `disparar-pedidos-aprovados` (service_role). INVOKER de
+  // propósito: escreve com o privilégio do chamador. Fecho: 20261224235500_reposicao_falha_recomprada_saidas.sql.
+  'public.reposicao_encerrar_disparo_sem_po',
   // Helper puro do custo canônico (cost_final → cost_price, finito e > 0, senão NULL). Não lê
   // tabela: recebe dois numerics do próprio chamador e devolve um deles — não revela custo que o
   // chamador já não tenha. Fechada por SUPERFÍCIE MÍNIMA, não por sensibilidade de capacidade.
@@ -841,6 +871,30 @@ export const ACL_ONLY_INTERNAL = new Set<string>([
   // morreriam no SELECT de ipi_aliquota_ncm (REVOKE ALL + RLS sem policy) — o REVOKE do EXECUTE é a 2ª tranca,
   // e cada camada é falsificada sozinha em db/test-sayerlack-ipi-po.sh. Fecho: 20261006120000_preco_exato_po_sayerlack_ipi.sql.
   'public.sayerlack_ipi_itens',
+  // Gravam sob a RLS de quem chama; se virarem SECDEF, a RLS some e o alarme daqui tem de tocar.
+  // Fecho do `anon`: 20261227180000_seg_funcoes_que_gravam_sem_anonimo.sql.
+  'public.aplicar_promocoes_no_ciclo',
+  'public.atualizar_campanha_datas_corte',
+  'public.atualizar_classificacao_skus',
+  'public.atualizar_descricao_sku_parametros',
+  'public.atualizar_estados_eventos_comerciais',
+  'public.atualizar_parametros_numericos_skus',
+  'public.ciclo_oportunidade_do_dia',
+  'public.classificar_sayerlack_grupo_default',
+  'public.detectar_outliers_empresa',
+  'public.expandir_promocao_item',
+  'public.fin_refresh_analise_dimensoes',
+  'public.gerar_pedidos_oportunidade_ciclo',
+  'public.gerar_pedidos_sugeridos_ciclo',
+  'public.marcar_alerta_notificado',
+  'public.preencher_parametros_faltantes_skus',
+  'public.processar_alertas_pendentes_notificacao',
+  'public.registrar_aumento_via_vision',
+  'public.registrar_polling_resultado',
+  'public.registrar_substituicao_sku',
+  'public.rodar_bateria_simulacao',
+  'public.simular_formula_estoque',
+  'public.validar_sku_para_aplicacao',
 ]);
 
 /** chave de lookup a partir de schema+name (case-insensitive, sem assinatura) */

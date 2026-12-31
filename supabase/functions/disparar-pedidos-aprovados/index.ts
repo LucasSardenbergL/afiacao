@@ -9,8 +9,9 @@ import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { chamarOmie } from "../_shared/omie-cliente.ts";
 import { hojeSP } from "../_shared/hoje-sp.ts";
 import { colunasRecebimentoCalendario, previsaoComCalendario } from "./previsao.ts";
-import { abririaEnvioNovoAoPortal, ehRecusaDefinitivaPortal, MENSAGEM_PORTAL_FECHADO, mensagemRecusaDefinitiva, portalSayerlackFechado } from "./janela-portal.ts";
-import { lerRecompra, mensagemRecomprado } from "./falha-recomprada.ts";
+import { abririaEnvioNovoAoPortal, ehRecusaDefinitivaPortal, MENSAGEM_FIM_DE_SEMANA, MENSAGEM_PORTAL_FECHADO, mensagemRecusaDefinitiva, outrosFornecedoresFechados, portalSayerlackFechado } from "./janela-portal.ts";
+import { classificarConsultaPo } from "./consulta-po.ts";
+import { lerRecompra, listarPedidos, mensagemRecomprado, type VereditoRecompra } from "./falha-recomprada.ts";
 import { montarProdutosIncluir } from "./produto-po.ts";
 import { esperaPermitidaMs } from "./espera-split.ts";
 import { montarObservacaoPo, transportadoraDosItensBrutos } from "./transportadora-portal.ts";
@@ -130,6 +131,8 @@ interface OmieClienteCadastro {
 
 interface PortalAsyncResponseBody {
   accepted?: boolean;
+  /** Quem a edge do portal RESERVOU neste pedido; ausente ou sem o id = nada foi enviado. */
+  pedido_ids?: unknown;
   [key: string]: unknown;
 }
 
@@ -310,6 +313,16 @@ interface ProcessResult {
   gate_minimo?: boolean;
   // Pedidos mais novos com os mesmos SKUs (trava da compra em dobro, ver ./falha-recomprada.ts).
   pedidos_novos?: number[];
+  // Recomprado E com disparo anterior sem desfecho: só consultou o Omie, nunca criou PO.
+  recompra_com_disparo_pendente?: boolean;
+  // Idem, e o Omie NEGOU o PO: falta só o prazo para a pendência poder ser encerrada.
+  recompra_aguarda_prazo?: boolean;
+  // Idem, o Omie NEGOU o PO, mas a RPC que encerra a pendência deu erro.
+  recompra_liberacao_falhou?: boolean;
+  // v1.29: disparo anterior sem desfecho e item NÃO recomprado: o "Conferir no Omie" só consultou, e a pendência segue aberta.
+  disparo_sem_desfecho?: boolean;
+  // Pedido veio do "Conferir no Omie": quem clicou já lê o desfecho na tela (ver email-politica.ts).
+  so_consulta?: boolean;
   // Desfecho benigno explicado (ex.: portal Sayerlack fora do ar no fim de semana).
   aviso?: string;
 }
@@ -438,6 +451,8 @@ type PortalDispatchResult =
   | { state: "queued"; accepted: boolean }
   | { state: "needs_reconciliation"; status: string }
   | { state: "portal_fechado" }
+  | { state: "em_voo" }
+  | { state: "nao_reservado" }
   | { state: "recusa_definitiva"; erro: string | null };
 
 function isSayerlackOben(pedido: PedidoRow): boolean {
@@ -620,11 +635,17 @@ async function iniciarEnvioPortalSayerlack(
   pedidoId: number,
 ): Promise<PortalDispatchResult> {
   // Já enviado em execução anterior?
-  const { data: pre } = await db
+  const { data: pre, error: preErr } = await db
     .from("pedido_compra_sugerido")
     .select("status_envio_portal, portal_protocolo, portal_erro")
     .eq("id", pedidoId)
     .maybeSingle();
+  // Sem a linha não se sabe se a fábrica já tem o pedido: não envia.
+  // E não lança: o tratamento de falha gravaria a linha e renovaria `atualizado_em`, o relógio do watchdog.
+  if (preErr || !pre) {
+    console.warn(`[disparar-pedidos] Pedido ${pedidoId}: não reli antes do portal (${preErr?.message ?? "linha ausente"}) — nada enviado`);
+    return { state: "nao_reservado" };
+  }
   const statusPortalAtual: string = pre?.status_envio_portal ?? "";
   if (
     (statusPortalAtual === "enviado_portal" || statusPortalAtual === "sucesso_portal") &&
@@ -661,7 +682,28 @@ async function iniciarEnvioPortalSayerlack(
   // cobre o Browserless; aqui evitamos tocar a coluna de um envio concorrente.
   if (statusPortalAtual === "enviando_portal") {
     console.warn(`[disparar-pedidos] Pedido ${pedidoId}: já enviando_portal — não re-enfileirado`);
-    return { state: "queued", accepted: true };
+    return { state: "em_voo" };
+  }
+
+  // Protocolo preenchido: a fábrica JÁ tem o pedido, com qualquer estado do portal (ele diverge, ex.: "Forçar reenvio"), e enviar de
+  // novo seria outra encomenda. NÃO depende de `disparo_claim_em`: a conferência no Omie limpa essa marca no meio de um re-disparo.
+  // Fecha o estado, senão o reenvio automático mandaria mais tarde, e segue só para o Omie, onde o claim recusa o já disparado e o
+  // cancelado no portal. Condicional: se outro mexeu no meio, não envia nem registra.
+  if (pre.portal_protocolo) {
+    const fecho = db.from("pedido_compra_sugerido")
+      .update({ status_envio_portal: "sucesso_portal", portal_erro: null, portal_proximo_retry_em: null })
+      .eq("id", pedidoId)
+      .eq("portal_protocolo", pre.portal_protocolo);
+    const { data: fechou, error: fechoErr } = await (pre.status_envio_portal == null
+      ? fecho.is("status_envio_portal", null)
+      : fecho.eq("status_envio_portal", pre.status_envio_portal)
+    ).select("id");
+    if (fechoErr || (fechou?.length ?? 0) === 0) {
+      console.warn(`[disparar-pedidos] Pedido ${pedidoId}: protocolo ${pre.portal_protocolo} com estado '${statusPortalAtual}' não fechado (${fechoErr?.message ?? "a linha mudou"}) — nada enviado`);
+      return { state: "nao_reservado" };
+    }
+    console.warn(`[disparar-pedidos] Pedido ${pedidoId}: estado '${statusPortalAtual}' com protocolo ${pre.portal_protocolo} — não reenviado à fábrica, só registro no Omie`);
+    return { state: "already_sent", protocolo: String(pre.portal_protocolo) };
   }
 
   // Portal fora do ar (sábado 12h → segunda 6h, SP): não toca na linha — nem pré-claim, nem
@@ -688,7 +730,7 @@ async function iniciarEnvioPortalSayerlack(
   }
   if (!claimed) {
     console.warn(`[disparar-pedidos] Pedido ${pedidoId}: pré-claim do portal perdido (concorrência/estado) — não re-enfileirado`);
-    return { state: "queued", accepted: true };
+    return { state: "nao_reservado" };
   }
 
   const SUPA_URL = Deno.env.get("SUPABASE_URL")!;
@@ -724,6 +766,12 @@ async function iniciarEnvioPortalSayerlack(
     throw new Error(
       `Portal Sayerlack não aceitou processamento assíncrono (${resp.status}): ${JSON.stringify(body).slice(0, 300)}`,
     );
+  }
+
+  // 202 não basta: a reserva recusa quem já está em voo ou foi recomprado depois da última pergunta, e responde 202 com a lista vazia.
+  if (!Array.isArray(body.pedido_ids) || !body.pedido_ids.some((id) => Number(id) === pedidoId)) {
+    console.warn(`[disparar-pedidos] Pedido ${pedidoId}: o portal não reservou o pedido, nada foi enviado por este run`);
+    return { state: "nao_reservado" };
   }
 
   console.log(`[disparar-pedidos] Pedido ${pedidoId}: portal aceito em background`);
@@ -945,6 +993,10 @@ async function reivindicarDisparo(
  * Nunca chama IncluirPedCompra.
  * 5.2 (revisão 2, fatia 1): o mesmo vale para o pedido ALTERADO no portal (divergência portal × app aberta) com
  * pendência: repetir o IncluirPedCompra mandaria ao Omie o pedido antigo — só consulta, com a mesma régua.
+ * v1.22: idem para o pedido em falha_envio RECOMPRADO em outro mais novo, de qualquer fornecedor.
+ * v1.23: só no recomprado, se o Omie NEGA este AFI-<id>, a RPC `reposicao_encerrar_disparo_sem_po` fecha a pendência (é ela que
+ * exige que nenhuma execução possa estar em voo) e o cancelamento passa a ser aceito. Consulta sem veredito continua sem mudar nada.
+ * v1.29: idem para a falha sem desfecho que NÃO foi recomprada ("Conferir no Omie"): o banco segura a compra do item até aqui.
  */
 async function conciliarCanceladoNoPortalPorConsulta(
   db: SupabaseClient,
@@ -954,9 +1006,12 @@ async function conciliarCanceladoNoPortalPorConsulta(
   result: ProcessResult,
   overrideTag: Record<string, unknown>,
   pendenteDesde: string | null,
-  causa: "cancelado_no_portal" | "alterado_no_portal" = "cancelado_no_portal",
+  causa: "cancelado_no_portal" | "alterado_no_portal" | "recomprado" | "sem_desfecho" = "cancelado_no_portal",
 ): Promise<ProcessResult> {
-  const oQue = causa === "alterado_no_portal" ? "alterado no portal Sayerlack (divergência com o app)" : "cancelado no portal Sayerlack";
+  const oQue = causa === "recomprado"
+    ? `já recomprado (${listarPedidos(result.pedidos_novos ?? [])})`
+    : causa === "sem_desfecho" ? "em falha"
+    : causa === "alterado_no_portal" ? "alterado no portal Sayerlack (divergência com o app)" : "cancelado no portal Sayerlack";
   const base = `pedido ${oQue} com pendência de disparo aberta desde ${pendenteDesde ?? "?"}`;
   if (modo !== "producao") {
     result.status_final = "nao_disparado";
@@ -965,12 +1020,53 @@ async function conciliarCanceladoNoPortalPorConsulta(
   }
   let existente: { id: string; numero: string } | null = null;
   let consultaErro: string | null = null;
+  let negativa: string | null = null;
   try {
-    existente = extrairPedidoOmie(
-      await chamadaOmie(OMIE_PEDIDO_COMPRA_URL, "ConsultarPedCompra", { cCodIntPed: `AFI-${pedidoId}` }, creds),
-    );
+    if (causa === "recomprado" || causa === "sem_desfecho") {
+      const codigo = `AFI-${pedidoId}`;
+      const c = classificarConsultaPo(
+        await chamarOmie(
+          { url: OMIE_PEDIDO_COMPRA_URL, metodo: "ConsultarPedCompra", param: { cCodIntPed: codigo }, credenciais: { appKey: creds.app_key, appSecret: creds.app_secret } },
+          { conta: "compras", maxTentativas: 1 },
+        ),
+        null,
+        codigo,
+      );
+      if (c.tipo === "existe") existente = { id: c.id, numero: c.numero };
+      else if (c.tipo === "ausente") negativa = c.fault;
+      else consultaErro = c.detalhe;
+    } else {
+      existente = extrairPedidoOmie(
+        await chamadaOmie(OMIE_PEDIDO_COMPRA_URL, "ConsultarPedCompra", { cCodIntPed: `AFI-${pedidoId}` }, creds),
+      );
+    }
   } catch (e) {
     consultaErro = mensagemDeErro(e) ?? "erro sem mensagem";
+  }
+  if (negativa) {
+    const { data: encerrou, error: encErr } = await db.rpc("reposicao_encerrar_disparo_sem_po", {
+      p_pedido_id: pedidoId, p_pendente_desde: pendenteDesde, p_fault: negativa,
+    });
+    if (!encErr && encerrou === true && causa === "sem_desfecho") {
+      result.status_final = "disparo_encerrado_sem_po";
+      result.disparo_sem_desfecho = false;
+      result.aviso = `${base}: o Omie negou o PO (${negativa}) e a pendência foi encerrada. Nada foi criado; o item volta a poder ser comprado.`;
+      return result;
+    }
+    if (!encErr && encerrou === true) {
+      result.status_final = "recomprado_em_outro_pedido";
+      result.recompra_com_disparo_pendente = false;
+      result.aviso = `${base}: o Omie negou o PO (${negativa}) e a pendência foi encerrada. Nada foi criado; cancele este pedido.`;
+      return result;
+    }
+    const recusou = !encErr && encerrou === false;
+    if (recusou) result.recompra_aguarda_prazo = true;
+    else result.recompra_liberacao_falhou = true;
+    result.status_final = "nao_disparado";
+    result.erro = `${base}: o Omie negou o PO (${negativa}), mas a pendência não foi encerrada (${
+      recusou ? "houve atividade nos últimos 15 minutos ou o pedido mudou" : mensagemDeErro(encErr) ?? "resposta sem veredito"
+    }). Confira de novo em 15 minutos.`;
+    return result;
   }
   if (!existente) {
     result.status_final = "nao_disparado";
@@ -998,6 +1094,9 @@ async function conciliarCanceladoNoPortalPorConsulta(
       atualizado_em: new Date().toISOString(),
     },
     existente.id,
+    // Só sobre a pendência LIDA: enquanto a consulta andava, um re-disparo pode ter registrado este mesmo PO e avisado o
+    // fornecedor. Gravar por cima apagaria a prova do aviso, e a tela mandaria avisar outra vez.
+    pendenteDesde,
   );
   result.omie_id = existente.id;
   result.omie_numero = existente.numero;
@@ -1008,7 +1107,13 @@ async function conciliarCanceladoNoPortalPorConsulta(
     return result;
   }
   result.status_final = "disparado";
-  result.erro = causa === "alterado_no_portal"
+  result.disparo_sem_desfecho = false;
+  result.erro = causa === "recomprado"
+    ? `ATENÇÃO: o PO ${existente.numero || existente.id} já existia no Omie e foi registrado agora, mas os itens também estão ` +
+      `no pedido ${listarPedidos(result.pedidos_novos ?? [])} — os dois juntos são compra em dobro: cancele ou ajuste um deles.`
+    : causa === "sem_desfecho"
+    ? undefined
+    : causa === "alterado_no_portal"
     ? `ATENÇÃO: o PO ${existente.numero || existente.id} existe no Omie com o pedido ANTIGO do app, mas o pedido foi ` +
       `ALTERADO no portal Sayerlack — confira com o fornecedor e ajuste o PO.`
     : `ATENÇÃO: o PO ${existente.numero || existente.id} existe no Omie, mas o pedido está CANCELADO no portal ` +
@@ -1031,7 +1136,8 @@ async function conciliarCanceladoNoPortalPorConsulta(
  *    que gravaria `falha_envio` por cima de uma compra que existe. Este helper NUNCA lança: ele
  *    releva a dúvida relendo a linha e devolve o veredito para o chamador decidir.
  *
- * O `WHERE` é só `id` (incondicional), e isso é desenho: os identificadores do Omie são fato
+ * O `WHERE` de quem CRIOU o PO é só `id` (incondicional), e isso é desenho (quem só consultou passa `soSeClaimFor`: zero linhas
+ * com o mesmo PO já gravado conta como registrado, sem tocar no que o outro gravou): os identificadores do Omie são fato
  * consumado e têm de entrar mesmo que algo tenha mudado. O claim é limpo aqui — e SÓ aqui — porque
  * é este o ponto em que a compra passa a estar registrada e o próprio `status` já veta cancelamento.
  */
@@ -1040,14 +1146,12 @@ async function persistirDesfechoDoOmie(
   pedidoId: number,
   campos: Record<string, unknown>,
   omieId: string,
+  soSeClaimFor: string | null = null,
 ): Promise<{ persistido: boolean; detalhe: string }> {
   const patch = { ...campos, disparo_claim_em: null, disparo_claim_por: null };
   try {
-    const { data, error } = await db
-      .from("pedido_compra_sugerido")
-      .update(patch)
-      .eq("id", pedidoId)
-      .select("id");
+    const gravacao = db.from("pedido_compra_sugerido").update(patch).eq("id", pedidoId);
+    const { data, error } = await (soSeClaimFor === null ? gravacao : gravacao.eq("disparo_claim_em", soSeClaimFor)).select("id");
     if (!error && (data?.length ?? 0) > 0) return { persistido: true, detalhe: "ok" };
 
     const motivo = error
@@ -1072,6 +1176,82 @@ async function persistirDesfechoDoOmie(
       detalhe: `exceção na persistência (${mensagemDeErro(e) ?? "sem mensagem"})`,
     };
   }
+}
+
+/**
+ * v1.29: "Conferir no Omie" de pedido em falha_envio que NÃO foi recomprado. `null` = não há disparo sem desfecho.
+ * Só consulta. Releitura que falha não consulta nem encerra.
+ */
+async function conferirSemDesfecho(db: SupabaseClient, p: PedidoRow, modo: "dry_run" | "producao"): Promise<ProcessResult | null> {
+  const base: ProcessResult = {
+    pedido_id: p.id, fornecedor: p.fornecedor_nome, valor: p.valor_total, canal: p.canal_pedido ?? "—", status_final: "",
+    so_consulta: true,
+  };
+  const { data: pend, error } = await db
+    .from("pedido_compra_sugerido").select("disparo_claim_em").eq("id", p.id).maybeSingle();
+  if (error || !pend) {
+    return { ...base, status_final: "nao_disparado", erro: `Não consultado: não reli o pedido (${error?.message ?? "linha ausente"}).` };
+  }
+  if (!pend.disparo_claim_em) return null;
+  return await conciliarCanceladoNoPortalPorConsulta(
+    db, p.id, modo, getOmieCreds(p.empresa), { ...base, disparo_sem_desfecho: true },
+    p.override_minimo ? { override_minimo: true, override_minimo_por: p.override_minimo_por ?? null } : {},
+    String(pend.disparo_claim_em), "sem_desfecho",
+  );
+}
+
+/**
+ * Trava da compra em dobro: pedido em falha_envio cujos itens já estão em pedido mais novo não volta a ser enviado.
+ * `null` = pode seguir. Fail-CLOSED: sem resposta clara do banco, não envia.
+ * v1.24: roda no início do run e de novo colada em cada efeito irreversível que o run alcança (envio ao portal, IncluirPedCompra).
+ * Entre a primeira e o efeito cabem minutos (pedidos anteriores do run, espera do portal), e a recompra pode nascer ali.
+ * v1.25: quem sabe se o pedido ainda é falha_envio é o BANCO (a RPC só bloqueia nesse status). `p.status` é do início do run:
+ * outro disparo do mesmo pedido pode tê-lo levado a falha_envio depois. O atalho por ele fica só no laço inicial, onde é fresco.
+ * O que sobra: o envio ao portal roda em background por dezenas de segundos depois da pergunta, e lá ninguém pergunta de novo.
+ * Pedido que o portal já aceitou volta livre da RPC, de propósito: a compra já existe na fábrica e o PO tem de ser criado.
+ */
+async function barrarRecomprado(
+  db: SupabaseClient,
+  p: PedidoRow,
+  modo: "dry_run" | "producao",
+  parcial: Partial<ProcessResult> = {},
+): Promise<ProcessResult | null> {
+  const base = {
+    ...parcial, pedido_id: p.id, fornecedor: p.fornecedor_nome, valor: p.valor_total,
+    canal: parcial.canal ?? p.canal_pedido ?? "—",
+  };
+  const { data: linhas, error: recErr } = await db.rpc("reposicao_falha_recomprada", { p_pedido_ids: [p.id] });
+  let v: VereditoRecompra = recErr
+    ? { tipo: "nao_conferido", motivo: mensagemDeErro(recErr) ?? "sem mensagem" }
+    : lerRecompra(p.id, linhas);
+  if (v.tipo === "livre") return null;
+  if (v.tipo === "recomprado") {
+    // Disparo anterior sem desfecho: o Omie pode já ter este PO. Só CONSULTA — achou, registra; não achou, não cria.
+    const { data: pend, error: pendErr } = await db
+      .from("pedido_compra_sugerido").select("disparo_claim_em").eq("id", p.id).maybeSingle();
+    if (pendErr || !pend) {
+      v = { tipo: "nao_conferido", motivo: `não reli o pedido: ${pendErr?.message ?? "linha ausente"}` };
+    } else if (pend.disparo_claim_em) {
+      const r = await conciliarCanceladoNoPortalPorConsulta(
+        db, p.id, modo, getOmieCreds(p.empresa),
+        { ...base, status_final: "", pedidos_novos: v.pedidosNovos, recompra_com_disparo_pendente: true },
+        p.override_minimo ? { override_minimo: true, override_minimo_por: p.override_minimo_por ?? null } : {},
+        String(pend.disparo_claim_em), "recomprado",
+      );
+      console.warn(`[disparar-pedidos] Pedido ${p.id}: ${r.erro ?? r.aviso}`);
+      return r;
+    }
+  }
+  const aviso = v.tipo === "recomprado"
+    ? mensagemRecomprado(v.pedidosNovos, v.skus)
+    : `Não disparado: não consegui conferir se os itens já estão em pedido mais novo (${v.motivo}). Tente de novo em alguns minutos.`;
+  console.warn(`[disparar-pedidos] Pedido ${p.id}: ${aviso}`);
+  return {
+    ...base,
+    status_final: v.tipo === "recomprado" ? "recomprado_em_outro_pedido" : "nao_disparado",
+    aviso,
+    ...(v.tipo === "recomprado" ? { pedidos_novos: v.pedidosNovos } : {}),
+  };
 }
 
 async function processarPedido(
@@ -1112,6 +1292,8 @@ async function processarPedido(
 
   // Protocolo cuja trava de PO manual já rodou neste processamento (a.0b) — a d.2 não relê o mesmo.
   let protocoloJaConferido: string | null = null;
+  /** A pendência que ESTE run reivindicou: a reconciliação por duplicata só grava se ela ainda for a mesma. */
+  let pendenteDesde: string | null = null;
   try {
     // a.0 Onda 5A: cancelado no portal + pendência de disparo aberta ⇒ conciliação SÓ por consulta, ANTES das
     // validações de CRIAÇÃO (produto desativado, itens, pagamento) — elas valem para criar compra, não para descobrir
@@ -1240,6 +1422,8 @@ async function processarPedido(
     let protocoloPortal: string | null = null;
     let transportadoraPortal: string | null = null;
     if (isSayerlackOben(pedido) && modo === "producao") {
+      const recompradoAntesDoPortal = await barrarRecomprado(db, pedido, modo, result);
+      if (recompradoAntesDoPortal) return recompradoAntesDoPortal;
       const portal = await iniciarEnvioPortalSayerlack(db, pedido.id);
       if (portal.state === "queued") {
         await db
@@ -1258,6 +1442,28 @@ async function processarPedido(
           .eq("id", pedido.id);
         result.status_final = "aguardando_portal_sayerlack";
         result.canal = "portal_sayerlack";
+        return result;
+      }
+      if (portal.state === "em_voo") {
+        // Sem write: regravar a linha aqui renovaria `atualizado_em`, que é o relógio do watchdog, e o item ficaria bloqueado por mais tempo a cada clique.
+        result.status_final = "aguardando_portal_sayerlack";
+        result.canal = "portal_sayerlack";
+        return result;
+      }
+      if (portal.state === "nao_reservado") {
+        // Recomprado entre a trava acima e a reserva? A resposta é a mesma da trava. Senão, outro envio deste pedido está em
+        // curso. Nos dois casos sem write: o estado é de quem reservou.
+        const recompradoNaReserva = await barrarRecomprado(db, pedido, modo, result);
+        if (recompradoNaReserva) return recompradoNaReserva;
+        result.canal = "portal_sayerlack";
+        // Outro disparo reservou primeiro: o envio está em curso, não é problema a avisar por e-mail. Leitura que falha não prova isso.
+        const { data: agora } = await db.from("pedido_compra_sugerido").select("status_envio_portal").eq("id", pedido.id).maybeSingle();
+        if (agora?.status_envio_portal === "enviando_portal") {
+          result.status_final = "aguardando_portal_sayerlack";
+          return result;
+        }
+        result.status_final = "nao_disparado";
+        result.aviso = "O portal não reservou este pedido: o sistema estava gerando pedidos ou lendo preços no portal, ou o estado dele mudou. Ele não foi enviado; confira a linha do pedido e tente de novo em alguns minutos.";
         return result;
       }
       if (portal.state === "recusa_definitiva") {
@@ -1287,7 +1493,7 @@ async function processarPedido(
               fornecedor_notificado: false,
               mensagem: `Envio ao portal Sayerlack em estado '${portal.status}' — requer conciliacao manual antes de registrar no Omie.`,
             },
-            atualizado_em: new Date().toISOString(),
+            // Sem `atualizado_em`: é o relógio dos 15 min de "a fábrica não recebeu", e quem mexeu aqui não foi o robô.
           })
           .eq("id", pedido.id);
         result.status_final = "portal_requer_conciliacao";
@@ -1408,11 +1614,16 @@ async function processarPedido(
 
     const param = { cabecalho_incluir, produtos_incluir };
 
+    // Última conferência da recompra, ANTES do claim: barrado aqui, não sobra pendência aberta para ninguém conciliar.
+    const recompradoAntesDoOmie = await barrarRecomprado(db, pedido, modo, result);
+    if (recompradoAntesDoOmie) return recompradoAntesDoOmie;
+
     // e.0 REIVINDICA o disparo (Cenário B). Daqui para frente a linha recusa cancelamento até o
     // desfecho registrado. Se o claim falhar, NADA vai ao Omie — é o único ponto do fluxo em que
     // ainda dá para desistir de graça, porque a chamada abaixo cria compra REAL (inclusive em
     // dry_run, que só troca cObs/cObsInt e grava `disparado_simulado`).
     const claim = await reivindicarDisparo(db, pedido.id, origemRun);
+    pendenteDesde = claim.desde;
     if (!claim.claimed) {
       if ((claim.bloqueio === "cancelado_no_portal" || claim.bloqueio === "alterado_no_portal") && claim.pendente_desde) {
         console.warn(`[disparar-pedidos] Pedido ${pedido.id}: ${claim.motivo} — pendência aberta: conciliação SÓ por consulta.`);
@@ -1511,7 +1722,9 @@ async function processarPedido(
     // ("já cadastrado"). Isso significa que o PV pode JÁ existir (corrida disparo×cron
     // ou retry pós-crash) → reconciliar, NÃO falhar. Só em produção (dry_run não cria
     // PV persistente que queiramos reconciliar como disparado real).
-    if (modo === "producao" && isOmiePedidoJaCadastrado(msg)) {
+    // Sem pendência reivindicada NESTE run o Omie nem foi chamado: "já cadastrado" veio de outro erro (ex.: descrição de item), e
+    // reconciliar gravaria sem condição por cima de quem registrou.
+    if (modo === "producao" && pendenteDesde !== null && isOmiePedidoJaCadastrado(msg)) {
       let existente: { id: string; numero: string } | null = null;
       let consultaErro: string | null = null;
       try {
@@ -1553,6 +1766,8 @@ async function processarPedido(
             atualizado_em: new Date().toISOString(),
           },
           existente.id,
+          // Quem criou o PO pode já ter registrado e avisado o fornecedor: gravar por cima apagaria essa prova.
+          pendenteDesde,
         );
         result.omie_id = existente.id;
         result.omie_numero = existente.numero;
@@ -1878,6 +2093,7 @@ type CorpoDisparo = {
   data_ciclo?: string;
   pedido_id?: number | string | null;
   ignorar_minimo?: boolean;
+  so_consulta?: boolean;
 };
 
 Deno.serve(async (req: Request) => {
@@ -1937,6 +2153,7 @@ Deno.serve(async (req: Request) => {
   let dataCiclo = hojeSP(); // sem data_ciclo no corpo, HOJE em SP (o modo lote, sem pedido_id, é o cron das 13:00 UTC)
   let pedidoId: number | null = null;
   let ignorarMinimo = false;
+  let soConsulta = false; // "Conferir no Omie": nunca chega ao IncluirPedCompra
 
   try {
     if (req.method === "POST") {
@@ -1953,6 +2170,15 @@ Deno.serve(async (req: Request) => {
         if (Number.isFinite(parsedPedidoId)) pedidoId = parsedPedidoId;
       }
       if (body.ignorar_minimo === true) ignorarMinimo = true;
+      if (body.so_consulta === true) soConsulta = true;
+    }
+
+    // Sem pedido, `so_consulta` cairia no LOTE e dispararia o dia inteiro.
+    if (soConsulta && !(pedidoId !== null && pedidoId > 0)) {
+      return new Response(JSON.stringify({ error: "so_consulta exige pedido_id." }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
     }
 
     // Override do gate de mínimo de faturamento: SÓ vale no disparo individual (pedido_id POSITIVO
@@ -2061,7 +2287,8 @@ Deno.serve(async (req: Request) => {
     {
       const seguem: PedidoRow[] = [];
       for (const p of aprovados) {
-        if (isSayerlackOben(p) && ehRecusaDefinitivaPortal(p.status_envio_portal)) {
+        // `so_consulta` passa: o laço da recompra, logo abaixo, só consulta e nunca deixa seguir.
+        if (!soConsulta && isSayerlackOben(p) && ehRecusaDefinitivaPortal(p.status_envio_portal)) {
           console.warn(`[disparar-pedidos] Pedido ${p.id}: recusa definitiva do portal — NÃO reenviado`);
           barradosRecusa.push({
             pedido_id: p.id,
@@ -2083,32 +2310,25 @@ Deno.serve(async (req: Request) => {
     const barradosRecompra: ProcessResult[] = [];
     {
       const seguem: PedidoRow[] = [];
+      const seguir = (p: PedidoRow) => {
+        if (!soConsulta) return seguem.push(p);
+        barradosRecompra.push({
+          pedido_id: p.id, fornecedor: p.fornecedor_nome, status_final: "consulta_sem_recompra", valor: p.valor_total,
+          canal: p.canal_pedido ?? "—", aviso: "Só consulta: os itens não estão mais em outro pedido. Nada foi consultado nem enviado.",
+        });
+      };
       for (const p of aprovados) {
         if (p.status !== "falha_envio") {
-          seguem.push(p);
+          seguir(p);
           continue;
         }
-        const { data: linhas, error: recErr } = await db.rpc("reposicao_falha_recomprada", { p_pedido_ids: [p.id] });
-        const v = recErr
-          ? { tipo: "nao_conferido" as const, motivo: mensagemDeErro(recErr) ?? "sem mensagem" }
-          : lerRecompra(p.id, linhas);
-        if (v.tipo === "livre") {
-          seguem.push(p);
-          continue;
+        const barrado = await barrarRecomprado(db, p, modo, soConsulta ? { so_consulta: true } : {});
+        if (barrado) barradosRecompra.push(barrado);
+        else {
+          const conferido = soConsulta ? await conferirSemDesfecho(db, p, modo) : null;
+          if (conferido) barradosRecompra.push(conferido);
+          else seguir(p);
         }
-        const aviso = v.tipo === "recomprado"
-          ? mensagemRecomprado(v.pedidosNovos, v.skus)
-          : `Não disparado: não consegui conferir se os itens já estão em pedido mais novo (${v.motivo}). Tente de novo em alguns minutos.`;
-        console.warn(`[disparar-pedidos] Pedido ${p.id}: ${aviso}`);
-        barradosRecompra.push({
-          pedido_id: p.id,
-          fornecedor: p.fornecedor_nome,
-          status_final: v.tipo === "recomprado" ? "recomprado_em_outro_pedido" : "nao_disparado",
-          valor: p.valor_total,
-          canal: p.canal_pedido ?? "—",
-          aviso,
-          ...(v.tipo === "recomprado" ? { pedidos_novos: v.pedidosNovos } : {}),
-        });
       }
       aprovados = seguem;
     }
@@ -2204,6 +2424,28 @@ Deno.serve(async (req: Request) => {
         } else {
           seguem.push(p);
         }
+      }
+      aprovados = seguem;
+    }
+
+    // Os outros fornecedores não atendem no fim de semana: nada de PO nem mensagem até segunda. Sem write, como acima; não há
+    // reenvio automático deles, então quem dispara de novo é o founder. Vale em qualquer modo: o dry_run também cria PO real.
+    if (outrosFornecedoresFechados(new Date())) {
+      const seguem: PedidoRow[] = [];
+      for (const p of aprovados) {
+        if ((p.empresa ?? "").toUpperCase() !== "OBEN" || isSayerlackOben(p)) {
+          seguem.push(p);
+          continue;
+        }
+        console.warn(`[disparar-pedidos] Pedido ${p.id}: fim de semana, fornecedor não atende — não enviado`);
+        barradosJanela.push({
+          pedido_id: p.id,
+          fornecedor: p.fornecedor_nome,
+          status_final: "fim_de_semana",
+          valor: p.valor_total,
+          canal: p.canal_pedido ?? "—",
+          aviso: MENSAGEM_FIM_DE_SEMANA,
+        });
       }
       aprovados = seguem;
     }
@@ -2381,9 +2623,11 @@ Deno.serve(async (req: Request) => {
     const falhas = resultados.filter((r) => r.status_final === "falha_envio").length;
     const aguardandoPortal = resultados.filter((r) => r.status_final === "aguardando_portal_sayerlack").length;
     const portalFechado = resultados.filter((r) => r.status_final === "portal_fechado").length;
+    const fimDeSemana = resultados.filter((r) => r.status_final === "fim_de_semana").length;
     const portalRecusaDefinitiva = resultados.filter((r) => r.status_final === "portal_recusa_definitiva").length;
     const poManualNoOmie = resultados.filter((r) => r.status_final === "po_manual_no_omie").length;
     const recomprados = resultados.filter((r) => r.status_final === "recomprado_em_outro_pedido");
+    const recompradosPendentes = resultados.filter((r) => r.recompra_com_disparo_pendente);
     const disparadosOk = resultados.filter((r) => STATUS_FINAL_SUCESSO.has(r.status_final)).length;
     // Desfechos que NÃO são falha de envio e também NÃO são compra registrada. Contados à parte
     // porque `upserts_count` os somava como sucesso (achado Codex): `nao_disparado` (o claim
@@ -2435,18 +2679,33 @@ Deno.serve(async (req: Request) => {
         disparados: disparadosOk,
         aguardando_portal_sayerlack: aguardandoPortal,
         portal_fechado: portalFechado,
+        fim_de_semana: fimDeSemana, // v1.28
         portal_recusa_definitiva: portalRecusaDefinitiva,
         falhas,
         // v1.18: os dois desfechos que o log já separava agora saem também na RESPOSTA. Sem eles,
         // `disparado_sem_registro` (PO real no Omie sem registro local) chegava ao caller como
         // disparados=0/falhas=0 → "nada a disparar", e o lote contava como disparado.
-        nao_disparados: naoDisparados,
+        // v1.28: soma os segurados no fim de semana — a tela que não conhece `fim_de_semana` ainda avisa que não saiu.
+        nao_disparados: naoDisparados + fimDeSemana,
+        // v1.27: por que não saíram, sem repetir (as partes de um pedido dividido costumam ter o mesmo motivo).
+        motivos_nao_disparados: [...new Set(resultados.filter((r) => r.status_final === "nao_disparado").map((r) => r.aviso ?? r.erro).filter((m) => !!m))],
+        // v1.27: o portal pode ter recebido; sem isto a tela dizia "nada a disparar".
+        portal_requer_conciliacao: resultados.filter((r) => r.status_final === "portal_requer_conciliacao").length,
         disparados_sem_registro: semRegistro,
         // v1.19: PO lançado à mão no Omie com o contrato do portal — o disparo NÃO criou outro.
         po_manual_no_omie: poManualNoOmie,
         // v1.21: reenvio recusado porque os itens já estão em pedido mais novo (os ids vão junto, para a tela dizer qual).
         recomprado_em_outro_pedido: recomprados.length,
-        pedidos_novos: recomprados.flatMap((r) => r.pedidos_novos ?? []),
+        // v1.22: recomprado com disparo anterior sem desfecho; `disparados` diz se a consulta achou e registrou o PO.
+        recompra_com_disparo_pendente: recompradosPendentes.length,
+        // v1.29: "Conferir no Omie" sem recompra: pendência ainda aberta, ou encerrada porque o Omie negou o PO.
+        disparo_sem_desfecho: resultados.filter((r) => r.disparo_sem_desfecho).length,
+        disparo_encerrado_sem_po: resultados.filter((r) => r.status_final === "disparo_encerrado_sem_po").length,
+        // v1.23: dos pendentes, os que o Omie negou e ainda estão no prazo; e o "Conferir" que não achou mais recompra.
+        recompra_aguarda_prazo: resultados.filter((r) => r.recompra_aguarda_prazo).length,
+        recompra_liberacao_falhou: resultados.filter((r) => r.recompra_liberacao_falhou).length,
+        consulta_sem_recompra: resultados.filter((r) => r.status_final === "consulta_sem_recompra").length,
+        pedidos_novos: [...recomprados, ...recompradosPendentes].flatMap((r) => r.pedidos_novos ?? []),
         expirados,
         email_status: emailStatus,
         duration_ms: duration,

@@ -231,7 +231,9 @@ export function CartItemList({
                 <Trash2 className="w-3.5 h-3.5 text-muted-foreground group-hover:text-destructive" aria-hidden />
               </button>
             </div>
-            <div className="flex items-center gap-2">
+            {/* Toque: os botões de 44px tomam a linha; preço e total descem para a de baixo, senão o
+                preço encolhe até sumir e o total sai do cartão. */}
+            <div data-testid="linha-preco" className="flex items-center gap-2 [@media(pointer:coarse)]:flex-wrap">
               <div className="flex items-center gap-0.5">
                 <Button size="sm" variant="outline" className="h-6 w-6 p-0 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11" onClick={() => onUpdateQuantity(cartIdx, -1)} aria-label={`Diminuir quantidade de ${item.product.descricao}`}>
                   <Minus className="w-3 h-3" aria-hidden />
@@ -246,9 +248,9 @@ export function CartItemList({
                   <Plus className="w-3 h-3" aria-hidden />
                 </Button>
               </div>
-              <div className="flex items-center gap-0.5 flex-1">
+              <div className="flex items-center gap-0.5 flex-1 [@media(pointer:coarse)]:basis-[11rem]">
                 <span className="text-[10px] text-muted-foreground">R$</span>
-                <PriceInput value={item.unit_price} invalid={invalidPrice} onValueChange={(preco) => onUpdateProductPrice(cartIdx, preco)} confirmarAoSair={!!item.tint_cor_id} aria-label={item.tint_cor_id ? `Preço da cor ${item.tint_cor_id}` : undefined} className={cn('h-6 text-xs', invalidPrice && 'border-status-error focus-visible:ring-status-error')} />
+                <PriceInput value={item.unit_price} invalid={invalidPrice} onValueChange={(preco) => onUpdateProductPrice(cartIdx, preco)} confirmarAoSair={!!item.tint_cor_id} aria-label={item.tint_cor_id ? `Preço da cor ${item.tint_cor_id}` : undefined} className={cn('h-6 text-xs [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-[5.5rem]', invalidPrice && 'border-status-error focus-visible:ring-status-error')} />
                 {item.tint_cor_id && onUpdateTintDiscount && (
                   <>
                     <PriceInput
@@ -257,7 +259,7 @@ export function CartItemList({
                       confirmarAoSair
                       onValueChange={(pct) => onUpdateTintDiscount(cartIdx, pct)}
                       aria-label={`Desconto da cor ${item.tint_cor_id} (%)`}
-                      className="h-6 w-14 text-xs text-right"
+                      className="h-6 w-14 text-xs text-right [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-16 [@media(pointer:coarse)]:px-2"
                     />
                     <span className="text-[10px] text-muted-foreground">%</span>
                   </>

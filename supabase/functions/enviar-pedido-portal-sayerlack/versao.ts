@@ -32,7 +32,13 @@ export const respostaSonda = criarRespostaSonda("enviar-pedido-portal-sayerlack"
  * e o alerta do ajuste de lote passa a dizer "NÃO envie à mão" quando o envio é automático.
  * v1.20: login e Novo Pedido esperam o div#loader do portal sair de cima antes do clique.
  */
-export const VERSAO = "v1.20-espera-loader";
+// v1.21: só anotações de tipo (erros do build-errors.log do Lovable). O JavaScript gerado do index.ts é idêntico ao da anterior.
+// v1.22 (grade-sem-linha-a-mais): para antes de efetivar quando a grade do portal tem mais linhas que o pedido aprovado.
+// v1.23: envio só com pedido_id (o lote, sem as conferências do disparo, responde 410); nada reservado = accepted false, e a trava ocupada pelo gerador
+// também, em vez do 500 que virava falha_envio.
+// v1.24: confere a reserva de novo antes de chamar o portal; pedido cancelado ou dado como incerto no meio do caminho não é enviado.
+// v1.25: escolhe o item pelo código EXATO, e não pela primeira opção da lista; não efetiva se faltar na grade algum código aprovado.
+export const VERSAO = "v1.25-codigo-exato";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

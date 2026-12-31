@@ -2,7 +2,7 @@
  * Fase 7 · PR 7.2 (plano 2026-12-13-telefonia-fase-7-infra, F3) — credencial TURN no contexto:
  * - a edge `telefonia-turn-creds` é buscada no boot SEM bloquear o registro do ramal;
  * - antes de ligar/atender, a lista vai para `SipClient.definirIceServers`;
- * - edge dormente (503), lenta ou quebrada → a ligação segue com STUN e `turn_indisponivel` sai UMA vez;
+ * - edge dormente (200 `ok:false`), lenta ou quebrada → a ligação segue com STUN e `turn_indisponivel` sai UMA vez;
  * - ICE 'failed' → `telefonia.ice_falhou`.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -82,7 +82,7 @@ const okEdge = (horas: number) => ({
   data: { ok: true, iceServers: TURN, expiraEm: new Date(Date.now() + horas * 3_600_000).toISOString() },
   error: null,
 });
-const dormente = () => ({ data: null, error: { name: 'FunctionsHttpError', context: { status: 503 } } });
+const dormente = () => ({ data: { ok: false, codigo: 'turn_nao_configurado' }, error: null });
 
 function handler(evento: string) {
   const h = sipClientMock.on.mock.calls.find((c) => c[0] === evento)?.[1];
@@ -135,7 +135,7 @@ describe('Fase 7 · PR 7.2 — credencial TURN no WebRTCCallContext', () => {
     expect(turnIndisponivel()).toHaveLength(0);
   });
 
-  it('edge dormente (503): a ligação segue com STUN e turn_indisponivel sai UMA vez por página', async () => {
+  it('edge dormente: a ligação segue com STUN e turn_indisponivel sai UMA vez por página', async () => {
     const { result } = await montar();
     await waitFor(() => expect(turnIndisponivel()).toHaveLength(1));
     await act(async () => { await result.current.makeCall('37999998888'); });

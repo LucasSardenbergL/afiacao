@@ -45,6 +45,8 @@ Continuação do [lote 8](scanner-lovable-rescan-lote8.md). O painel caiu de 21 
 
 **REVISÃO INDEPENDENTE (Codex) PENDENTE:** a cota reabre em 2026-12-26 18:50. No lugar dela rodou o Caminho B, um revisor adversarial em contexto separado: nenhum P0/P1. Entraram o P2 (`route_queue_snapshot`), o assert de tabela esquecida e o corpo `null` no `monthly-report`. Ficaram fora, por não serem deste lote:
 
+**Revisão por Fable no lugar do Codex (2026-12-25, decisão do founder):** revisor adversarial em contexto separado, conferindo em produção. Nenhum P0/P1. P2 e P3 em [scanner-lovable-revisao-fable-lotes-8-a-11.md](scanner-lovable-revisao-fable-lotes-8-a-11.md).
+
 - **Trava de período só olha a data nova:** quem pode editar `fin_orcamento` ou `fin_eventos_*` tira uma linha de mês fechado mudando a data para um mês aberto. Preexistente.
 - **Arquivo da base de conhecimento** pode ser subido na pasta de um colega; o `created_by` fica correto.
 

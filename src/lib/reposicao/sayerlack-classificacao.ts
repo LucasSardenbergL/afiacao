@@ -61,6 +61,9 @@ const ERROS_LOGICOS_PRE_SUBMIT: ReadonlySet<string> = new Set([
   // Retentar a MESMA quantidade repete a recusa; só sai com decisão humana
   // (spec 2026-11-18-sayerlack-lote-minimo-portal). Detectado ANTES do Efetivar.
   "LOTE_MINIMO_PORTAL",
+  // Há linha no portal que este pedido não digitou: repetir repete. Sai quando alguém limpa o rascunho.
+  "GRADE_COM_LINHA_A_MAIS",
+  "GRADE_ITEM_TROCADO",
 ]);
 
 const STATUS_CONHECIDOS: ReadonlySet<string> = new Set<EnvelopeStatus>([

@@ -13,6 +13,7 @@
 // Nenhum id de pedido vem do body: os candidatos saem só da RPC.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { classificarSonda, EDGE, EFEITO, erroSondaAmbigua, FONTE, respostaSonda, VERSAO } from "./versao.ts";
 import { type Candidato, decidir, type Desfecho, desfechoDoEnvio, TEMPLATE_NOME } from "./decisao.ts";
 
@@ -35,6 +36,9 @@ Deno.serve(async (req) => {
 
   const auth = await authorizeCronOrStaff(req);
   if (!auth.ok) return auth.response;
+  // Humano só master (P2 da revisão dos lotes 8 a 11, 25/12/2026): nenhuma tela chama; o cron segue passando.
+  const recusaMaster = await recusarHumanoNaoMaster(req, auth, "avisar o cliente do status do pedido");
+  if (recusaMaster) return recusaMaster;
 
   // Sonda de versão ANTES de qualquer efeito (ver versao.ts / _shared/sonda-versao.ts).
   const corpoBruto: unknown = req.method === "POST" ? await req.json().catch(() => ({})) : {};

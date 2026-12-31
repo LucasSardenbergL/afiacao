@@ -1,6 +1,8 @@
 import { useState, useCallback, useMemo, useRef } from 'react';
 import { ALL_COMPANIES, type Company } from '@/contexts/CompanyContext';
+import { toast } from 'sonner';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
+import { avisoMesesPulados } from '@/lib/financeiro/mes-fechado';
 import { provisorioConsolidado, foraDreConsolidado } from '@/lib/financeiro/dre-helpers';
 import { consolidarTitulos, TITULOS_INDISPONIVEIS } from '@/lib/financeiro/resumo-titulos';
 import {
@@ -357,7 +359,8 @@ export function useFinanceiro(defaultCompany: FinanceiroView = 'all') {
       const companies: Company[] = view === 'all'
         ? ['oben', 'colacor', 'colacor_sc']
         : [view as Company];
-      await triggerFinanceiroSync('calcular_dre', companies, { ano, meses: [mes] });
+      const aviso = avisoMesesPulados(await triggerFinanceiroSync('calcular_dre', companies, { ano, meses: [mes] }));
+      if (aviso) toast.warning('DRE de mês fechado não muda', { description: aviso });
       await loadDRE(ano, [mes], regime);
     } catch (e) {
       setError(mensagemDeErro(e) ?? 'Erro sem mensagem — tente de novo ou avise a equipe.');
@@ -373,7 +376,8 @@ export function useFinanceiro(defaultCompany: FinanceiroView = 'all') {
       const companies: Company[] = view === 'all'
         ? ['oben', 'colacor', 'colacor_sc']
         : [view as Company];
-      await triggerFinanceiroSync('calcular_dre_year', companies, { ano });
+      const aviso = avisoMesesPulados(await triggerFinanceiroSync('calcular_dre_year', companies, { ano }));
+      if (aviso) toast.warning('DRE de mês fechado não muda', { description: aviso });
       await loadDRE(ano, undefined, regime);
     } catch (e) {
       setError(mensagemDeErro(e) ?? 'Erro sem mensagem — tente de novo ou avise a equipe.');

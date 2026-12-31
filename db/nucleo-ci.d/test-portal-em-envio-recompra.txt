@@ -1,0 +1,3 @@
+# Recompra que nascia enquanto o robô digita no portal da Sayerlack: motor e reservas reais, duas sessões simultâneas nas duas
+# ordens, espera máxima da trava. 10 sabotagens com controle, 1 da pré-condição e 2 da postcondição.
+db/test-portal-em-envio-recompra.sh 47

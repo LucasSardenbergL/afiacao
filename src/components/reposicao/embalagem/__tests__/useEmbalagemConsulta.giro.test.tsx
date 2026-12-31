@@ -14,6 +14,7 @@ vi.mock('@/integrations/supabase/client', () => ({
       const q: Record<string, unknown> = {};
       q.select = () => q; q.order = () => q;
       q.eq = (c: string, v: unknown) => { filtros.push((l) => l[c] === v); return q; };
+      q.neq = (c: string, v: unknown) => { filtros.push((l) => l[c] != null && l[c] !== v); return q; };
       q.in = (c: string, vs: unknown[]) => { filtros.push((l) => vs.map(String).includes(String(l[c]))); return q; };
       const linhas = () => (tabelas[t] ?? []).filter((l) => filtros.every((f) => f(l)));
       q.maybeSingle = () => Promise.resolve({ data: linhas()[0] ?? null, error: null });

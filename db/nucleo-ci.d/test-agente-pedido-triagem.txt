@@ -1,0 +1,4 @@
+# Agente de pedido, fatia F1.2: a triagem das mensagens (private.agente_pedido_triar) e o cron por minuto. 59 casos
+# (T1 a T15 do plano) sob três fusos de sessão, sobre a F1.1 e os corpos reais do canal; duas triagens ao mesmo tempo;
+# sessão limpa sem superusuário; conversa travada por outra sessão. 18 controles + 28 sabotagens inline, cada uma com o conjunto exato de casos vermelhos.
+db/test-agente-pedido-triagem.sh 46

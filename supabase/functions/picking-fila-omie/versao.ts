@@ -38,7 +38,7 @@ export const respostaSonda = criarRespostaSonda("picking-fila-omie");
 // v0.9 (L1, runbook picking-excecoes-piloto.md) — `sincronizar`: pedido com `infoCadastro.cancelado = 'S'`
 // (o Omie o mantém na etapa 10) sai de `p_presentes`/`p_pedidos` com o total descontado e, se
 // acompanhado, vai em `p_confirmados_fora` → `interrompida_externa`. Tarefa já `separado` fica como estava.
-export const VERSAO = "v0.9-cancelado-sai-da-fila";
+export const VERSAO = "v0.10-humano-so-master";
 
 /** Efeito citado no 400 de `probe` ambíguo. */
 export const EFEITO =

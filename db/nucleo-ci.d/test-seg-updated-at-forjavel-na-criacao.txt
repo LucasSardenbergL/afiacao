@@ -1,0 +1,4 @@
+# Sobra da data forjável: updated_at na criação de grupo de clientes e de pedido programado. 16 casos por rodada; parte do
+# corpo de produção, migration 2x, rodada sem os gatilhos antigos, 5 mutilações que a migration recusa e 8 sabotagens que
+# derrubam só os casos de cada uma (a S6 é a camada redundante, que não derruba nenhum).
+db/test-seg-updated-at-forjavel-na-criacao.sh 17

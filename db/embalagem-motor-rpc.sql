@@ -3,7 +3,12 @@
 --
 -- O guard src/lib/reposicao/__tests__/embalagem-motor-paridade.test.ts exige que este arquivo, do CREATE OR
 -- REPLACE até o FIM, seja IGUAL ao trecho da ÚLTIMA migration que recria a função (a que vence em prod).
--- Desde 2026-12-24 essa migration é a 20261224210000_reposicao_motor_soma_saldo_codigo_antigo.sql (soma o saldo
+-- Desde 2026-12-27 essa migration é a 20261228030000_reposicao_minimo_forcado_desconta_fila.sql (o mínimo forçado desconta a fila);
+-- antes, a 20261227200000_reposicao_sayerlack_portal_fechado.sql (Sayerlack sem sugestão com o portal
+-- fechado); antes, a 20261226040000 (nada novo do item em envio no portal); antes, a 20261226010000_reposicao_motor_nota_recebida_nao_conta.sql (horizonte de 30 dias e
+-- chave já recebida fora da nota a caminho); antes, a 20261226000000 (pedido em falha que
+-- está em envio no portal conta como a caminho); antes, a 20261225220000 (nota emitida e não
+-- recebida, sem pedido no Omie, conta como a caminho); antes, a 20261224210000 (soma o saldo
 -- que resta no código substituído); antes, a 20261223210000 (sem data = velho,
 -- seed alto vai ao log, relógio adiantado não vira referência); antes, a 20261222120000 (retrato velho
 -- acima do ponto vai ao log; membro inativo que soma número velho suprime o grupo); antes, a 20261221190000 ([RETRATO FORA DO
@@ -19,6 +24,28 @@
 ALTER TABLE public.sku_embalagem_equivalencia
   ADD COLUMN IF NOT EXISTS unidades_omie_por_embalagem numeric
   CHECK (unidades_omie_por_embalagem IS NULL OR unidades_omie_por_embalagem > 0);
+
+-- A janela de compras fica AQUI, antes do motor, e só para as provas: não é a regra viva. É a antiga (só a Sayerlack), porque
+-- a de prod pausa todo fornecedor no fim de semana e, com now(), as provas mudariam de resultado conforme o dia.
+CREATE OR REPLACE FUNCTION public.reposicao_portal_fechado_para(p_empresa text, p_fornecedor_nome text, p_momento timestamptz)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $janela$
+  -- dow: 0 domingo · 1 segunda · 6 sábado. NULL em qualquer entrada = não bloqueia, como na edge.
+  SELECT COALESCE(p_empresa = 'OBEN' AND p_fornecedor_nome ILIKE '%SAYERLACK%'
+                  AND CASE extract(dow FROM sp.t) WHEN 0 THEN true
+                                                  WHEN 6 THEN extract(hour FROM sp.t) >= 12
+                                                  WHEN 1 THEN extract(hour FROM sp.t) < 6
+                                                  ELSE false END, false)
+    FROM (SELECT p_momento AT TIME ZONE 'America/Sao_Paulo' AS t) sp
+$janela$;
+REVOKE ALL ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) TO authenticated, service_role;
+COMMENT ON FUNCTION public.reposicao_portal_fechado_para(text, text, timestamptz) IS
+  'true = o portal deste fornecedor está fora do ar no momento dado (Sayerlack: sábado 12:00 a segunda 06:00, SP), então os geradores não sugerem compra dele.';
+-- (delimitador próprio: várias provas cortam o motor no primeiro fim de função do arquivo)
 
 CREATE OR REPLACE FUNCTION public.gerar_pedidos_sugeridos_ciclo(p_empresa text DEFAULT 'OBEN'::text, p_data_ciclo date DEFAULT ((now() AT TIME ZONE 'America/Sao_Paulo'::text))::date)
  RETURNS TABLE(pedidos_gerados integer, skus_incluidos integer, valor_total_ciclo numeric, bloqueados integer)
@@ -57,9 +84,13 @@ DECLARE
   -- [DATA IMPOSSÍVEL] acima daqui a data não diz quando o número foi lido: vale como sem data (época desconhecida). A 1 h é
   -- folga: now() é o início da transação, e o sync pode gravar enquanto o motor espera a trava; edge e banco também divergem.
   v_retrato_teto timestamptz;
+  -- [EM ENVIO, BLOQUEIO] SKUs do que está sendo digitado no portal agora (reposicao_skus_em_envio). Contar como a caminho
+  -- não bastava: o mínimo forçado, o arredondamento e o código substituído ainda compravam. Nada novo até o desfecho.
+  v_em_envio text[];
 BEGIN
   -- [INTRADAY 1/4] serializa execuções concorrentes (cron 2/2h × botão "Recalcular" × retry).
   PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(p_empresa)));
+  v_em_envio := ARRAY(SELECT e.sku FROM public.reposicao_skus_em_envio(p_empresa) e);
 
   -- [RELÓGIO ADIANTADO] data no futuro em MINORIA das linhas recentes é linha isolada: a referência para em agora, e ela não
   -- suprime as outras. Em MAIORIA, quem adiantou foi o relógio do sync: vale o max cru, porque o desvio é igual para todas e
@@ -129,7 +160,10 @@ BEGIN
     AND COALESCE(tipo_ciclo, 'normal') = 'normal';
 
   WITH em_transito AS (
-    SELECT pcs2.empresa, pci.sku_codigo_omie::text AS sku_codigo_omie, SUM(pci.qtde_final) AS qtde
+    SELECT pcs2.empresa, pci.sku_codigo_omie::text AS sku_codigo_omie, SUM(pci.qtde_final) AS qtde,
+           -- [MÍNIMO × FILA] a parte do a caminho que ainda não virou pedido no Omie: comprada, mas não despachada.
+           SUM(pci.qtde_final) FILTER (WHERE pcs2.status IN ('aprovado_aguardando_disparo','falha_envio')
+                                         AND pcs2.omie_pedido_compra_numero IS NULL) AS na_fila
     FROM pedido_compra_item pci
     JOIN pedido_compra_sugerido pcs2 ON pcs2.id = pci.pedido_id
     -- [RELÓGIO ÚNICO] o retrato que o motor lê (1 linha por SKU: pkey empresa+sku — o LEFT JOIN não duplica item).
@@ -167,6 +201,11 @@ BEGIN
            AND pcs2.omie_pedido_compra_numero IS NULL
          ))
         OR (pcs2.status_envio_portal IN ('sucesso_portal','enviado_portal') AND pcs2.portal_protocolo IS NOT NULL AND pcs2.omie_pedido_compra_numero IS NULL AND pcs2.status NOT IN ('cancelado','expirado_sem_aprovacao'))
+        -- [EM ENVIO] 'falha_envio' não conta como a caminho, mas o que está AGORA sendo digitado no portal pode virar
+        -- compra a qualquer segundo (o robô leva até ~5 min). Fora daqui, o motor recomprava o SKU no meio do envio e as
+        -- duas compras valiam. Sem limite de idade porque o estado é passageiro: o watchdog o encerra. Com nº no Omie o
+        -- pedido já está no pendente do Omie. O outro lado (motor antes do envio) é da reserva, envio_portal_claim_ids.
+        OR (pcs2.status = 'falha_envio' AND pcs2.status_envio_portal = 'enviando_portal' AND pcs2.omie_pedido_compra_numero IS NULL)
       )
     GROUP BY pcs2.empresa, pci.sku_codigo_omie
   ),
@@ -327,6 +366,55 @@ BEGIN
                      AND vh.sku_codigo_omie = CASE WHEN ss.antigo ~ '^[0-9]{1,18}$' THEN ss.antigo::bigint END)
     GROUP BY ss.novo
   ),
+  -- [MÍNIMO × FILA] o que está na fila pelo código SUBSTITUÍDO atende a demanda do novo. Só a fila: o que já foi ao Omie pelo
+  -- antigo não entra (sem retrato dele, contaria o já recebido). 1:1 e só entre códigos sem grupo de embalagem, como o
+  -- residual_antigo. Cadeia não existe: trg_sku_substituicao_consolidacao_guard a recusa. Só a parte LIVRE: o vendido em
+  -- aberto do antigo acima do físico dele já tem dono (físico desconhecido = 0: abate menos, a conta de antes).
+  fila_antigo AS (
+    SELECT btrim(sf.sku_codigo_novo) AS sku, SUM(GREATEST(0, etf.na_fila - GREATEST(0, COALESCE(cpf.qtde, 0) - COALESCE(invf.saldo, 0)))) AS qtde
+    FROM sku_substituicao sf
+    JOIN em_transito etf ON etf.sku_codigo_omie = btrim(sf.sku_codigo_antigo) AND etf.na_fila > 0
+    LEFT JOIN comprometido cpf ON cpf.sku = btrim(sf.sku_codigo_antigo)
+    LEFT JOIN inv_saldo invf ON invf.sku = btrim(sf.sku_codigo_antigo)
+                            AND invf.synced_at >= v_retrato_ref - INTERVAL '24 hours' AND invf.synced_at <= v_retrato_teto
+    WHERE sf.empresa = p_empresa AND sf.status = 'aplicada' AND sf.acao_parametros = 'consolidar_demanda'
+      AND btrim(sf.sku_codigo_novo) <> btrim(sf.sku_codigo_antigo)
+      AND NOT EXISTS (SELECT 1 FROM equiv eqf WHERE eqf.sku = btrim(sf.sku_codigo_antigo))
+    GROUP BY 1
+  ),
+  -- [NOTA A CAMINHO] mercadoria já FATURADA pelo fornecedor e ainda não recebida, comprada SEM pedido no Omie. O pendente
+  -- do Omie e o em_transito só enxergam pedido: a nota sem PC valia 0 até a entrada = COMPRA DUPLA (medido em prod
+  -- 2026-12-25: havia nota viva sem PC e o motor sugeria comprar o mesmo item de novo).
+  --   · só nota SEM pedido (numero_pedido NULL, e nenhuma outra linha da MESMA chave com pedido): a com PC já está no pendente;
+  --   · vale só o que PASSA do já contado (pendente + em_transito): nota e pedido da mesma compra nunca somam;
+  --   · recebida sai da conta, salvo se o retrato do estoque é ANTERIOR à entrada (o físico dele ainda não a tem). Vale para
+  --     a CHAVE: recebimento lançado 2x no Omie, um concluído e um parado, é uma mercadoria só e já está no físico;
+  --   · emitida há até 30 dias, o alcance da revisita que grava o recebimento (REVISITA_NFES_DIAS): além disso o sistema não
+  --     sabe se chegou, e nota esquecida não segura a compra;
+  --   · quantidade_recebida = nQtdeRecebida do Omie, na unidade do estoque (quantidade_pedida é a da nota). Ausente não conta.
+  -- Só o caminho SEM grupo de equivalência (sku_base), como o comprometido: no grupo a unidade é outra.
+  nota_a_caminho AS (
+    SELECT n.sku, SUM(n.q) - COALESCE(MAX(n.pendente), 0) - COALESCE(MAX(etn.qtde), 0) AS qtde
+    FROM (
+      SELECT h.sku_codigo_omie::text AS sku, COALESCE(po.nfe_chave_acesso, po.id::text) AS nota,
+             MAX(h.quantidade_recebida) AS q, MAX(sen.estoque_pendente_entrada) AS pendente
+      FROM purchase_orders_tracking po
+      JOIN sku_leadtime_history h ON h.tracking_id = po.id
+      LEFT JOIN sku_estoque_atual sen ON sen.empresa = p_empresa AND sen.sku_codigo_omie = h.sku_codigo_omie::text
+      WHERE po.empresa::text = p_empresa
+        AND po.numero_pedido IS NULL
+        AND po.status::text IS DISTINCT FROM 'CANCELADO'
+        AND po.t2_data_faturamento >= p_data_ciclo - 30
+        AND (po.t4_data_recebimento IS NULL OR po.t4_data_recebimento > sen.ultima_sincronizacao)
+        AND h.quantidade_recebida > 0
+        AND NOT EXISTS (SELECT 1 FROM purchase_orders_tracking pc
+                         WHERE pc.empresa = po.empresa AND pc.nfe_chave_acesso = po.nfe_chave_acesso
+                           AND (pc.numero_pedido IS NOT NULL OR pc.t4_data_recebimento <= sen.ultima_sincronizacao))
+      GROUP BY 1, 2
+    ) n
+    LEFT JOIN em_transito etn ON etn.sku_codigo_omie = n.sku
+    GROUP BY n.sku
+  ),
   -- [P1-f] Membro ELEGÍVEL p/ a decisão: preço-app FRESCO + portal-map + CATÁLOGO OK (ativo, tipo≠04, família
   -- comprável, ativo_no_omie) — os MESMOS filtros que protegem a âncora, agora também no SKU que pode ser escolhido.
   membro_elegivel AS (
@@ -363,6 +451,7 @@ BEGIN
            SUM(COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) * e.conv)           AS acaminho_grupo,
            SUM(GREATEST(COALESCE(inv.saldo, 0), COALESCE(sea.estoque_fisico, 0))
                + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) * e.conv)         AS estoque_grupo,
+           SUM(COALESCE(et.na_fila, 0) * e.conv)                                                    AS fila_grupo,   -- [MÍNIMO × FILA]
            -- [GATE estoque-não-confirmado] grupo NÃO-CONFIRMADO se QUALQUER membro ATIVO tem seed (cold_start_seed)
            -- sem inventory_position — pode ter saldo real que mudaria a decisão. NÃO conta "sem linha de sea" (galão
            -- legitimamente vive sem sea próprio; o estoque vem de outro membro — só a LINHA isolada gateia sea ausente).
@@ -427,7 +516,7 @@ BEGIN
            CASE substring(COALESCE(NULLIF(btrim(sp.classe_forcada), ''), sp.classe_abc::text) FROM 1 FOR 1)
              WHEN 'B' THEN v_teto_b WHEN 'C' THEN v_teto_c ELSE NULL END AS teto_dias_linha,
            COALESCE(sea.estoque_fisico, 0) AS estoque_fisico_proprio,
-           (COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)) AS acaminho_proprio,
+           (COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) + COALESCE(na.qtde, 0)) AS acaminho_proprio,
            ea.grupo_id AS equiv_grupo,
            -- [POLÍTICA WP] no grupo WP com decisão, físico e a caminho são os da decisão (o livro de entradas WP, nunca o
            -- pendente do Omie + em_transito crus); no provisório o físico segue o do Omie (fisico_grupo).
@@ -438,8 +527,12 @@ BEGIN
            -- [COMPROMETIDO] só na linha SEM grupo (cp casa só ea.grupo_id IS NULL): − o vendido em aberto. Pode ficar
            -- NEGATIVO (vendido > físico): a compra cobre o pedido E repõe o máximo.
            COALESCE(wpx.fisico + wpx.acaminho, ge.estoque_grupo,
-                    COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)
+                    COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) + COALESCE(na.qtde, 0)
                     - COALESCE(cp.qtde, 0) + COALESCE(ra.qtde, 0)) AS estoque_efetivo,   -- [CÓDIGO ANTIGO] ra só sem grupo
+           -- [MÍNIMO × FILA] na fila pelo item ou por qualquer embalagem do grupo (já está no estoque_efetivo), e pelo código
+           -- que ele substituiu (não está).
+           COALESCE(ge.fila_grupo, et.na_fila, 0) AS fila_propria,
+           COALESCE(fa.qtde, 0) AS fila_codigo_antigo,
            ra.qtde AS estoque_codigo_antigo,   -- rastro: NULL = nada do código antigo entrou na conta
            -- rastro: NULL = desconto não se aplica (SKU de grupo ou desligado); 0 = aplicado, nada em aberto.
            CASE WHEN ea.grupo_id IS NULL AND v_comp_ativo THEN COALESCE(cp.qtde, 0) END AS estoque_comprometido,
@@ -499,7 +592,9 @@ BEGIN
     LEFT JOIN membro_elegivel me_anc ON me_anc.grupo_id = ea.grupo_id AND me_anc.sku = sp.sku_codigo_omie::text
     LEFT JOIN portal_fator pf ON pf.sku = sp.sku_codigo_omie::text AND pf.fornecedor_nome = sp.fornecedor_nome
     LEFT JOIN comprometido cp ON cp.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL   -- [COMPROMETIDO] só sem grupo
+    LEFT JOIN nota_a_caminho na ON na.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL AND na.qtde > 0   -- [NOTA A CAMINHO]
     LEFT JOIN residual_antigo ra ON ra.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL AND ra.qtde > 0   -- [CÓDIGO ANTIGO]
+    LEFT JOIN fila_antigo fa ON fa.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL   -- [MÍNIMO × FILA]
     -- [POLÍTICA WP] a decisão só vale com o grupo de equivalência (sem ele ligariam o teto de SKU isolado e a conversão
     -- relativa). wpx = o físico e o a caminho que o motor usa nesta linha.
     LEFT JOIN decisao_wp dw ON dw.ancora_sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NOT NULL
@@ -542,7 +637,7 @@ BEGIN
       -- prova que não precisa comprar. A linha entra SÓ para ser logada — é a mesma expressão que a marca suprimida
       -- (grupo decide se há grupo; WP estimado isenta), então nunca vira pedido.
       AND (COALESCE(wpx.fisico + wpx.acaminho, ge.estoque_grupo,
-                    COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)
+                    COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0) + COALESCE(na.qtde, 0)
                     - COALESCE(cp.qtde, 0) + COALESCE(ra.qtde, 0)) <= COALESCE(dw.pp_ef, sp.ponto_pedido)
            OR COALESCE(CASE WHEN dw.estoque_fonte = 'estimado' THEN false ELSE ge.grupo_retrato_fora_do_sync END,
                        sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)
@@ -574,20 +669,18 @@ BEGIN
            -- [TETO cobertura] só o ramo ELSE recebe o cap (trocou ⇒ tem grupo ⇒ cap NULL; min_forcado ⇒ cap NULL).
            -- LEAST na necessidade-âncora ANTES do ceil; cap 0 zera a linha (sai do pedido via skus_inseriveis + log).
            CASE
-             WHEN trocou THEN ceil(GREATEST(b.estoque_maximo - b.estoque_efetivo,
-                                            COALESCE(b.minimo_forcado_manual, 0)) / b.conv_troca)
+             WHEN trocou THEN ceil(GREATEST(b.falta_com_minimo, b.minimo_restante) / b.conv_troca)
              WHEN b.minimo_forcado_manual IS NOT NULL AND b.minimo_forcado_manual > 0
-                  THEN ceil(GREATEST(b.estoque_maximo - b.estoque_efetivo, b.minimo_forcado_manual) / COALESCE(b.conv_ancora, 1))
+                  THEN ceil(GREATEST(b.falta_com_minimo, b.minimo_restante) / COALESCE(b.conv_ancora, 1))
              ELSE ceil(LEAST(b.estoque_maximo - b.estoque_efetivo,
                              COALESCE(b.cap_teto_ancora, b.estoque_maximo - b.estoque_efetivo)) / COALESCE(b.conv_ancora, 1))
            END AS qtde_final,
            -- [TETO cobertura] o que a linha compraria SEM o cap (mesma unidade de qtde_final — embalagens no galão):
            -- rastro p/ item/log; capada ⇔ qtde_final < qtde_sem_teto (comparação nos consumidores).
            CASE
-             WHEN trocou THEN ceil(GREATEST(b.estoque_maximo - b.estoque_efetivo,
-                                            COALESCE(b.minimo_forcado_manual, 0)) / b.conv_troca)
+             WHEN trocou THEN ceil(GREATEST(b.falta_com_minimo, b.minimo_restante) / b.conv_troca)
              WHEN b.minimo_forcado_manual IS NOT NULL AND b.minimo_forcado_manual > 0
-                  THEN ceil(GREATEST(b.estoque_maximo - b.estoque_efetivo, b.minimo_forcado_manual) / COALESCE(b.conv_ancora, 1))
+                  THEN ceil(GREATEST(b.falta_com_minimo, b.minimo_restante) / COALESCE(b.conv_ancora, 1))
              ELSE ceil((b.estoque_maximo - b.estoque_efetivo) / COALESCE(b.conv_ancora, 1))
            END AS qtde_sem_teto,
            b.cap_teto_ancora, b.teto_dias_linha, b.demanda_diaria_linha, b.classe_abc_efetiva,
@@ -602,9 +695,11 @@ BEGIN
            -- confirmação do grupo; pela linha, a da linha. Suprime quando a fonte é só seed (ausente≠zero, precisão>recall).
            -- [RETRATO FORA DO SYNC] mesmo caminho: no grupo (não-NULL) decide o grupo; sem grupo (NULL OR NULL = NULL)
            -- cai na linha. O motivo segue a mesma ordem, então o suprimido sempre leva o motivo do caminho que decidiu.
-           COALESCE(b.grupo_nao_confirmado OR b.grupo_retrato_fora_do_sync,
-                    b.linha_nao_confirmada OR b.linha_retrato_fora_do_sync) AS suprimido,
-           CASE WHEN b.grupo_nao_confirmado THEN 'grupo_membro_seed_only'
+           -- [EM ENVIO, BLOQUEIO] vale para a âncora e para a embalagem escolhida, seja qual for a quantidade.
+           (e.em_envio OR COALESCE(b.grupo_nao_confirmado OR b.grupo_retrato_fora_do_sync,
+                    b.linha_nao_confirmada OR b.linha_retrato_fora_do_sync)) AS suprimido,
+           CASE WHEN e.em_envio THEN 'pedido_em_envio_portal'
+                WHEN b.grupo_nao_confirmado THEN 'grupo_membro_seed_only'
                 WHEN b.grupo_retrato_fora_do_sync THEN 'grupo_membro_retrato_fora_do_sync'
                 WHEN b.linha_nao_confirmada THEN 'linha_seed_only'
                 WHEN b.linha_retrato_fora_do_sync THEN 'linha_retrato_fora_do_sync'
@@ -654,10 +749,20 @@ BEGIN
         SELECT sb.*,
                (sb.politica_wp_id IS NOT NULL AND sb.wp_qt_preco IS NOT NULL AND sb.wp_gl_preco IS NOT NULL
                 AND sb.conv_ancora IS NOT NULL AND sb.wp_gl_conv IS NOT NULL) AS wp_cmp,
-               GREATEST(sb.estoque_maximo - sb.estoque_efetivo, COALESCE(sb.minimo_forcado_manual, 0)) AS wp_q
+               GREATEST(mf.falta_com_minimo, mf.minimo_restante) AS wp_q,
+               mf.falta_com_minimo, mf.minimo_restante
         FROM sku_base sb
+        -- [MÍNIMO × FILA] regra do Lucas (2026-12-27): comprar só o que falta. O que está na fila abate do mínimo; senão cada
+        -- rodada comprava o mínimo inteiro de novo. O que já foi despachado não abate: é outra compra. A fila do código antigo
+        -- abate também da falta. Só a linha COM mínimo lê falta_com_minimo: sem ele a conta é a de antes.
+        CROSS JOIN LATERAL (
+          SELECT sb.estoque_maximo - sb.estoque_efetivo - sb.fila_codigo_antigo AS falta_com_minimo,
+                 GREATEST(0, COALESCE(sb.minimo_forcado_manual, 0) - sb.fila_propria - sb.fila_codigo_antigo) AS minimo_restante
+        ) mf
       ) b0
     ) b
+    CROSS JOIN LATERAL (SELECT b.ancora_sku = ANY (v_em_envio)
+                               OR (COALESCE(b.trocou, false) AND COALESCE(b.sku_troca = ANY (v_em_envio), false)) AS em_envio) e
     -- [P1-d] [INTRADAY 4/4] anti-dup de oportunidade sobre o SKU FINAL (o que SERÁ gravado: âncora ou galão).
     -- Aqui já se sabe "trocou", então não bloqueia o quartinho mantido por uma oportunidade do galão não-usado.
     WHERE NOT EXISTS (
@@ -759,6 +864,8 @@ BEGIN
            CASE WHEN sn.preco_unitario IS NOT NULL THEN sn.qtde_final * sn.preco_unitario END
     FROM skus_necessitando sn
     WHERE sn.qtde_sugerida > 0 AND sn.qtde_final > 0 AND NOT sn.suprimido AND sn.compra_suspensa_id IS NOT NULL
+      -- [PORTAL FECHADO] sem a suspensão também não seria comprada agora: não é compra evitada por ela.
+      AND NOT public.reposicao_portal_fechado_para(sn.empresa, sn.fornecedor_nome, now())
     RETURNING 1
   ),
   -- [TETO cobertura] Filtro ÚNICO dos dois INSERTs (Codex P0: divergência entre cabeçalho e item geraria pedido
@@ -768,6 +875,8 @@ BEGIN
     SELECT * FROM skus_necessitando sn
     WHERE sn.qtde_sugerida > 0 AND sn.qtde_final > 0 AND NOT sn.suprimido AND sn.compra_suspensa_id IS NULL
       AND sn.estoque_efetivo <= sn.ponto_pedido   -- [RETRATO VELHO ALTO] 2ª camada: linha admitida só para o log nunca vira pedido
+      -- [PORTAL FECHADO] sem como enviar, não sugere (Lucas, 2026-12-27). now() e não p_data_ciclo: vale a hora de quem pede.
+      AND NOT public.reposicao_portal_fechado_para(sn.empresa, sn.fornecedor_nome, now())
   ),
   pedidos_por_fornecedor_grupo AS (
     INSERT INTO pedido_compra_sugerido (
@@ -1013,7 +1122,8 @@ ALTER TABLE public.reposicao_estoque_nao_confirmado_log
 ALTER TABLE public.reposicao_estoque_nao_confirmado_log
   ADD CONSTRAINT reposicao_estoque_nao_confirmado_log_motivo_check
   CHECK (motivo = ANY (ARRAY['linha_seed_only', 'grupo_membro_seed_only',
-                             'linha_retrato_fora_do_sync', 'grupo_membro_retrato_fora_do_sync']));
+                             'linha_retrato_fora_do_sync', 'grupo_membro_retrato_fora_do_sync',
+                             'pedido_em_envio_portal']));
 
 -- PÓS do retrato fora do sync, autocontida: a referência é lida do retrato e o gate chega ao suprimido, no CÓDIGO.
 DO $pos_rf$
@@ -1023,7 +1133,7 @@ DECLARE
 BEGIN
   IF position($c$WHERE empresa = p_empresa AND fonte_sync LIKE 'ListarPosEstoque%'$c$ IN v_cod) = 0
      OR position($c$COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false) AS linha_retrato_fora_do_sync$c$ IN v_cod) = 0
-     OR position('b.linha_nao_confirmada OR b.linha_retrato_fora_do_sync) AS suprimido' IN v_cod) = 0
+     OR position('b.linha_nao_confirmada OR b.linha_retrato_fora_do_sync)) AS suprimido' IN v_cod) = 0
      OR position('COALESCE(b.grupo_nao_confirmado OR b.grupo_retrato_fora_do_sync,' IN v_cod) = 0
      OR position($c$bool_or(COALESCE(sea.ultima_sincronizacao < v_retrato_ref - INTERVAL '24 hours', false)$c$ IN v_cod) = 0 THEN
     RAISE EXCEPTION 'POS-RF1 FALHOU: o motor não suprime a linha com retrato fora do sync (número de outra época vira estoque confirmado)';
@@ -1113,3 +1223,142 @@ BEGIN
   RAISE NOTICE 'MOTOR-CODIGO-ANTIGO-OK';
 END
 $pos_ca$;
+
+-- PÓS (2026-12-25), autocontida: a nota sem PC entra na quantidade, no gatilho e no "a caminho" do item, com as travas.
+DO $pos_nc$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+  v_soma text := $c$COALESCE(et.qtde, 0) + COALESCE(na.qtde, 0)$c$;
+BEGIN
+  IF (length(v_cod) - length(replace(v_cod, v_soma, ''))) / length(v_soma) IS DISTINCT FROM 3 THEN
+    RAISE EXCEPTION 'POS-NC1 FALHOU: a nota a caminho não entra na quantidade, no gatilho E no a caminho do item = compra dupla';
+  END IF;
+  IF position('AND po.numero_pedido IS NULL' IN v_cod) = 0
+     OR position('AND (pc.numero_pedido IS NOT NULL OR pc.t4_data_recebimento <= sen.ultima_sincronizacao)' IN v_cod) = 0
+     OR position($c$SUM(n.q) - COALESCE(MAX(n.pendente), 0) - COALESCE(MAX(etn.qtde), 0)$c$ IN v_cod) = 0
+     OR position('po.t2_data_faturamento >= p_data_ciclo - 30' IN v_cod) = 0
+     OR position('(po.t4_data_recebimento IS NULL OR po.t4_data_recebimento > sen.ultima_sincronizacao)' IN v_cod) = 0
+     OR position($c$po.status::text IS DISTINCT FROM 'CANCELADO'$c$ IN v_cod) = 0
+     OR position('ea.grupo_id IS NULL AND na.qtde > 0' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-NC2 FALHOU: a nota a caminho entra sem as travas (com pedido, recebida, velha, cancelada ou grupo) = subcompra';
+  END IF;
+  RAISE NOTICE 'MOTOR-NOTA-A-CAMINHO-OK';
+END
+$pos_nc$;
+
+-- PÓS (2026-12-26), autocontida: o pedido em falha que está em envio no portal conta como a caminho.
+DO $pos_ev$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF position($c$OR (pcs2.status = 'falha_envio' AND pcs2.status_envio_portal = 'enviando_portal' AND pcs2.omie_pedido_compra_numero IS NULL)$c$ IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-EV1 FALHOU: o pedido em envio no portal não conta como a caminho = compra dupla';
+  END IF;
+  RAISE NOTICE 'MOTOR-EM-ENVIO-OK';
+END
+$pos_ev$;
+
+-- ── [EM ENVIO, BLOQUEIO] o que o motor e a oportunidade leem. Na cauda porque as provas irmãs carregam daqui para baixo.
+CREATE OR REPLACE FUNCTION public.reposicao_skus_em_envio(p_empresa text)
+ RETURNS TABLE(sku text)
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  -- UNION (não ALL): cada SKU entra uma vez, então cadeia e ciclo de substituição terminam.
+  WITH RECURSIVE alcance(sku) AS (
+    SELECT i.sku_codigo_omie::text
+      FROM public.pedido_compra_sugerido p
+      JOIN public.pedido_compra_item i ON i.pedido_id = p.id
+     WHERE p.empresa = p_empresa
+       -- os dois últimos: a fábrica pode ter recebido e ninguém confirmou (regra do Lucas, 2026-12-27). Segura até
+       -- conciliar (vira sucesso_portal com protocolo e conta como a caminho). cancelar_pedido_sugerido recusa este estado.
+       AND p.status_envio_portal IN ('enviando_portal', 'indeterminado_requer_conciliacao', 'aceito_portal_sem_protocolo')
+       AND p.status NOT IN ('cancelado', 'expirado_sem_aprovacao')
+       -- com nº no Omie o portal já respondeu e o pedido está no pendente do Omie
+       AND NULLIF(btrim(p.omie_pedido_compra_numero), '') IS NULL
+    UNION
+    SELECT v.para
+      FROM alcance a
+      JOIN (
+        -- o código antigo e o que o substituiu atendem a mesma demanda, nos dois sentidos
+        SELECT btrim(s.sku_codigo_antigo) AS de, btrim(s.sku_codigo_novo) AS para
+          FROM public.sku_substituicao s
+         WHERE s.empresa = p_empresa AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
+        UNION ALL
+        SELECT btrim(s.sku_codigo_novo), btrim(s.sku_codigo_antigo)
+          FROM public.sku_substituicao s
+         WHERE s.empresa = p_empresa AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
+        UNION ALL
+        -- embalagens do mesmo grupo (inclui a política WP)
+        SELECT meu.sku_codigo_omie::text, par.sku_codigo_omie::text
+          FROM public.sku_embalagem_equivalencia meu
+          JOIN public.sku_embalagem_equivalencia par ON par.empresa = meu.empresa AND par.grupo_id = meu.grupo_id AND par.ativo
+         WHERE meu.empresa = lower(p_empresa) AND meu.ativo
+      ) v ON v.de = a.sku
+  )
+  SELECT alcance.sku FROM alcance WHERE alcance.sku IS NOT NULL
+$function$;
+REVOKE ALL ON FUNCTION public.reposicao_skus_em_envio(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reposicao_skus_em_envio(text) TO authenticated, service_role;
+COMMENT ON FUNCTION public.reposicao_skus_em_envio(text) IS
+  'SKUs que não podem ser comprados agora: os do pedido que está sendo digitado no portal ou cujo resultado lá é incerto (até conciliar), os códigos que os substituem (ou substituíram) e as embalagens do mesmo grupo. Lida pelos dois geradores depois da trava.';
+
+-- PÓS do bloqueio no motor, autocontida: lê os SKUs em envio e o resultado chega ao suprimido, no CÓDIGO.
+DO $pos_bq$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF position('v_em_envio := ARRAY(SELECT e.sku FROM public.reposicao_skus_em_envio(p_empresa) e);' IN v_cod) = 0
+     OR position('(e.em_envio OR COALESCE(b.grupo_nao_confirmado' IN v_cod) = 0
+     OR to_regprocedure('public.reposicao_skus_em_envio(text)') IS NULL THEN
+    RAISE EXCEPTION 'POS-BQ1 FALHOU: o motor não bloqueia o item em envio no portal';
+  END IF;
+  IF has_function_privilege('anon', 'public.reposicao_skus_em_envio(text)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.reposicao_skus_em_envio(text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'POS-BQ2 FALHOU: acesso errado em reposicao_skus_em_envio';
+  END IF;
+  IF position($c$IN ('enviando_portal', 'indeterminado_requer_conciliacao', 'aceito_portal_sem_protocolo')$c$ IN
+              (SELECT p.prosrc FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.reposicao_skus_em_envio(text)'))) = 0 THEN
+    RAISE EXCEPTION 'POS-BQ3 FALHOU: pedido com resultado incerto no portal não segura compra nova';
+  END IF;
+  RAISE NOTICE 'BLOQUEIO-EM-ENVIO-OK';
+END
+$pos_bq$;
+
+-- PÓS da janela de compras: o motor a consulta no filtro único de cabeçalho e item, e o acesso dela está certo. A janela em
+-- si não é recriada aqui: ela tem migration própria, e recriá-la na cauda devolveria uma regra velha à produção.
+DO $pos_pf$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+  v_filtro text := 'AND NOT public.reposicao_portal_fechado_para(sn.empresa, sn.fornecedor_nome, now())';
+BEGIN
+  IF (length(v_cod) - length(replace(v_cod, v_filtro, ''))) / length(v_filtro) IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION 'POS-PF1 FALHOU: o motor sugere Sayerlack com o portal fechado, ou a conta como evitada pela suspensão';
+  END IF;
+  IF has_function_privilege('anon', 'public.reposicao_portal_fechado_para(text, text, timestamptz)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.reposicao_portal_fechado_para(text, text, timestamptz)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.reposicao_portal_fechado_para(text, text, timestamptz)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'POS-PF2 FALHOU: acesso errado em reposicao_portal_fechado_para';
+  END IF;
+  RAISE NOTICE 'PORTAL-FECHADO-MOTOR-OK';
+END
+$pos_pf$;
+
+-- PÓS do mínimo × fila, autocontida: a fila do item, do grupo e do código antigo chega ao mínimo, no CÓDIGO.
+DO $pos_mf$
+DECLARE
+  v_cod text := regexp_replace(COALESCE((SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)')), ''), '--[^\n]*', '', 'g');
+BEGIN
+  IF position('GREATEST(0, COALESCE(sb.minimo_forcado_manual, 0) - sb.fila_propria - sb.fila_codigo_antigo) AS minimo_restante' IN v_cod) = 0
+     OR position('COALESCE(ge.fila_grupo, et.na_fila, 0) AS fila_propria' IN v_cod) = 0
+     OR position('LEFT JOIN fila_antigo fa' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-MF1 FALHOU: o motor não desconta a fila do mínimo forçado';
+  END IF;
+END
+$pos_mf$;

@@ -15,6 +15,9 @@ DATA="$(mktemp -d "/tmp/pgtest-${SLUG}.XXXXXX")/data"
 RODADA="$(dirname "$DATA")"   # dir ÚNICO desta rodada (o trap apaga): temporário mora aqui, nunca em /tmp/<nome-fixo>
 export LC_ALL=C LANG=C
 MIG="$REPO_ROOT/db/embalagem-motor-rpc.sql"   # fonte versionada da função (aplicada manual em prod 26/06)
+# shellcheck disable=SC1091  # helper versionado ao lado
+. "$REPO_ROOT/db/lib/portal-aberto.sh"
+MIG="$(portal_aberto "$MIG")" || exit 1   # a Sayerlack é o fornecedor de teste: sem isto, vermelho todo fim de semana
 
 [ -x "$PGBIN/initdb" ] || { echo "postgresql@${PGVER} ausente"; exit 1; }
 CELLAR="$(brew --prefix "postgresql@${PGVER}")"
@@ -70,7 +73,10 @@ CREATE TABLE public.sales_orders (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   omie_reconciliado_em timestamptz, deleted_at timestamptz);
 CREATE TABLE public.omie_products (omie_codigo_produto bigint, account text, descricao text, familia text, ativo boolean, tipo_produto text, metadata jsonb DEFAULT '{}');
 CREATE TABLE public.sku_grupo_producao (empresa text, sku_codigo_omie text, grupo_codigo text);
-CREATE TABLE public.sku_leadtime_history (empresa text, sku_codigo_omie text, quantidade_recebida numeric, valor_total numeric);
+CREATE TABLE public.sku_leadtime_history (empresa text, tracking_id uuid, sku_codigo_omie text, quantidade_recebida numeric, valor_total numeric);
+-- [NOTA A CAMINHO] o motor lê a nota emitida sem PC (20261225220000): stub vazio (nada a caminho aqui).
+CREATE TABLE public.purchase_orders_tracking (id uuid, empresa text, numero_pedido text, status text, nfe_chave_acesso text,
+  t2_data_faturamento timestamptz, t4_data_recebimento timestamptz);
 -- [#1366] A CTE preco_medio do motor passou a ler a fonte deduplicada por NFe. Stub 1:1 sobre a tabela acima:
 -- o assunto DESTE harness é o motor de embalagem, não o dedup (esse é provado com a view REAL em
 -- db/test-preco-medio-leadtime-efetivo.sh), e os seeds daqui não têm NFe duplicada — 1:1 é fiel para eles.
@@ -346,7 +352,7 @@ falsify "guard-ancora-galao" \
   'conta "'"'"'4444444001'"'"','"'"'4444444002'"'"'"' "1"
 # F8 — [P1-e] minimo ignorado no galão (zera o piso na branch trocou): MINIMO compra 1 (não 2)
 falsify "minimo-no-galao" \
-  's/COALESCE(b.minimo_forcado_manual, 0)) \/ b.conv_troca/0) \/ b.conv_troca/' \
+  's/GREATEST(b.falta_com_minimo, b.minimo_restante) \/ b.conv_troca/b.falta_com_minimo \/ b.conv_troca/' \
   'campo "qtde_final::int" "3333333002"' "2"
 # F9 — [P1-d] anti-dup ignora o galão escolhido (só âncora): OPORT (galão escolhido em oportunidade) deixa de bloquear
 falsify "oportunidade-escolhido" \

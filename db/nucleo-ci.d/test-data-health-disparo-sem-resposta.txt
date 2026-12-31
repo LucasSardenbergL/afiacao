@@ -1,0 +1,3 @@
+# Data health (migration 20261229180000): disparo sem resposta do Omie entra no alerta reposicao_portal_humano; sem disparo
+# pendente a linha é igual à do predecessor. 11 sabotagens inline com controle verde na mesma invocação; PRE com dente.
+db/test-data-health-disparo-sem-resposta.sh 43

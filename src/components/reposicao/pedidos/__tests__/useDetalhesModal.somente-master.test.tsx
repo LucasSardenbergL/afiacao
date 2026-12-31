@@ -18,7 +18,7 @@ vi.mock('@/integrations/supabase/client', () => ({
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
 vi.mock('@/lib/analytics', () => ({ track: vi.fn() }));
-vi.mock('../aprovar-disparar', () => ({ aprovarEDisparar: vi.fn() }));
+vi.mock('../aprovar-disparar', async (original) => ({ ...(await original<typeof import('../aprovar-disparar')>()), aprovarEDisparar: vi.fn() }));
 // Painéis vizinhos com leituras próprias — fora do que este teste prova.
 vi.mock('../PortalStatusPanel', () => ({ PortalStatusPanel: () => null }));
 vi.mock('../HistoricoAcoesPanel', () => ({ HistoricoAcoesPanel: () => null }));

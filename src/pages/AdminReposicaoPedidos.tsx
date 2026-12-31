@@ -21,7 +21,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
-import { AlertTriangle, ChevronDown, ChevronRight, Clock, CloudDownload, Eye, Loader2, XCircle, Zap } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, Clock, CloudDownload, Eye, Loader2, Search, XCircle, Zap } from 'lucide-react';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { estadoDeLeitura, naoConsegui, desatualizado, type EstadoSemLeitura } from '@/lib/leitura/estado-de-leitura';
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
@@ -35,11 +35,14 @@ import { PedidoSugerido } from '@/components/reposicao/pedidos/types';
 import { RecebeEmCalendario } from '@/components/reposicao/pedidos/RecebeEmCalendario';
 import { EMPRESA, edgeSyncOk, formatBRL, frescorEstoque, interpretarRespostaDisparo, particionarCicloHoje, pedidosVisiveis, contarSuprimidosPorMotivo, resumoSyncRecalc, selecionarUltimoRunSuprimido, type RespostaDisparo } from '@/components/reposicao/pedidos/shared';
 import { StatusCiclo } from '@/components/reposicao/pedidos/StatusCiclo';
+import { comprasPausadas, soSayerlackNoCalculo, portalSayerlackFechado } from '@/components/reposicao/pedidos/ciclo-agenda';
 import { ContadoresPendencias } from '@/components/reposicao/pedidos/ContadoresPendencias';
 import { montarContadores, type ChaveContador, type Leitura } from '@/components/reposicao/pedidos/contadores';
 import { usePainelPortal } from '@/components/reposicao/pedidos/usePainelPortal';
 import { useUrlState } from '@/hooks/useUrlState';
 import { PedidoRow } from '@/components/reposicao/pedidos/PedidoRow';
+import { BarraLote } from '@/components/reposicao/pedidos/BarraLote';
+import { LoteRevisaoDialog } from '@/components/reposicao/pedidos/LoteRevisaoDialog';
 import { StatusComMotivo, PortalBadge } from '@/components/reposicao/pedidos/badges';
 import { CaixaCompraCard } from '@/components/reposicao/pedidos/CaixaCompraCard';
 import { DetalhesModal } from '@/components/reposicao/pedidos/DetalhesModal';
@@ -47,9 +50,10 @@ import { CancelarModal } from '@/components/reposicao/pedidos/CancelarModal';
 import { PortalDrawer } from '@/components/reposicao/pedidos/PortalDrawer';
 import { CiclosAnteriores } from '@/components/reposicao/pedidos/CiclosAnteriores';
 import { OverrideMinimoButton } from '@/components/reposicao/pedidos/OverrideMinimoButton';
-import { acaoLinhaAtencao, particionarAtencao } from '@/components/reposicao/pedidos/shared';
-import { useFalhasRecompradas } from '@/components/reposicao/pedidos/falha-recomprada';
-import { AvisoRecomprado } from '@/components/reposicao/pedidos/AvisoRecomprado';
+import { acaoLinhaAtencao, particionarAtencao, pedidoPrecisaAtencao } from '@/components/reposicao/pedidos/shared';
+import { aprovadoSemDesfecho, semDesfecho, useFalhasRecompradas } from '@/components/reposicao/pedidos/falha-recomprada';
+import { AvisoRecomprado, AvisoSemDesfecho } from '@/components/reposicao/pedidos/AvisoRecomprado';
+import { AvisarFornecedorCard } from '@/components/reposicao/pedidos/AvisarFornecedorCard';
 import { AbaixoMinimoCard } from '@/components/reposicao/pedidos/AbaixoMinimoCard';
 import { PoSumidoCard } from '@/components/reposicao/pedidos/PoSumidoCard';
 import { PoABaixarCard } from '@/components/reposicao/pedidos/PoABaixarCard';
@@ -223,6 +227,17 @@ export default function AdminReposicaoPedidos() {
     });
   }, []);
   const [histAberto, setHistAberto] = useState(false);
+  // Marcados para aprovar em lote: id → fornecedor (o motor troca os ids, e o nome serve para avisar o que saiu).
+  const [marcados, setMarcados] = useState<ReadonlyMap<number, string>>(() => new Map());
+  const [revisandoLote, setRevisandoLote] = useState(false);
+  const alternarMarcado = useCallback((p: PedidoSugerido) => {
+    setMarcados((atual) => {
+      const novo = new Map(atual);
+      if (!novo.delete(p.id)) novo.set(p.id, p.fornecedor_nome);
+      return novo;
+    });
+  }, []);
+  const limparMarcados = useCallback(() => setMarcados(new Map()), []);
 
   // Vira a queryKey na meia-noite SEM re-render por minuto: setState com a MESMA
   // string faz o React pular o re-render (bailout) nos outros 1.439 ticks do dia.
@@ -310,7 +325,7 @@ export default function AdminReposicaoPedidos() {
             .select('*')
             .eq('empresa', EMPRESA)
             .or(
-              'status.eq.falha_envio,status_envio_portal.in.(aceito_portal_sem_protocolo,indeterminado_requer_conciliacao,falha_envio_portal,erro_nao_retentavel)',
+              'status.eq.falha_envio,and(status.eq.aprovado_aguardando_disparo,disparo_claim_em.not.is.null),status_envio_portal.in.(aceito_portal_sem_protocolo,indeterminado_requer_conciliacao,falha_envio_portal,erro_nao_retentavel)',
             )
             .order('data_ciclo', { ascending: false })
             .order('fornecedor_nome', { ascending: true })
@@ -321,7 +336,10 @@ export default function AdminReposicaoPedidos() {
       // Defesa em profundidade: re-filtra cancelados (caso um caia num estado de
       // portal de atenção residual depois de cancelado).
       return (data as PedidoSugerido[]).filter(
-        (p) => p.status !== 'cancelado' && p.status !== 'cancelado_humano',
+        (p) =>
+          p.status !== 'cancelado' && p.status !== 'cancelado_humano' &&
+          // Aprovado com disparo aberto há pouco é run em andamento, não problema (a menos que o portal também peça atenção).
+          (pedidoPrecisaAtencao(p) || aprovadoSemDesfecho(p)),
       ) as PedidoSugerido[];
     },
     refetchInterval: intervaloDeContingencia(realtimeConectado, 30_000),
@@ -724,7 +742,7 @@ export default function AdminReposicaoPedidos() {
       return { estoqueOk, statusOk, recalc };
     },
     onSuccess: ({ estoqueOk, statusOk, recalc }) => {
-      const { tone, message } = resumoSyncRecalc(estoqueOk, statusOk, recalc);
+      const { tone, message } = resumoSyncRecalc(estoqueOk, statusOk, recalc, portalSayerlackFechado(new Date()));
       if (tone === 'error') toast.error(message);
       else if (tone === 'warning') toast.warning(message);
       else toast.success(message);
@@ -761,6 +779,28 @@ export default function AdminReposicaoPedidos() {
     },
   });
 
+  // "Conferir no Omie": a mesma edge com `so_consulta`, que nunca cria pedido de compra, nem se a recompra sumir antes do clique.
+  const conferirMutation = useMutation({
+    mutationFn: async (pedidoId: number) => {
+      const { data, error } = await supabase.functions.invoke('disparar-pedidos-aprovados', {
+        body: { empresa: EMPRESA, pedido_id: pedidoId, so_consulta: true },
+      });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: (data, pedidoId) => {
+      const { tone, message } = interpretarRespostaDisparo(data as RespostaDisparo, pedidoId);
+      if (tone === 'error') toast.error(message);
+      else if (tone === 'warning') toast.warning(message);
+      else if (tone === 'info') toast.info(message);
+      else toast.success(message);
+      queryClient.invalidateQueries({ queryKey: ['pedidos-ciclo'] });
+    },
+    onError: (e: Error) => {
+      toast.error(`Erro ao conferir no Omie: ${e.message}`);
+    },
+  });
+
   // Override do gate de mínimo de faturamento (gestor/master). Mesma edge, com ignorar_minimo.
   // Separada da dispararMutation pra não confundir o estado de loading por linha; o edge
   // reforça gestor/master no servidor (403 se não autorizado → cai no onError).
@@ -789,12 +829,15 @@ export default function AdminReposicaoPedidos() {
   // linha trava enquanto qualquer disparo daquele pedido está em voo.
   const disparandoLinha = (pedidoId: number) =>
     (dispararMutation.isPending && dispararMutation.variables === pedidoId) ||
+    (conferirMutation.isPending && conferirMutation.variables === pedidoId) ||
     (dispararOverrideMutation.isPending && dispararOverrideMutation.variables === pedidoId);
 
   // `mutate` é estável no TanStack Query v5 — o objeto da mutação, não.
   const { mutate: dispararPedido } = dispararMutation;
   const { mutate: dispararPedidoOverride } = dispararOverrideMutation;
+  const { mutate: conferirPedido } = conferirMutation;
   const disparar = useCallback((p: PedidoSugerido) => dispararPedido(p.id), [dispararPedido]);
+  const conferir = useCallback((p: PedidoSugerido) => conferirPedido(p.id), [conferirPedido]);
   const dispararIgnorandoMinimo = useCallback((p: PedidoSugerido) => dispararPedidoOverride(p.id), [dispararPedidoOverride]);
 
   const bloqueados = (pedidos ?? []).filter((p) => p.status === 'bloqueado_guardrail');
@@ -1084,12 +1127,27 @@ export default function AdminReposicaoPedidos() {
                           <Button size="sm" variant="ghost" onClick={() => abrirDetalhes(p, 'atencao')}>
                             <Eye className="w-4 h-4 mr-1" />Detalhes
                           </Button>
-                          {recompradas[p.id] && <AvisoRecomprado recompra={recompradas[p.id]} />}
+                          {recompradas[p.id] && <AvisoRecomprado recompra={recompradas[p.id]} disparoPendente={!!p.disparo_claim_em} />}
+                          {!recompradas[p.id] && aprovadoSemDesfecho(p) && <AvisoSemDesfecho aprovado />}
+                          {!recompradas[p.id] && semDesfecho(p) && (
+                            <>
+                              <AvisoSemDesfecho comProtocolo={!!p.portal_protocolo} />
+                              {podeEscrever && !p.portal_protocolo && (
+                                <Button size="sm" variant="outline" onClick={() => conferirMutation.mutate(p.id)} disabled={disparandoLinha(p.id)}>
+                                  <Search className="w-4 h-4 mr-1" />Conferir no Omie
+                                </Button>
+                              )}
+                            </>
+                          )}
                           {acaoDaLinhaAtencao(p) === 'cancelar' ? (
                             // Recusa definitiva do portal, ou itens já recomprados: a saída é cancelar. NUNCA
                             // "Disparar" aqui — ver acaoLinhaAtencao (#3169).
                             <Button size="sm" variant="outline" onClick={() => setCancelarPedido(p)}>
                               <XCircle className="w-4 h-4 mr-1" />Cancelar
+                            </Button>
+                          ) : acaoDaLinhaAtencao(p) === 'conferir' ? (
+                            <Button size="sm" variant="outline" onClick={() => conferirMutation.mutate(p.id)} disabled={disparandoLinha(p.id)}>
+                              <Search className="w-4 h-4 mr-1" />Conferir no Omie
                             </Button>
                           ) : acaoDaLinhaAtencao(p) === 'override' ? (
                             // Preso pelo gate de mínimo de faturamento → "Disparar mesmo assim"
@@ -1136,10 +1194,13 @@ export default function AdminReposicaoPedidos() {
           disparandoLinha={disparandoLinha}
           recompradas={recompradas}
           onCancelar={podeEscrever ? setCancelarPedido : undefined}
+          onConferir={podeEscrever ? (p) => conferirMutation.mutate(p.id) : undefined}
         />
           {poSumidoPedeAcao && poSumidoCard}
         </section>
       )}
+
+      <AvisarFornecedorCard podeEscrever={podeEscrever} />
 
       <Tabs defaultValue="hoje" onValueChange={(aba) => track('reposicao.pedidos_aba', { aba })}>
         <TabsList>
@@ -1177,11 +1238,25 @@ export default function AdminReposicaoPedidos() {
               )}
             </CardHeader>
             <CardContent>
+              {/* `pedidos` LIDO: sem leitura, tudo que está marcado pareceria ter saído da lista. */}
+              {podeEscrever && pedidos && (
+                <BarraLote
+                  pedidos={ativos}
+                  marcados={marcados}
+                  onMarcarTodos={() => setMarcados(new Map(ativos.filter((p) => p.status === 'pendente_aprovacao').map((p) => [p.id, p.fornecedor_nome])))}
+                  onLimpar={limparMarcados}
+                  onRevisar={() => setRevisandoLote(true)}
+                />
+              )}
               {isLoading ? (
                 <PageSkeleton variant="list" />
               ) : ativos.length === 0 ? (
                 <div className="text-center py-12 text-muted-foreground">
-                  {historico.length > 0
+                  {ultimoCalculo.estado === 'ok' && comprasPausadas(ultimoCalculo.valor)
+                    ? 'Compras pausadas no fim de semana (até segunda 6h): o último cálculo não sugeriu nada para nenhum fornecedor.'
+                    : ultimoCalculo.estado === 'ok' && soSayerlackNoCalculo(ultimoCalculo.valor)
+                    ? 'No sábado só a Sayerlack recebe sugestão, até 12h, e o último cálculo não sugeriu nada dela. Os outros fornecedores voltam na segunda.'
+                    : historico.length > 0
                     ? 'Nenhum pedido ativo hoje — veja o Histórico de hoje abaixo.'
                     : 'Nenhum pedido gerado para o ciclo de hoje. Use "Sincronizar e recalcular" para criar.'}
                 </div>
@@ -1207,6 +1282,7 @@ export default function AdminReposicaoPedidos() {
                         onCancelar={setCancelarPedido}
                         onVerPortal={setPortalPedido}
                         onDisparar={disparar}
+                        onConferir={conferir}
                         onDispararIgnorandoMinimo={podeOverride ? dispararIgnorandoMinimo : undefined}
                         disparando={disparandoLinha(p.id)}
                         somenteLeitura={!podeEscrever}
@@ -1215,6 +1291,8 @@ export default function AdminReposicaoPedidos() {
                         colunas={7}
                         cicloDeHoje={dataHoje}
                         recompra={recompradas[p.id]}
+                        marcado={marcados.has(p.id)}
+                        onMarcar={podeEscrever ? alternarMarcado : undefined}
                       />
                     ))}
                   </TableBody>
@@ -1264,6 +1342,7 @@ export default function AdminReposicaoPedidos() {
                             onCancelar={setCancelarPedido}
                             onVerPortal={setPortalPedido}
                             onDisparar={disparar}
+                            onConferir={conferir}
                             onDispararIgnorandoMinimo={podeOverride ? dispararIgnorandoMinimo : undefined}
                             disparando={disparandoLinha(p.id)}
                             somenteLeitura={!podeEscrever}
@@ -1401,6 +1480,10 @@ export default function AdminReposicaoPedidos() {
 
       </section>
 
+      {/* Sem `podeEscrever` aqui: papel relido no meio do lote apagaria os resultados. A gravação confere a permissão. */}
+      {revisandoLote && (
+        <LoteRevisaoDialog marcados={marcados} onFechar={() => setRevisandoLote(false)} onConcluido={limparMarcados} />
+      )}
       <DetalhesModal
         pedido={detalhesPedido}
         open={!!detalhesPedido}

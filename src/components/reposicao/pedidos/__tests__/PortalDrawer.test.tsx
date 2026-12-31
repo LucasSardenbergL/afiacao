@@ -112,9 +112,15 @@ describe('PortalDrawer — captura do portal assinada sob demanda', () => {
 
 describe('PortalDrawer — ações de compra são do master', () => {
   const conciliavel = () => ped({ status_envio_portal: 'indeterminado_requer_conciliacao' });
-  const reenviavel = () => ped({ status_envio_portal: 'falha_envio_portal' });
+  const reenviavel = () => ped({ status_envio_portal: 'falha_envio_portal', portal_protocolo: null });
   const recusado = () => ped({ status_envio_portal: 'erro_nao_retentavel', status: 'aprovado_aguardando_disparo' });
   const btn = (nome: RegExp) => screen.queryByRole('button', { name: nome });
+
+  it('com protocolo a fábrica já tem o pedido: nem o master vê Forçar reenvio', async () => {
+    abrir(ped({ status_envio_portal: 'falha_envio_portal', portal_protocolo: '123456' }));
+    await waitFor(() => expect(screen.getAllByText(/123456/).length).toBeGreaterThan(0));
+    expect(btn(/Forçar reenvio ao portal/)).toBeNull();
+  });
 
   it('master: Conciliar, Forçar reenvio e Cancelar aparecem nos estados certos, sem aviso', async () => {
     const a = abrir(conciliavel());

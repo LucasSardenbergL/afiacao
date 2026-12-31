@@ -20,8 +20,9 @@ export function lerRecompra(pedidoId: number, linhas: unknown): VereditoRecompra
   };
 }
 
+export const listarPedidos = (ids: readonly number[]): string => ids.map((n) => `#${n}`).join(", ") || "mais novo";
+
 export function mensagemRecomprado(pedidosNovos: readonly number[], skus: readonly string[]): string {
-  const novos = pedidosNovos.map((n) => `#${n}`).join(", ") || "mais novo";
-  return `Já recomprado no pedido ${novos} (SKU ${skus.join(", ") || "?"}). Nada foi enviado: reenviar compraria em dobro. ` +
+  return `Já recomprado no pedido ${listarPedidos(pedidosNovos)} (SKU ${skus.join(", ") || "?"}). Nada foi enviado: reenviar compraria em dobro. ` +
     `Cancele este pedido; o que ainda faltar volta no próximo ciclo.`;
 }

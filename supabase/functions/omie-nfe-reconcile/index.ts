@@ -27,6 +27,7 @@
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff, corsHeaders } from "../_shared/auth.ts";
+import { recusarHumanoNaoMaster } from "../_shared/gate-master.ts";
 import { cabeEspera } from "../_shared/omie-deadline.ts";
 import { chamarOmie, classificarResposta } from "../_shared/omie-cliente.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
@@ -341,6 +342,9 @@ Deno.serve(async (req) => {
   {
     const __auth = await authorizeCronOrStaff(req);
     if (!__auth.ok) return __auth.response;
+    // Humano só master (P2 da revisão dos lotes 8 a 11, 25/12/2026): nenhuma tela chama; o cron segue passando.
+    const recusaMaster = await recusarHumanoNaoMaster(req, __auth, "reconciliar as notas de entrada");
+    if (recusaMaster) return recusaMaster;
   }
 
   // ── SONDA DE VERSÃO ({"probe":true}) — a ÚNICA prova de QUAL bundle está no ar ────────────────
