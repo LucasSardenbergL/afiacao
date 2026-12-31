@@ -1,7 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
 import { waCandidatosChave } from "../_shared/wa-inbound.ts";
-import { conferirVetoParar, PRAZO_VETO_MS } from "../_shared/wa-veto-parar.ts";
+import { conferirVetoParar, PRAZO_VETO_MS } from "../_shared/whatsapp-veto-parar.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 
 const corsHeaders = {

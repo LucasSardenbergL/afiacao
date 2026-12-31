@@ -12,7 +12,7 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 // A MESMA chave da conversa do inbound (espelho TS de public.whatsapp_chave_telefone; cópia byte a byte de
 // src/lib/whatsapp/inbound.ts, vigiada por whatsapp-nucleo.parity.test.ts).
 import { waCandidatosChave, waChaveTelefone } from "../_shared/wa-inbound.ts";
-import { conferirVetoParar, PRAZO_VETO_MS } from "../_shared/wa-veto-parar.ts";
+import { conferirVetoParar, PRAZO_VETO_MS } from "../_shared/whatsapp-veto-parar.ts";
 import { clienteDoTelefone } from "./vinculo.ts";
 import { diaDaAutorizacao, viradaAntesDoPost } from "./virada.ts";
 
