@@ -209,6 +209,10 @@ describe('envio-pendente entre páginas da mesma aba', () => {
     const loja = await import('../envio-pendente');
     spy.mockRestore();
     const k = loja.iniciarEnvio('u1', 'c1', 'oi')!;
+    loja.marcarEnvio(k, 'sem_resposta');
+    guardado = guardado!.replace('sem_resposta', 'incerto'); // outra página conferiu
+    ouvintes.forEach((f) => f({ persisted: true }));
+    expect(loja.lerEnvios()).toMatchObject([{ chave: k, situacao: 'incerto' }]);
     limite = 0;
     loja.marcarEnvio(k, 'nao_enviado');
     guardado = '[]';
