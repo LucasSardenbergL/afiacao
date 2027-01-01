@@ -1,0 +1,3 @@
+# Autorização: sandbox_exec* entrava por login e inseria em public sem passar pela RLS, disparando gatilhos SECURITY DEFINER.
+# Login real antes/depois, app e leitura preservados, a migration recusa 13 estados ruins e a reversão devolve o ACL inteiro.
+db/test-public-sem-insert-sandbox.sh 52 falsificar=12
