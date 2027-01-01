@@ -207,6 +207,8 @@ export function avaliarCotacaoProposta(input: {
 
 /** Forma jurídica no fim do nome ("LTDA", "- ME", "EIRELI EPP", "S/A"): ninguém cumprimenta por ela. */
 const FORMA_JURIDICA = /[\s,.-]+(?:ltda|me|mei|epp|eireli|s\/a|s\.a)\.?$/i;
+/** CPF/CNPJ em qualquer escrita, com ou sem o rótulo: mascarado (tem *) ou 8+ dígitos, mesmo espaçados ou grudados em letra. */
+const DOCUMENTO = /(?:\b(?:CPF|CNPJ)\W*)?(?:(?:\d[\d.\-/]*)?\*[\d.*\-/]*|\d(?:[\s.\-/]*\d){7,})/gi;
 const LIGACAO = new Set(['de', 'da', 'do', 'das', 'dos', 'e']);
 
 function palavraLegivel(p: string, i: number): string {
@@ -225,9 +227,7 @@ function palavraLegivel(p: string, i: number): string {
 export function nomeParaSaudacao(cadastro: string | null | undefined): string | null {
   let nome = (cadastro ?? '')
     .replace(/&amp;/gi, '&')
-    .replace(/[\s-]*\bCPF\b.*$/i, '')                 // "FULANO - CPF:***000000**"
-    .replace(/\*+[\d.-]*\**/g, ' ')                   // "FULANO ***000000**"
-    .replace(/\d{2}\.\d{3}\.\d{3}(?:\/\d{4}-\d{2})?|\d{3}\.\d{3}\.\d{3}-\d{2}|\b\d{8,14}\b/g, ' ')
+    .replace(DOCUMENTO, ' ').replace(/\b(?:CPF|CNPJ)[\s:.-]*$/i, '')
     .replace(/\s+/g, ' ').replace(/^[\s.,-]+|[\s,-]+$/g, '');
   while (FORMA_JURIDICA.test(nome)) nome = nome.replace(FORMA_JURIDICA, '');
   if (!/\p{L}/u.test(nome)) return null;

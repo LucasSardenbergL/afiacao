@@ -283,6 +283,8 @@ describe('nomeParaSaudacao — como a mensagem chama o cliente', () => {
     ['EXEMPLO INDUSTRIA &amp; COMERCIO LTDA', 'Exemplo Industria & Comercio'],
     ['Marcenaria do Exemplo', 'Marcenaria do Exemplo'], // já escrito direito: não mexe
     ['VIDRAÇARIA ÂMBAR', 'Vidraçaria Âmbar'],
+    ['OFICINA CPF INDUSTRIAL', 'Oficina CPF Industrial'], // rótulo sem documento faz parte do nome
+    ['OFICINA 262', 'Oficina 262'],
   ])('%s → %s', (cadastro, esperado) => expect(nomeParaSaudacao(cadastro)).toBe(esperado));
 
   it.each([
@@ -291,6 +293,13 @@ describe('nomeParaSaudacao — como a mensagem chama o cliente', () => {
     ['FULANO DOS SANTOS- CPF:***000000**', 'Fulano dos Santos'],
     ['FULANO DE TAL 00000000000', 'Fulano de Tal'],
     ['FULANO DE TAL 000.000.000-00', 'Fulano de Tal'],
+    ['OFICINA EXEMPLO 000 000 000-00', 'Oficina Exemplo'],
+    ['OFICINA EXEMPLO CNPJ00000000000100', 'Oficina Exemplo'],
+    ['OFICINA EXEMPLO00000000000', 'Oficina Exemplo'],
+    ['OFICINA EXEMPLO CNPJ: 00.000.000/0001-00', 'Oficina Exemplo'],
+    ['CPF 000.000.000-00 OFICINA EXEMPLO', 'Oficina Exemplo'],
+    ['OFICINA EXEMPLO CPF 000.***.***-00', 'Oficina Exemplo'],
+    ['OFICINA EXEMPLO - CPF', 'Oficina Exemplo'],
   ])('documento nunca vai na mensagem: %s', (cadastro, esperado) => expect(nomeParaSaudacao(cadastro)).toBe(esperado));
 
   it.each([null, undefined, '', '   ', '54.000.000', '***'])('sem nome (%s) → null, e a proposta trava', (v) => {
