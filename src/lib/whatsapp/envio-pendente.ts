@@ -58,7 +58,12 @@ function carregar(): boolean {
     return false;
   }
   lido = true;
-  publicar([...interpretar(bruto), ...envios]);
+  // O guardado vale mais que o aviso criado em memória enquanto não dava para ler: dois registros do mesmo texto
+  // seriam duas chaves para uma intenção só.
+  const guardados = interpretar(bruto);
+  const mesmo = (a: EnvioPendente, b: EnvioPendente) =>
+    a.usuarioId === b.usuarioId && a.conversationId === b.conversationId && a.texto === b.texto;
+  publicar([...guardados, ...envios.filter((e) => !guardados.some((g) => mesmo(g, e)))]);
   return true;
 }
 
@@ -144,4 +149,13 @@ export function recarregarEnvios(): void {
   envios = [];
   lido = false;
   if (!carregar()) publicar([]);
+}
+
+/**
+ * O banco aceita o mesmo UUID em várias grafias (maiúsculas, sem hífens, entre chaves) e a intenção é guardada pelo id
+ * da conversa: sem uma grafia só, a mesma conversa teria duas chaves. O que não é UUID volta como veio, e o banco recusa.
+ */
+export function idCanonico(id: string): string {
+  const hex = id.trim().toLowerCase().replace(/[{}-]/g, '');
+  return /^[0-9a-f]{32}$/.test(hex) ? hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5') : id.trim();
 }

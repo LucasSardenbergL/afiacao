@@ -245,8 +245,8 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - *PARAR largo demais:* saiu a busca da edge por `waCandidatosChave`, que barrava `+33987654321` por causa de `33987654321` e o celular `11932345678` por causa do fixo `1132345678`. O veto do banco já confere as variantes verdadeiras.
 - *Janela residual do PARAR:* a mesma do registro anterior, agora limitada a 3 s da consulta + 15 s do envio também no texto livre.
 - *Ordem de deploy:* migration, edge e Publish. Entre a edge e o Publish, a tela antiga não envia (400 `chave_obrigatoria`).
-- Prova: `db/test-whatsapp-texto-reserva.sh`, 19 sabotagens em C e pt_BR; 29 na edge e 18 na tela.
-- *Codex:* desenho reprovado e refeito; código reprovado duas vezes: 2 P0 (as duas passagens de uma chave para outra) e, na conferência, 3 P0 (dúvida só projetada na resposta, vínculo escolhido sem trava, armazenamento ilegível lido como vazio).
+- Prova: `db/test-whatsapp-texto-reserva.sh`, 19 sabotagens em C e pt_BR; 30 na edge e 22 na tela.
+- *Codex:* desenho reprovado e refeito; código reprovado duas vezes: 2 P0 (as duas passagens de uma chave para outra) e, na conferência, 3 P0 (dúvida só projetada na resposta, vínculo escolhido sem trava, armazenamento ilegível lido como vazio). A 2ª conferência fechou o banco e achou na tela mais 1 P0 (a chave era escolhida em dois momentos do hook; agora é uma vez, no clique) e 1 P1 (UUID sem hífens valia por outra conversa).
 
 - **Conversas do mesmo celular com clientes diferentes, e a ordem das travas da parada** (migration `20261224190000`, achados do Fable na revisão do #4811):
   - *Aviso na tela:* `get_whatsapp_conversa_linha` usa o MESMO predicado do veto `telefone_sem_dono_inequivoco` (`whatsapp_phone_candidates` + `IS DISTINCT FROM`), não o da linha provada: a conversa irmã sem cliente e a série 6 também barram. Responde só quem resolve (`corrigir`, `gestao`, `outro_numero`, `parou`), sem nome nem documento. Falha de leitura aparece como "não consegui conferir".

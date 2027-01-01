@@ -38,11 +38,8 @@ export function useSendWhatsapp(conversationId: string | undefined) {
   const qc = useQueryClient();
   const usuarioId = useAuth().user?.id;
   const threadKey = ['whatsapp', 'thread', conversationId] as const;
-  return useMutation({
-    mutationFn: async (text: string) => {
-      if (!conversationId || !usuarioId) throw new ErroEnvioWhatsapp('', true);
-      const chave = iniciarEnvio(usuarioId, conversationId, text);
-      if (!chave) throw new ErroEnvioWhatsapp('sem_armazenamento', true);
+  const { mutateAsync } = useMutation({
+    mutationFn: async ({ text, chave }: { text: string; chave: string }) => {
       const { data, error } = await supabase.functions.invoke('whatsapp-send', {
         body: { conversationId, text, chave },
       });
@@ -54,21 +51,18 @@ export function useSendWhatsapp(conversationId: string | undefined) {
     // Optimistic: a mensagem aparece na thread NO CLIQUE — antes ela só
     // surgia após edge (whatsapp-send → 360dialog, 1-3s+) + invalidate +
     // refetch, parecendo que o envio não funcionou (anti-padrão de chat).
-    onMutate: async (text: string) => {
-      if (!conversationId || !usuarioId) return { otimistaId: null as string | null, chave: null as string | null };
-      // Antes de qualquer espera: se a página morrer no meio, a chave desta intenção já está guardada.
-      const chave = iniciarEnvio(usuarioId, conversationId, text);
-      if (!chave) throw new ErroEnvioWhatsapp('sem_armazenamento', true);
+    onMutate: async ({ text }) => {
+      if (!conversationId) return { otimistaId: null as string | null };
       await qc.cancelQueries({ queryKey: threadKey });
       const otimista = montarMensagemOtimista(conversationId, text, new Date().toISOString());
       qc.setQueryData<WaMessage[]>(threadKey, (old) => (old ? [...old, otimista] : [otimista]));
-      return { otimistaId: otimista.id as string | null, chave: chave as string | null };
+      return { otimistaId: otimista.id as string | null };
     },
     // Rollback CIRÚRGICO por id (NUNCA snapshot-restore): o cache da thread é
     // alimentado por realtime — restaurar um snapshot apagaria mensagens
     // INBOUND do cliente chegadas durante o send, e com 2 envios em voo
     // ressuscitaria a otimista do envio anterior (revisão adversarial).
-    onError: (e: Error, text, ctx) => {
+    onError: (e: Error, { chave }, ctx) => {
       if (ctx?.otimistaId) {
         qc.setQueryData<WaMessage[]>(threadKey, (old) =>
           old ? old.filter((m) => m.id !== ctx.otimistaId) : old,
@@ -77,24 +71,21 @@ export function useSendWhatsapp(conversationId: string | undefined) {
       const erro = e instanceof ErroEnvioWhatsapp ? e : new ErroEnvioWhatsapp('', false);
       if (erro.nadaEnviado) {
         // Aqui, e não no callback do formulário: ele se perde com dois envios seguidos ou ao trocar de conversa.
-        if (ctx?.chave) marcarEnvio(ctx.chave, 'nao_enviado');
-        else if (conversationId && usuarioId) guardarNaoEnviado(usuarioId, conversationId, text);
+        marcarEnvio(chave, 'nao_enviado');
         toast.error(MENSAGENS[erro.codigo] ?? 'Falha ao enviar. Nada foi enviado ao cliente.');
         return;
       }
       // Pode ter saído: a intenção fica guardada com a chave, e o aviso fica na conversa (EnviosSemConfirmacao).
       const incerto = erro.codigo === 'send_incerto';
-      if (ctx?.chave) marcarEnvio(ctx.chave, incerto ? 'incerto' : 'sem_resposta');
+      marcarEnvio(chave, incerto ? 'incerto' : 'sem_resposta');
       toast.warning('Não sabemos se a mensagem chegou ao cliente. Veja o aviso na conversa.');
       qc.invalidateQueries({ queryKey: threadKey });
     },
-    onSuccess: (data, _text, ctx) => {
+    onSuccess: (data, { chave }) => {
       const r = data as { persisted?: boolean; duplicado?: boolean };
       // A edge envia ANTES de persistir: sem o registro, o aviso guarda a prova de que saiu (o refetch apaga a otimista).
-      if (ctx?.chave) {
-        if (r.persisted === false) marcarEnvio(ctx.chave, 'sem_historico');
-        else removerEnvio(ctx.chave);
-      }
+      if (r.persisted === false) marcarEnvio(chave, 'sem_historico');
+      else removerEnvio(chave);
       if (r.persisted === false) toast.warning('Mensagem enviada ao cliente, mas não registrada no histórico.');
       else if (r.duplicado) toast.info('Esta mensagem já tinha saído. Não enviei de novo.');
       // Reconciliação: o realtime já costuma trocar a otimista pela mensagem
@@ -102,4 +93,23 @@ export function useSendWhatsapp(conversationId: string | undefined) {
       qc.invalidateQueries({ queryKey: threadKey });
     },
   });
+
+  /**
+   * A chave é escolhida aqui, uma vez só, e segue no pedido e no desfecho: se cada etapa procurasse a sua, o desfecho
+   * de um envio poderia cair na chave de outro. Nunca rejeita: o resultado aparece em toast e no aviso da conversa.
+   */
+  const enviar = async (text: string): Promise<void> => {
+    if (!conversationId || !usuarioId) {
+      toast.error('Falha ao enviar. Nada foi enviado ao cliente.');
+      return;
+    }
+    const chave = iniciarEnvio(usuarioId, conversationId, text);
+    if (!chave) {
+      guardarNaoEnviado(usuarioId, conversationId, text);
+      toast.error(MENSAGENS.sem_armazenamento);
+      return;
+    }
+    await mutateAsync({ text, chave }).catch(() => undefined);
+  };
+  return { enviar };
 }

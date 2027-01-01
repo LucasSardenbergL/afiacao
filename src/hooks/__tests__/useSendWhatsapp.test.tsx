@@ -33,8 +33,8 @@ function montar(conversa = 'c1') {
   const qc = new QueryClient();
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
   const { result } = renderHook(() => useSendWhatsapp(conversa), { wrapper });
-  return Object.assign(async (t: string) => { await act(async () => { await result.current.mutateAsync(t).catch(() => undefined); }); },
-    { semEsperar: (t: string) => act(() => { result.current.mutate(t); }) });
+  return Object.assign(async (t: string) => { await act(async () => { await result.current.enviar(t); }); },
+    { semEsperar: (t: string) => act(() => { void result.current.enviar(t); }) });
 }
 
 beforeEach(() => { auth.user = { id: 'u1' }; sessionStorage.clear(); recarregarEnvios(); invoke.mockReset(); vi.clearAllMocks(); });
@@ -126,6 +126,19 @@ describe('useSendWhatsapp: a chave é da intenção de envio', () => {
     await montar()('oi');
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(new Set(chaves()).size).toBe(1);
+  });
+
+  it('leitura que volta não junta dois registros do mesmo texto: o desfecho cai na chave que foi ao servidor', async () => {
+    invoke.mockResolvedValueOnce(http({ error: 'window_closed', nada_enviado: true })).mockResolvedValue(semRede);
+    await montar()('oi');
+    const real = sessionStorage;
+    vi.stubGlobal('sessionStorage', { getItem: () => { throw new DOMException('x', 'SecurityError'); }, setItem: (k: string, v: string) => real.setItem(k, v) });
+    try { recarregarEnvios(); await montar()('oi'); } finally { vi.unstubAllGlobals(); }
+    expect(lerEnvios()).toMatchObject([{ texto: 'oi', situacao: 'nao_enviado' }]);
+    await montar()('oi');
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(lerEnvios()).toMatchObject([{ chave: chaves()[1], situacao: 'sem_resposta' }]);
+    expect(lerEnvios()).toHaveLength(1);
   });
 
   it('sem onde guardar, a prova de que já saiu não vira "não enviada"', async () => {
@@ -220,11 +233,25 @@ describe('WhatsappInbox: campo de resposta', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
   });
 
-  it('endereço em maiúsculas é a mesma conversa', async () => {
+  it.each([C.toUpperCase(), C.replace(/-/g, ''), `{${C}}`])('endereço %s é a mesma conversa', async (grafia) => {
     invoke.mockResolvedValue(semRede);
-    abrir(C.toUpperCase());
+    abrir(grafia);
     enviar('oi');
     await waitFor(() => expect(lerEnvios()).toMatchObject([{ conversationId: C, situacao: 'sem_resposta' }]));
+  });
+
+  it('conferir limpa o mesmo texto redigitado, e só ele', async () => {
+    invoke.mockResolvedValue(semRede);
+    abrir(C);
+    enviar('oi');
+    const conferir = async () => fireEvent.click(await screen.findByRole('button', { name: 'Conferir ou enviar' }));
+    await screen.findByRole('button', { name: 'Conferir ou enviar' });
+    fireEvent.change(campo(), { target: { value: 'outra coisa' } });
+    await conferir();
+    expect(campo().value).toBe('outra coisa');
+    fireEvent.change(campo(), { target: { value: 'oi' } });
+    await conferir();
+    expect(campo().value).toBe('');
   });
 
   it('dois envios seguidos recusados: nenhum texto se perde', async () => {

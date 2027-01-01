@@ -176,7 +176,7 @@ Deno.serve(async (req) => {
 
   const nowIso = new Date().toISOString();
   // A mensagem JÁ foi enviada ao cliente. Se a persistência falhar, NÃO falhamos o request,
-  // mas logamos alto e sinalizamos persisted=false (histórico pode ficar inconsistente).
+  // mas logamos alto e sinalizamos persisted=false. É só sobre a MENSAGEM: o reenvio da mesma chave responde igual.
   const { error: insErr } = await supabase.from("whatsapp_messages").insert({
     conversation_id: conversationId, wa_message_id: waId, direction: "out", type: "text",
     body: text, status: "sent", sender_user_id: auth.via === "staff" ? auth.userId : null, wa_timestamp: nowIso,
@@ -186,5 +186,5 @@ Deno.serve(async (req) => {
   if (insErr || updErr) console.error("[whatsapp-send] persistência falhou (msg já enviada)", insErr, updErr);
   await finalizar(insErr ? "enviado_sem_historico" : "enviado", waId, null);
 
-  return json({ ok: true, wa_message_id: waId, persisted: !insErr && !updErr });
+  return json({ ok: true, wa_message_id: waId, persisted: !insErr });
 });

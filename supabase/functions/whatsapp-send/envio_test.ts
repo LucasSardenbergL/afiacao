@@ -16,7 +16,7 @@ const aceite = () => json({ messages: [{ id: "wamid.1" }] });
 const DUVIDA = ["em_voo", "incerto", "enviado_sem_historico"];
 
 function cenario(o: {
-  conversa?: Conversa; provedor?: (r: Request) => Response | Promise<Response>; historico?: () => Response;
+  conversa?: Conversa; provedor?: (r: Request) => Response | Promise<Response>; historico?: () => Response; atualizar?: () => Response;
   reserva?: () => Response; veto?: () => Response; finalizar?: () => Response | null;
 } = {}) {
   h.limpar();
@@ -57,6 +57,7 @@ function cenario(o: {
     }
     if (pathname.endsWith("/rpc/whatsapp_texto_veto")) return o.veto?.() ?? json("livre");
     if (pathname === "/rest/v1/whatsapp_messages") return o.historico?.() ?? json([], 201);
+    if (pathname === "/rest/v1/whatsapp_conversations" && r.method === "PATCH" && o.atualizar) return o.atualizar();
     if (pathname === "/rest/v1/whatsapp_conversations" && r.method === "GET") {
       lidas.push(new URL(r.url).searchParams.get("id") ?? "");
       return json({ opt_in_status: "opt_in", last_inbound_at: new Date().toISOString(), ...(o.conversa ?? { phone_e164: "+5537999990000", phone_key: "37999990000" }) });
@@ -112,6 +113,12 @@ t("enviado sem histórico: o reenvio continua avisando que não ficou registrado
   const b = await c.enviar();
   igual([a.corpo.persisted, b.corpo.persisted, b.corpo.duplicado, c.posts.length, c.linhas[0].status],
     [false, false, true, 1, "enviado_sem_historico"], "sem histórico");
+});
+t("mensagem gravada e só a conversa não atualizada: conta como registrada, e o reenvio diz o mesmo", async () => {
+  const c = cenario({ atualizar: () => json({ message: "x", code: "57014" }, 500) });
+  const a = await c.enviar();
+  const b = await c.enviar();
+  igual([a.corpo.persisted, b.corpo.persisted, c.posts.length, c.linhas[0].status], [true, true, 1, "enviado"], "conversa");
 });
 t("recusa provada é final para a chave; nova chave pode sair", async () => {
   let n = 0;

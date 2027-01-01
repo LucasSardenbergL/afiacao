@@ -6,7 +6,7 @@ import { SlaBadge } from '@/components/whatsapp/SlaBadge';
 import { ClienteDaConversa } from '@/components/whatsapp/ClienteDaConversa';
 import { EnviosSemConfirmacao } from '@/components/whatsapp/EnviosSemConfirmacao';
 import { useSendWhatsapp } from '@/hooks/useSendWhatsapp';
-import { estaEnviando } from '@/lib/whatsapp/envio-pendente';
+import { estaEnviando, idCanonico } from '@/lib/whatsapp/envio-pendente';
 import { useAuth } from '@/contexts/AuthContext';
 import { toast } from 'sonner';
 import { isOptimisticMessage, THREAD_LIMIT } from '@/lib/whatsapp/thread-cache';
@@ -30,22 +30,27 @@ function ReplyForm({ conversationId }: { conversationId: string }) {
   const send = useSendWhatsapp(conversationId);
   const [draft, setDraft] = useState('');
   const usuarioId = useAuth().user?.id;
+  const repetir = (t: string) => {
+    // o mesmo texto redigitado no campo sairia outra vez depois da confirmação
+    setDraft((atual) => (atual.trim() === t ? '' : atual));
+    void send.enviar(t);
+  };
   return (
     <>
-      <EnviosSemConfirmacao conversationId={conversationId} onRepetir={(t) => send.mutate(t)} onEditar={setDraft} campoVazio={!draft} />
+      <EnviosSemConfirmacao conversationId={conversationId} onRepetir={repetir} onEditar={setDraft} campoVazio={!draft} />
       <form
         className="p-3 border-t flex gap-2"
         onSubmit={(e) => {
           e.preventDefault();
           const t = draft.trim();
-          if (!t) return;
+          if (!t || !usuarioId) return;
           // Limpa sempre: deixar o texto no campo faria o 2º clique virar outro envio assim que o 1º terminasse.
           setDraft('');
-          if (usuarioId && estaEnviando(usuarioId, conversationId, t)) {
+          if (estaEnviando(usuarioId, conversationId, t)) {
             toast.info('Esta mensagem já está sendo enviada.');
             return;
           }
-          send.mutate(t);
+          void send.enviar(t);
         }}
       >
         <Input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Responder…" autoFocus />
@@ -103,8 +108,7 @@ export default function WhatsappInbox() {
   // Conversa ativa na URL (?conversa=) — deep-link do CTA "Responder" da fila
   // do Meu Dia (PR-2 do Canal WhatsApp) e sobrevive a F5 (convenção useUrlState).
   const [urlState, setUrlState] = useUrlState({ conversa: '' });
-  // minúsculas: o banco trata as duas grafias como a mesma conversa, e a chave do envio é guardada por este id
-  const activeId = urlState.conversa.trim().toLowerCase() || undefined;
+  const activeId = idCanonico(urlState.conversa) || undefined;
   const setActiveId = (id: string) => setUrlState({ conversa: id });
   const threadQuery = useWhatsappThread(activeId);
   const messages = threadQuery.data ?? [];
