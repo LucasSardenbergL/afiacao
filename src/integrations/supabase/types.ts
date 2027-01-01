@@ -28852,6 +28852,7 @@ export type Database = {
           vinculado_a: string | null
           wa_message_id: string | null
         }
+        ComputedFields: never
         Insert: {
           chave: string
           conversation_id: string
