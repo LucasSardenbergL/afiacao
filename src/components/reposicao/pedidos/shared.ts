@@ -357,6 +357,18 @@ export function decidirAcaoPortal(status: StatusEnvioPortal | null | undefined, 
   return { kind: 'nenhuma' };
 }
 
+/** O robô não passa de poucos minutos por pedido; 15 é o prazo que o banco também exige para "A fábrica não recebeu". */
+export const MINUTOS_ENVIO_PRESO = 15;
+
+/** Decide só se a TELA oferece a saída; quem confere o prazo de verdade é o servidor. Sem carimbo legível, não oferece. */
+export function envioPreso(
+  p: { status_envio_portal: StatusEnvioPortal | null | undefined; atualizado_em?: string | null },
+  agora: number = Date.now(),
+): boolean {
+  if (p.status_envio_portal !== 'enviando_portal' || !p.atualizado_em) return false;
+  return agora - Date.parse(p.atualizado_em) > MINUTOS_ENVIO_PRESO * 60_000;
+}
+
 // A recusa DEFINITIVA do portal não escreve o `status` do pedido: `recusarPreBrowserless` (e a
 // classificação pós-Browserless) grava só `status_envio_portal='erro_nao_retentavel'`, e o pedido segue
 // `aprovado_aguardando_disparo`. Até 2026-09-06 a ÚNICA ação oferecida aqui era "Forçar reenvio", que

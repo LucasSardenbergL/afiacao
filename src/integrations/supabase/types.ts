@@ -37597,6 +37597,10 @@ export type Database = {
         }
         Returns: string
       }
+      whatsapp_envio_veto: {
+        Args: { p_conversa: string; p_envio?: string }
+        Returns: string
+      }
       whatsapp_inbound_corte: {
         Args: { p_convs: string[]; p_variantes: string[] }
         Returns: string

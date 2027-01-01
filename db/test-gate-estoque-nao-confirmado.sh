@@ -221,14 +221,25 @@ eq "M1 run_id casa o log"        "$(Pq -c 'SELECT count(*) FROM reposicao_motor_
 
 # ── ZONA 5: FALSIFICAÇÃO (sabota → exige VERMELHO → restaura) ──
 echo "── falsificação ──"
-falsify() { # $1 desc | $2 sed-expr | $3 SQL-valor (eval) | $4 valor_são (deve MUDAR após sabotar)
-  sed "$2" "$MIG" > "$RODADA/mig-gate-sab.sql"
+# As PÓS da fixture pinam o TEXTO do motor e abortam a sabotagem antes de ela ser medida (foi o rc=3 da FAL2 desde a
+# POS-BQ1): elas saem, TODAS, para a prova medir COMPORTAMENTO. O controle em falsifica_de prova que tirá-las não muda nada.
+# shellcheck disable=SC2016  # é regex do perl, não variável do shell
+SEM_POS='s/DO (\$pos\w*\$).*?\1;//sg;'
+falsifica_de() { # $1 desc | $2 valor | $3 são — usa base-sab.sql (controle) e mig-gate-sab.sql (sabotada)
+  P -q -f "$RODADA/base-sab.sql" >/dev/null   # CONTROLE: sem as PÓS e sem sabotagem o valor é o são
+  P -q -c "TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;" >/dev/null; run_ciclo
+  local ctl; ctl="$(eval "$2")"
   P -q -f "$RODADA/mig-gate-sab.sql" >/dev/null
-  P -q -c "TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;" >/dev/null
-  run_ciclo
-  local got; got="$(eval "$3")"
-  if [ "$got" != "$4" ]; then ok "FALSIFY $1 (são=$4 → furado=$got)"; else bad "FALSIFY $1 — assert SEM DENTE (seguiu $4)"; fi
+  P -q -c "TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;" >/dev/null; run_ciclo
+  local got; got="$(eval "$2")"
+  if [ "$ctl" = "$3" ] && [ "$got" != "$3" ]; then ok "FALSIFY $1 (são=$ctl → furado=$got)"; else bad "FALSIFY $1 — controle=$ctl furado=$got (são=$3)"; fi
   P -q -f "$MIG" >/dev/null
+}
+falsify() { # $1 desc | $2 sed-expr (tem de casar) | $3 SQL-valor (eval) | $4 valor_são (deve MUDAR após sabotar)
+  perl -0pe "$SEM_POS" "$MIG" > "$RODADA/base-sab.sql"
+  sed "$2" "$RODADA/base-sab.sql" > "$RODADA/mig-gate-sab.sql"
+  if cmp -s "$RODADA/base-sab.sql" "$RODADA/mig-gate-sab.sql"; then bad "FALSIFY $1 — a sabotagem não casou"; return; fi
+  falsifica_de "$1" "$3" "$4"
 }
 
 # FAL1 — gate-off: remove "AND NOT sn.suprimido" (os 2 inserts) → C1 seed-only volta a GERAR pedido
@@ -516,26 +527,18 @@ eq "N1 sem referência a posição sem data não vota" "$(log_sem_ref)" "0"
 roda
 eq "N1 com a referência de volta ela vota"     "$(log_conta 720009)" "1"
 
-# As PÓS da fixture barram a sabotagem do texto que elas pinam: aqui elas saem, para a prova medir COMPORTAMENTO.
 falsify_sem_pos() { # $1 desc | $2 programa perl (tem de casar) | $3 valor | $4 são
-  perl -0pe 's/DO \$pos_rva\$.*?\$pos_rva\$;//s; s/DO \$pos_rf\$.*?\$pos_rf\$;//s; s/DO \$pos_mc\$.*?\$pos_mc\$;//s;' "$MIG" > "$RODADA/base-sab.sql"
+  perl -0pe "$SEM_POS" "$MIG" > "$RODADA/base-sab.sql"
   if ! perl -0pe "\$n = $2; END { exit(\$n == 1 ? 0 : 3) }" "$RODADA/base-sab.sql" > "$RODADA/mig-gate-sab.sql"; then
     bad "FALSIFY $1 — a sabotagem não casou"; return
   fi
-  P -q -f "$RODADA/base-sab.sql" >/dev/null   # CONTROLE: sem as PÓS e sem sabotagem o valor é o são
-  P -q -c "TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;" >/dev/null; run_ciclo
-  local ctl; ctl="$(eval "$3")"
-  P -q -f "$RODADA/mig-gate-sab.sql" >/dev/null
-  P -q -c "TRUNCATE reposicao_estoque_nao_confirmado_log, reposicao_motor_run;" >/dev/null; run_ciclo
-  local got; got="$(eval "$3")"
-  if [ "$ctl" = "$4" ] && [ "$got" != "$4" ]; then ok "FALSIFY $1 (são=$ctl → furado=$got)"; else bad "FALSIFY $1 — controle=$ctl furado=$got (são=$4)"; fi
-  P -q -f "$MIG" >/dev/null
+  falsifica_de "$1" "$3" "$4"
 }
 falsify_sem_pos "gatilho-cego-ao-velho" 's/OR COALESCE\(CASE WHEN dw\.estoque_fonte/OR false AND COALESCE(CASE WHEN dw.estoque_fonte/' 'log_conta 710001' "1"
 falsify_sem_pos "log-so-qtde-positiva"  's/\(sn\.qtde_sugerida > 0 OR sn\.retrato_fora_do_sync\)/(sn.qtde_sugerida > 0)/' 'log_conta 710001' "1"
 falsify_sem_pos "gatilho-cego-ao-grupo" 's/ELSE ge\.grupo_retrato_fora_do_sync END,\n/ELSE false END,\n/' 'log_conta 710003' "1"
 # shellcheck disable=SC2016  # $1 é o grupo capturado do perl, não variável do shell
-falsify_sem_pos "loga-todo-mundo"       's/(OR COALESCE\(CASE WHEN dw\.estoque_fonte)/OR true $1/ && s/COALESCE\(b\.grupo_retrato_fora_do_sync OR b\.grupo_nao_confirmado,.*?\) AS retrato_fora_do_sync/true AS retrato_fora_do_sync/s && s/b\.linha_nao_confirmada OR b\.linha_retrato_fora_do_sync\) AS suprimido/true) AS suprimido/' 'log_conta 710002' "0"
+falsify_sem_pos "loga-todo-mundo"       's/(OR COALESCE\(CASE WHEN dw\.estoque_fonte)/OR true $1/ && s/COALESCE\(b\.grupo_retrato_fora_do_sync OR b\.grupo_nao_confirmado,.*?\) AS retrato_fora_do_sync/true AS retrato_fora_do_sync/s && s/b\.linha_nao_confirmada OR b\.linha_retrato_fora_do_sync\)\) AS suprimido/true)) AS suprimido/' 'log_conta 710002' "0"
 falsify_sem_pos "inativo-soma-calado"   's/OR bool_or\(COALESCE\(ssg\.ativo_no_omie, true\) = false/OR bool_or(false/' 'log_conta 720001' "1"
 falsify_sem_pos "pendente-velho-calado" 's/\+ COALESCE\(sea\.estoque_pendente_entrada, 0\) \+ COALESCE\(et\.qtde, 0\) \* e\.conv <> 0/+ COALESCE(et.qtde, 0) * e.conv <> 0/' 'log_conta 720002' "1"
 falsify_sem_pos "caminho-velho-calado"  's/ \+ COALESCE\(et\.qtde, 0\) \* e\.conv <> 0/ <> 0/' 'log_conta 720006' "1"
@@ -567,7 +570,7 @@ falsify_sem_pos "futuro-confirma-posicao"  's/CASE WHEN inv\.synced_at <= v_retr
 falsify_sem_pos "teto-sem-folga"           's/GREATEST\(v_retrato_ref, now\(\)\) \+ INTERVAL .1 hour./GREATEST(v_retrato_ref, now())/' "isolada 100002 '30 minutes'" "1/0"
 
 # 2ª camada sozinha: com o gatilho aberto para todo mundo, quem está acima do ponto e não é suspeito continua sem comprar.
-if perl -0pe 's/DO \$pos_rva\$.*?\$pos_rva\$;//s; s/DO \$pos_rf\$.*?\$pos_rf\$;//s; s/DO \$pos_mc\$.*?\$pos_mc\$;//s; $n = s/(OR COALESCE\(CASE WHEN dw\.estoque_fonte = .estimado. THEN false ELSE ge\.grupo_retrato_fora_do_sync END)/OR true $1/; END { exit($n == 1 ? 0 : 3) }' "$MIG" > "$RODADA/aberto.sql"; then ok "2a camada: a abertura do gatilho casou"; else bad "2a camada: a abertura do gatilho não casou"; fi
+if perl -0pe "$SEM_POS"' $n = s/(OR COALESCE\(CASE WHEN dw\.estoque_fonte = .estimado. THEN false ELSE ge\.grupo_retrato_fora_do_sync END)/OR true $1/; END { exit($n == 1 ? 0 : 3) }' "$MIG" > "$RODADA/aberto.sql"; then ok "2a camada: a abertura do gatilho casou"; else bad "2a camada: a abertura do gatilho não casou"; fi
 P -q -f "$RODADA/aberto.sql" >/dev/null; roda
 eq "2a camada segura sozinha a linha entre ponto e máximo" "$(conta 710006)" "0"
 perl -0pe '$n = s/AND sn\.estoque_efetivo <= sn\.ponto_pedido//g; END { exit($n >= 1 ? 0 : 3) }' "$RODADA/aberto.sql" > "$RODADA/aberto-sem2.sql" || bad "2a camada: a remoção não casou"

@@ -246,6 +246,8 @@ CV_PREDECESSORAS=(
 #     20261226040000 (md5 0d8550be…), que está FORA (acima). Prova: db/test-sayerlack-portal-fechado.sh, 34 asserts.
 #   · 20261228030000 (reposição · o mínimo forçado desconta a fila) recria a MESMA função; a PRE exige o corpo da
 #     20261227200000 (md5 de2e4a5b…), que está FORA (acima). Prova: db/test-minimo-forcado-fila.sh, 50 asserts.
+#   · 20261231210000 (reposição · a fila do código antigo abate também sem mínimo) recria a MESMA função; a PRE exige o corpo
+#     da 20261228030000 (md5 e5a69d08…), que está FORA (acima). Prova: db/test-fila-codigo-antigo-sem-minimo.sh, 22 asserts.
 CV_FORA=(
   "20261111100000_radar_acompanhamento_pacote_g.sql"
   "20261111134000_radar_posse_pacote_l.sql"
@@ -268,6 +270,7 @@ CV_FORA=(
   "20261226040000_reposicao_bloqueio_item_em_envio.sql"
   "20261227200000_reposicao_sayerlack_portal_fechado.sql"
   "20261228030000_reposicao_minimo_forcado_desconta_fila.sql"
+  "20261231210000_reposicao_fila_codigo_antigo_sem_minimo.sql"
 )
 _cv_fora() {
   local x

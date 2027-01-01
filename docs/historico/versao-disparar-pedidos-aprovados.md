@@ -154,3 +154,15 @@ Da 4ª revisão, ainda antes do deploy:
 - **A reconciliação por duplicata** tinha o mesmo defeito da conferência (apagava o aviso ao fornecedor) e ganhou a mesma condição. Só vale depois do claim deste run (5ª
   revisão): erro anterior com "já cadastrado" no texto gravaria sem condição.
 - **Aprovado com disparo interrompido** segurava os itens sem aparecer na fila de atenção. Agora aparece depois de 15 min.
+
+`v1.30-divisao-recusada-nao-envia` (2026-12-31): pedido grande da Sayerlack com disparo anterior sem resposta era dividido, e os lotes
+saem com códigos `AFI-<id>` novos: o PO que o Omie talvez já tivesse criado virava compra em dobro. O banco passou a recusar a divisão
+(`SA011` pendente, `SA012` com PO ou protocolo), e a edge parou de mandar o pedido inteiro quando a divisão falha:
+
+- `SA011` só consulta o Omie. Negou: encerra a pendência, e o próximo disparo divide. Achou o PO: não envia e pede conferência na fábrica, sem
+  marcar `disparado` (sem protocolo não há prova de que ela recebeu).
+- `SA013`, o item já está em pedido mais novo: não divide e manda cancelar. A trava da recompra passou a valer também para o aprovado que ficou
+  mais de 7 dias parado, porque o motor deixa de contá-lo e compra de novo (Codex, P0 desta revisão).
+- Lote que não veio na leitura depois da divisão era esquecido sem aviso. Agora nenhum sai, com o motivo.
+- `SA012`, selo divergente, contagem ou outro erro: não sai naquele run, com o motivo na tela e no e-mail.
+- `SA009` (portal já tocado) e re-disparo de `falha_envio` seguem inteiros, como antes: os dois têm trava própria.

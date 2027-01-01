@@ -13,12 +13,24 @@ import { describe, expect, it } from "vitest";
  * O #1090 (galão) entrou em prod via db/embalagem-motor-rpc.sql FORA de supabase/migrations/; depois foi
  * formalizado como migration. O gate (2026-06-27) recria a função numa migration POSTERIOR. Sem este guard a
  * fixture e a migration que vence em prod driftam em SILÊNCIO. Editar um sem o outro quebra o CI aqui.
- * Compara do CREATE OR REPLACE até o FIM do arquivo (pega ALTER/GRANT após $function$; — blind spot do /codex).
+ * A função tem de ser idêntica. Depois dela, a migration traz a MESMA cauda da fixture ou NADA que execute além de blocos
+ * de postcondição: ALTER/GRANT solto reprova (blind spot do /codex), e a cauda da fixture não precisa ser copiada (ela traz
+ * funções vizinhas em versão antiga, que voltariam por cima das vivas).
  */
 const ROOT = process.cwd();
 const FIXTURE = join(ROOT, "db", "embalagem-motor-rpc.sql");
 const MIG_DIR = join(ROOT, "supabase", "migrations");
 const ABRE = "CREATE OR REPLACE FUNCTION public.gerar_pedidos_sugeridos_ciclo";
+
+const FECHA = "\n$function$;";
+function separar(sql: string): { funcao: string; cauda: string } {
+  const fim = sql.indexOf(FECHA);
+  expect(fim, "função sem fechamento $function$;").toBeGreaterThan(0);
+  return { funcao: sql.slice(0, fim + FECHA.length), cauda: sql.slice(fim + FECHA.length).trim() };
+}
+/** O que sobra da cauda sem os blocos `DO $pos…$` e sem comentário. */
+const executavel = (cauda: string) =>
+  cauda.replace(/DO (\$pos\w*\$)[\s\S]*?\1;/g, "").replace(/--[^\n]*/g, "").trim();
 
 /** Do CREATE OR REPLACE até o FIM do arquivo (pega SQL extra após $function$;), com exatamente 1 CREATE. */
 function sqlDaFuncao(sql: string, origem: string): string {
@@ -42,10 +54,19 @@ function ultimaMigrationDaFuncao(): string {
 
 describe("paridade do motor (fixture db/ ↔ última migration que recria a função)", () => {
   it("a fixture viva bate com a última migration que recria a função", () => {
-    const fix = sqlDaFuncao(readFileSync(FIXTURE, "utf8"), "db/embalagem-motor-rpc.sql");
+    const fix = separar(sqlDaFuncao(readFileSync(FIXTURE, "utf8"), "db/embalagem-motor-rpc.sql"));
     const migName = ultimaMigrationDaFuncao();
-    const mig = sqlDaFuncao(readFileSync(join(MIG_DIR, migName), "utf8"), migName);
-    expect(mig, `db/embalagem-motor-rpc.sql diverge da migration ${migName} (corpo da função money-path)`).toBe(fix);
+    const mig = separar(sqlDaFuncao(readFileSync(join(MIG_DIR, migName), "utf8"), migName));
+    expect(mig.funcao, `db/embalagem-motor-rpc.sql diverge da migration ${migName} (corpo da função money-path)`).toBe(fix.funcao);
+    if (mig.cauda !== fix.cauda) {
+      expect(executavel(mig.cauda), `${migName} executa algo depois da função que a fixture não tem`).toBe("");
+    }
+  });
+
+  it("a cauda que só confere passa; a que executa algo reprova", () => {
+    expect(executavel("DO $pos_a$ BEGIN RAISE EXCEPTION 'x'; END $pos_a$;\n-- fim")).toBe("");
+    expect(executavel("DO $pos_a$ BEGIN END $pos_a$;\nGRANT EXECUTE ON FUNCTION f() TO anon;")).toContain("GRANT");
+    expect(executavel("DO $x$ BEGIN END $x$;")).not.toBe("");
   });
 
   // A cauda da fixture ainda traz a janela só da Sayerlack (20261227200000). Quem a copiar para a próxima migration do motor
