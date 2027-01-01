@@ -45,30 +45,31 @@ function interpretar(bruto: string | null): EnvioPendente[] {
 }
 
 let envios: EnvioPendente[] = [];
-let lido = false;
 const ouvintes = new Set<() => void>();
 
-/** `false` = o navegador não deixou ler. Isso não é lista vazia: pode haver envio sem desfecho ali. */
-function carregar(): boolean {
-  if (lido) return true;
+/**
+ * Traz do storage o que esta página não conhece. Roda antes de toda decisão e de toda gravação, porque a memória pode
+ * estar velha: o botão Voltar restaura a página inteira como estava, e outra página da aba pode ter enviado no meio.
+ * `false` = o navegador não deixou ler. Isso não é lista vazia: pode haver envio sem desfecho ali.
+ */
+function sincronizar(): boolean {
   let bruto: string | null;
   try {
     bruto = sessionStorage.getItem(CHAVE_STORAGE);
   } catch {
     return false;
   }
-  lido = true;
-  // O guardado vale mais que o aviso criado em memória enquanto não dava para ler: dois registros do mesmo texto
-  // seriam duas chaves para uma intenção só.
-  const guardados = interpretar(bruto);
-  const mesmo = (a: EnvioPendente, b: EnvioPendente) =>
-    a.usuarioId === b.usuarioId && a.conversationId === b.conversationId && a.texto === b.texto;
-  publicar([...guardados, ...envios.filter((e) => !guardados.some((g) => mesmo(g, e)))]);
+  const novos = interpretar(bruto).filter((g) => !envios.some((e) => e.chave === g.chave));
+  if (novos.length > 0) {
+    // Mesmo texto com outra chave: vale a guardada. Dois registros seriam duas chaves para uma intenção só.
+    const mesmo = (a: EnvioPendente, b: EnvioPendente) =>
+      a.usuarioId === b.usuarioId && a.conversationId === b.conversationId && a.texto === b.texto;
+    publicar([...novos, ...envios.filter((e) => !novos.some((g) => mesmo(g, e)))]);
+  }
   return true;
 }
 
 function salvar(proximos: EnvioPendente[]): boolean {
-  if (!lido) return false; // gravar sem ter lido apagaria as pendências que não vimos
   try {
     sessionStorage.setItem(CHAVE_STORAGE, JSON.stringify(proximos));
     return true;
@@ -77,12 +78,21 @@ function salvar(proximos: EnvioPendente[]): boolean {
   }
 }
 
+/** Aplica a mudança sobre a lista atualizada. Sem conseguir ler, muda só a memória: gravar apagaria o que não vimos. */
+function mudar(f: (atuais: EnvioPendente[]) => EnvioPendente[]) {
+  const leu = sincronizar();
+  const proximos = f(envios);
+  if (leu) salvar(proximos);
+  publicar(proximos);
+}
+
 function publicar(proximos: EnvioPendente[]) {
   envios = proximos;
   ouvintes.forEach((f) => f());
 }
 
-carregar();
+sincronizar();
+window.addEventListener('pageshow', () => { sincronizar(); });
 
 export function assinarEnvios(f: () => void): () => void {
   ouvintes.add(f);
@@ -107,7 +117,7 @@ export function estaEnviando(usuarioId: string, conversationId: string, texto: s
  * Retomar não exige regravar: a chave já está guardada desde a criação.
  */
 export function iniciarEnvio(usuarioId: string, conversationId: string, texto: string): string | null {
-  if (!carregar()) return null;
+  if (!sincronizar()) return null;
   const ja = achar(usuarioId, conversationId, texto);
   if (ja && ja.situacao !== 'nao_enviado' && ja.situacao !== 'sem_historico') {
     if (ja.situacao !== 'enviando') marcarEnvio(ja.chave, 'enviando');
@@ -123,32 +133,25 @@ export function iniciarEnvio(usuarioId: string, conversationId: string, texto: s
 
 /** Guarda um texto que nem chegou a ser enviado. Nunca por cima de um aviso que prova (ou não sabe) que ele já saiu. */
 export function guardarNaoEnviado(usuarioId: string, conversationId: string, texto: string): void {
+  sincronizar();
   const ja = achar(usuarioId, conversationId, texto);
   if (ja && ja.situacao !== 'nao_enviado') return;
-  const proximos: EnvioPendente[] = [
-    ...envios.filter((e) => e !== ja), { chave: crypto.randomUUID(), usuarioId, conversationId, texto, situacao: 'nao_enviado' },
-  ];
-  salvar(proximos);
-  publicar(proximos);
+  const novo: EnvioPendente = { chave: crypto.randomUUID(), usuarioId, conversationId, texto, situacao: 'nao_enviado' };
+  mudar((atuais) => [...atuais.filter((e) => e !== ja), novo]);
 }
 
 export function marcarEnvio(chave: string, situacao: SituacaoEnvio): void {
-  const proximos = envios.map((e) => (e.chave === chave ? { ...e, situacao } : e));
-  salvar(proximos);
-  publicar(proximos);
+  mudar((atuais) => atuais.map((e) => (e.chave === chave ? { ...e, situacao } : e)));
 }
 
 export function removerEnvio(chave: string): void {
-  const proximos = envios.filter((e) => e.chave !== chave);
-  salvar(proximos);
-  publicar(proximos);
+  mudar((atuais) => atuais.filter((e) => e.chave !== chave));
 }
 
 /** Só para testes: relê o storage como uma página recém-aberta. */
 export function recarregarEnvios(): void {
-  envios = [];
-  lido = false;
-  if (!carregar()) publicar([]);
+  publicar([]);
+  sincronizar();
 }
 
 /**
@@ -156,6 +159,8 @@ export function recarregarEnvios(): void {
  * da conversa: sem uma grafia só, a mesma conversa teria duas chaves. O que não é UUID volta como veio, e o banco recusa.
  */
 export function idCanonico(id: string): string {
-  const hex = id.trim().toLowerCase().replace(/[{}-]/g, '');
-  return /^[0-9a-f]{32}$/.test(hex) ? hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5') : id.trim();
+  const limpo = id.trim();
+  const semChaves = /^\{.*\}$/.test(limpo) ? limpo.slice(1, -1) : limpo;
+  if (!/^[0-9a-f]{4}(-?[0-9a-f]{4}){7}$/i.test(semChaves)) return limpo;
+  return semChaves.toLowerCase().replace(/-/g, '').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
 }

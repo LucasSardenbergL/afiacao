@@ -22,7 +22,7 @@ import WhatsappInbox from '@/pages/WhatsappInbox';
 import { toast } from 'sonner';
 import { useSendWhatsapp } from '@/hooks/useSendWhatsapp';
 import { EnviosSemConfirmacao } from '@/components/whatsapp/EnviosSemConfirmacao';
-import { estaEnviando, lerEnvios, recarregarEnvios } from '@/lib/whatsapp/envio-pendente';
+import { estaEnviando, idCanonico, lerEnvios, recarregarEnvios } from '@/lib/whatsapp/envio-pendente';
 
 const http = (corpo: unknown) => ({ data: null, error: { message: 'non-2xx', context: { json: async () => corpo } } });
 const semRede = { data: null, error: { message: 'Failed to send a request', context: new TypeError('fetch') } };
@@ -139,6 +139,36 @@ describe('useSendWhatsapp: a chave é da intenção de envio', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(lerEnvios()).toMatchObject([{ chave: chaves()[1], situacao: 'sem_resposta' }]);
     expect(lerEnvios()).toHaveLength(1);
+  });
+
+  // O botão Voltar devolve a página com a memória de antes; quem enviou no meio foi outra página da mesma aba.
+  const OUTRA = { chave: '99999999-0000-4000-8000-000000000001', usuarioId: 'u1', conversationId: 'c1', texto: 'oi', situacao: 'enviando' };
+  const outraPagina = () => sessionStorage.setItem('whatsapp-envios-pendentes', JSON.stringify([OUTRA]));
+
+  it('página restaurada pelo Voltar: usa a chave que outra página da aba guardou', async () => {
+    outraPagina();
+    invoke.mockResolvedValue(semRede);
+    await montar()('oi');
+    expect(chaves()).toEqual([OUTRA.chave]);
+  });
+
+  it('página restaurada pelo Voltar: o aviso aparece antes de qualquer clique', () => {
+    outraPagina();
+    act(() => { window.dispatchEvent(new Event('pageshow')); });
+    expect(lerEnvios()).toMatchObject([{ chave: OUTRA.chave, situacao: 'sem_resposta' }]);
+  });
+
+  it('o desfecho de um envio não apaga o que outra página guardou', async () => {
+    invoke.mockImplementation(async () => { outraPagina(); return ok; });
+    await montar()('outro texto');
+    recarregarEnvios();
+    expect(lerEnvios()).toMatchObject([{ chave: OUTRA.chave }]);
+  });
+
+  it('só normaliza o que o banco aceitaria como UUID', () => {
+    const u = 'abcdef00-0000-4000-8000-000000000001';
+    for (const ruim of [`${u}}`, `{${u}`, 'abc', u.replace('abcdef00', 'abcde-f00')]) expect(idCanonico(ruim)).toBe(ruim);
+    expect(idCanonico(` {${u.toUpperCase()}} `)).toBe(u);
   });
 
   it('sem onde guardar, a prova de que já saiu não vira "não enviada"', async () => {

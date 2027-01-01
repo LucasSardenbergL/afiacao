@@ -30,7 +30,7 @@ const MENSAGENS: Record<string, string> = {
   opt_out: 'Este cliente pediu PARAR: não dá para enviar mensagem.',
   window_closed: 'Janela de 24h fechada — precisa de template (PR2).',
   parada_pendente: 'Há mensagem deste cliente ainda não processada, e pode ser um pedido de PARAR. Nada foi enviado.',
-  sem_armazenamento: 'O navegador não deixou guardar o envio com segurança. Nada foi enviado: libere espaço ou recarregue a página.',
+  sem_armazenamento: 'O navegador não deixou conferir ou guardar o envio, e esta tentativa não saiu. Se você já tinha enviado este texto, confira com o cliente.',
   telefone_incoerente: 'O telefone desta conversa está inconsistente. Nada foi enviado.',
 };
 

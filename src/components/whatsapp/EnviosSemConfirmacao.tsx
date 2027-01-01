@@ -7,7 +7,7 @@ const AVISOS: Record<Exclude<SituacaoEnvio, 'enviando'>, string> = {
   sem_resposta: 'Ainda não sabemos se esta mensagem saiu. Ao conferir: se já saiu, não sai outra vez; se não saiu, é enviada agora.',
   incerto: 'Não há como saber se esta mensagem chegou. Confira com o cliente antes de escrever de novo; este mesmo texto não será reenviado.',
   sem_historico: 'Esta mensagem foi enviada, mas não ficou registrada na conversa. Não envie de novo.',
-  nao_enviado: 'Esta mensagem não foi enviada.',
+  nao_enviado: 'Esta tentativa não saiu.',
 };
 
 /**
