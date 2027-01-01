@@ -8,24 +8,57 @@ import {
 } from '@/components/ui/dialog';
 import { useImpersonation } from '@/contexts/ImpersonationContext';
 import { track } from '@/lib/analytics';
-import { mensagemDeErroVinculo } from '@/lib/whatsapp/cliente-da-conversa';
-import { useCandidatosDaConversa, useVincularCliente } from '@/queries/useWhatsappClienteDaConversa';
+import { mensagemDeErroVinculo, textoOutraConversa } from '@/lib/whatsapp/cliente-da-conversa';
+import { useCandidatosDaConversa, useOutrasConversasDoNumero, useVincularCliente } from '@/queries/useWhatsappClienteDaConversa';
 
 /** Faixa no topo da conversa: diz se há cliente ligado e deixa a vendedora escolher ou corrigir. */
-export function ClienteDaConversa({ conversaId, clienteId }: { conversaId: string; clienteId: string | null }) {
+export function ClienteDaConversa({ conversaId, clienteId, onAbrirConversa }: {
+  conversaId: string; clienteId: string | null; onAbrirConversa: (id: string) => void;
+}) {
   const [aberto, setAberto] = useState(false);
   const { isImpersonating } = useImpersonation();
   return (
-    <div className="px-4 py-2 border-b flex items-center justify-between gap-2 text-sm">
-      <span className={clienteId ? 'text-muted-foreground' : 'text-status-warning'}>
-        {clienteId ? 'Conversa ligada a um cliente' : 'Sem cliente: a proposta não sai até você escolher'}
-      </span>
-      <Button variant="outline" size="sm" disabled={isImpersonating} onClick={() => setAberto(true)}>
-        {clienteId ? 'Ver ou trocar cliente' : 'Escolher cliente'}
-      </Button>
+    <div className="px-4 py-2 border-b space-y-2 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className={clienteId ? 'text-muted-foreground' : 'text-status-warning'}>
+          {clienteId ? 'Conversa ligada a um cliente' : 'Sem cliente: a proposta não sai até você escolher'}
+        </span>
+        <Button variant="outline" size="sm" disabled={isImpersonating} onClick={() => setAberto(true)}>
+          {clienteId ? 'Ver ou trocar cliente' : 'Escolher cliente'}
+        </Button>
+      </div>
+      <AvisoOutraConversa conversaId={conversaId} clienteId={clienteId} onAbrirConversa={onAbrirConversa} />
       {aberto && <EscolhaDialog conversaId={conversaId} clienteId={clienteId} onFechar={() => setAberto(false)} />}
     </div>
   );
+}
+
+function AvisoOutraConversa({ conversaId, clienteId, onAbrirConversa }: {
+  conversaId: string; clienteId: string | null; onAbrirConversa: (id: string) => void;
+}) {
+  const q = useOutrasConversasDoNumero(conversaId, clienteId);
+  const { isImpersonating } = useImpersonation();
+  if (clienteId === null) return null;
+  // falha de leitura não é "está tudo certo"
+  if (q.isError) {
+    return (
+      <div className="text-status-error" role="alert">
+        Não consegui conferir se este celular tem outra conversa com outro cliente.{' '}
+        <Button variant="link" size="sm" onClick={() => void q.refetch()}>Tentar de novo</Button>
+      </div>
+    );
+  }
+  return (q.data ?? []).map((o) => (
+    <div key={o.conversaId} className="flex items-center justify-between gap-2 text-status-warning" role="status">
+      <span>{textoOutraConversa(o.situacao, isImpersonating)}</span>
+      <Button variant="outline" size="sm" onClick={() => {
+        track('whatsapp.outra_conversa_aberta', { situacao: o.situacao });
+        onAbrirConversa(o.conversaId);
+      }}>
+        Abrir a outra conversa
+      </Button>
+    </div>
+  ));
 }
 
 function EscolhaDialog({ conversaId, clienteId, onFechar }: {
