@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { enviarProposta, dedupeKeyProposta, TEMPLATE_PROPOSTA } from '../enviarProposta';
+import { enviarProposta, dedupeKeyProposta, registrarJaEnviada, TEMPLATE_PROPOSTA } from '../enviarProposta';
+import { LensReadOnlyError } from '@/lib/impersonation/lens-write-guard';
 import type { SupabaseWhatsappProposta } from '../enviarProposta';
 import { avaliarCotacaoProposta, type CotacaoRow } from '@/lib/whatsapp/proposta-cotacao';
 import type { CestaItem, CestaResult } from '@/lib/whatsapp/cesta-recompra';
@@ -36,11 +37,16 @@ const cotacaoOk = () => avaliarCotacaoProposta({
 
 interface MockCfg {
   invoke?: { data: unknown; error: unknown };
-  sendRow?: { conversation_id: string } | null;
+  sendRow?: { conversation_id: string; body_params?: unknown; phone_e164?: string } | null;
+  donoConversa?: string | null;
+  produtos?: Array<{ omie_codigo_produto: number; descricao: string }>;
+  invokeRejeita?: Error;
+  insertRejeita?: Error; // a promessa REJEITA (write-guard da lente), em vez de devolver { error }
   insertError?: { message: string; code?: string } | null;
   orcamentoExistenteId?: string | null; // lido pelo maybeSingle de sales_orders (pós-23505)
 }
 interface Calls {
+  padroes: string[];
   invokes: Array<{ name: string; body: Record<string, unknown> }>;
   inserts: Array<{ table: string; payload: Record<string, unknown> }>;
 }
@@ -55,13 +61,14 @@ function edgeErrorCtx(status: number, body: unknown) {
 }
 
 function mkSb(cfg: MockCfg): { sb: SupabaseWhatsappProposta; calls: Calls } {
-  const calls: Calls = { invokes: [], inserts: [] };
+  const calls: Calls = { padroes: [], invokes: [], inserts: [] };
   // Dublê só do que o serviço usa; o tipo da porta é o cliente REAL (SupabaseClient<Database>), então o
   // cast mora aqui, no teste — nunca no código de produção.
   const duble = {
     functions: {
       invoke: async (name: string, opts: { body: Record<string, unknown> }) => {
         calls.invokes.push({ name, body: opts.body });
+        if (cfg.invokeRejeita) throw cfg.invokeRejeita;
         return cfg.invoke ?? { data: { ok: true, conversationId: 'conv-9' }, error: null };
       },
     },
@@ -69,16 +76,20 @@ function mkSb(cfg: MockCfg): { sb: SupabaseWhatsappProposta; calls: Calls } {
       const chain = {
         select: () => chain,
         eq: () => chain,
+        ilike: (_c: string, padrao: string) => { calls.padroes.push(padrao); return chain; },
+        limit: () => Promise.resolve({ data: cfg.produtos ?? [{ omie_codigo_produto: 1, descricao: 'LIXA A275' }], error: null }),
         maybeSingle: () => Promise.resolve(
           table === 'whatsapp_template_sends'
-            ? { data: cfg.sendRow ?? null, error: null }
+            ? { data: cfg.sendRow ? { phone_e164: '+5537999990000', ...cfg.sendRow } : null, error: null }
+            : table === 'whatsapp_conversations'
+            ? { data: { customer_user_id: cfg.donoConversa === undefined ? 'cust-1' : cfg.donoConversa }, error: null }
             : { data: cfg.orcamentoExistenteId ? { id: cfg.orcamentoExistenteId } : null, error: null },
         ),
         insert: (payload: Record<string, unknown>) => {
           calls.inserts.push({ table, payload });
           return chain;
         },
-        single: () => Promise.resolve(
+        single: () => cfg.insertRejeita ? Promise.reject(cfg.insertRejeita) : Promise.resolve(
           cfg.insertError ? { data: null, error: cfg.insertError } : { data: { id: 'orc-1' }, error: null },
         ),
       };
@@ -181,11 +192,12 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
   it('409 duplicate com send ENVIADO (sent) → não re-envia; grava orçamento pós-retry com nota explícita', async () => {
     const { sb, calls } = mkSb({
       invoke: { data: null, error: edgeErrorCtx(409, { error: 'duplicate', existing: { status: 'sent' } }) },
-      sendRow: { conversation_id: 'conv-9' },
+      sendRow: { conversation_id: 'conv-9', body_params: ['João', 'amanhã (14/07)', '2× LIXA A275'] },
     });
     const r = await enviarProposta(baseParams(sb));
     expect(r.ok).toBe(true);
     if (r.ok) {
+      expect(r.orcamentoErro).toBeNull();
       expect(r.jaEnviada).toBe(true);
       expect(r.conversationId).toBe('conv-9');
     }
@@ -193,6 +205,106 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
     expect(calls.inserts).toHaveLength(1);
     expect(calls.inserts[0].payload.whatsapp_conversation_id).toBe('conv-9');
     expect(String(calls.inserts[0].payload.notes)).toContain('após reenvio');
+  });
+
+  it.each([
+    ['outra quantidade', ['João', 'amanhã (14/07)', '4× LIXA A275'], null, 'o cliente recebeu outra lista de itens (4× LIXA A275)'],
+    ['itens ilegíveis', null, null, 'não consegui ler os itens'],
+    ['outra quantidade, com o orçamento já gravado', ['João', 'x', '4× LIXA A275'], 'orc-certo', null],
+  ])('409 duplicate/sent em que o cliente recebeu %s → nunca grava ESTA cotação como se fosse a enviada', async (_n, body_params, existente, erro) => {
+    const { sb, calls } = mkSb({
+      invoke: { data: null, error: edgeErrorCtx(409, { error: 'duplicate', existing: { status: 'sent' } }) },
+      sendRow: { conversation_id: 'conv-9', body_params },
+      orcamentoExistenteId: existente,
+    });
+    const r = await enviarProposta(baseParams(sb));
+    expect(calls.inserts).toHaveLength(0);
+    expect(r).toMatchObject({ ok: true, jaEnviada: true, orcamentoId: existente });
+    if (!r.ok) return;
+    if (erro === null) expect(r.orcamentoErro).toBeNull();
+    else expect(r.orcamentoErro).toContain(erro);
+  });
+
+  it('registrar o orçamento que faltou: grava sem NENHUMA chamada ao envio (o cliente pode ter pedido PARAR depois)', async () => {
+    const { sb, calls } = mkSb({ sendRow: { conversation_id: 'conv-9', body_params: ['João', 'x', '2× LIXA A275; sugestão: THINNER'] } });
+    const r = await registrarJaEnviada(baseParams(sb));
+    expect(calls.invokes).toHaveLength(0);
+    expect(r).toMatchObject({ ok: true, jaEnviada: true, orcamentoId: 'orc-1', orcamentoErro: null }); // só a sugestão mudou
+    expect(calls.inserts[0].payload.whatsapp_proposta_dedupe).toBe(dedupeKeyProposta('cust-1', '2026-07-14'));
+    expect(calls.padroes).toEqual(['%LIXA%A275%']); // acha também o que só difere nos espaços
+  });
+
+  it('nome com vírgula: a busca alcança o homônimo com quebra de linha, que o envio transforma em vírgula', async () => {
+    const cotacao = cotacaoOk();
+    cotacao.linhas[0].nome = 'DISCO_5%, AZUL';
+    const { sb, calls } = mkSb({ sendRow: { conversation_id: 'conv-9', body_params: ['João', 'x', '2× DISCO_5%, AZUL'] },
+      produtos: [{ omie_codigo_produto: 1, descricao: 'DISCO_5%, AZUL' }, { omie_codigo_produto: 2, descricao: 'DISCO_5%\nAZUL' }] });
+    const r = await registrarJaEnviada({ ...baseParams(sb), cotacao });
+    expect(calls.padroes).toEqual(['%DISCO%5%AZUL%']);
+    expect(calls.inserts).toHaveLength(0);
+    expect(r.ok && r.orcamentoErro).toContain('não aponta um único produto');
+  });
+
+  it('nome parecido, mas diferente, não atrapalha: só a igualdade conta', async () => {
+    const { sb } = mkSb({ sendRow: { conversation_id: 'conv-9', body_params: ['João', 'x', '2× LIXA A275'] },
+      produtos: [{ omie_codigo_produto: 1, descricao: 'LIXA A275' }, { omie_codigo_produto: 2, descricao: 'LIXA A275 GROSSA' }] });
+    expect(await registrarJaEnviada(baseParams(sb))).toMatchObject({ ok: true, orcamentoId: 'orc-1' });
+  });
+
+  const ITENS_OK = { conversation_id: 'conv-9', body_params: ['João', 'x', '2× LIXA A275'] };
+  it.each<[string, Partial<MockCfg>, string]>([
+    ['a conversa passou a ser de outro cliente', { donoConversa: 'cust-2' }, 'mudou depois do envio'],
+    ['a conversa ficou sem cliente', { donoConversa: null }, 'mudou depois do envio'],
+    ['o telefone do cliente mudou', { sendRow: { ...ITENS_OK, phone_e164: '5537888880000' } }, 'mudou depois do envio'],
+    ['dois produtos com o mesmo nome', { produtos: [{ omie_codigo_produto: 1, descricao: 'LIXA A275' }, { omie_codigo_produto: 2, descricao: 'LIXA  A275' }] }, 'não aponta um único produto'],
+    ['o produto foi renomeado', { produtos: [] }, 'não aponta um único produto'],
+    ['o nome aponta outro produto', { produtos: [{ omie_codigo_produto: 2, descricao: 'LIXA A275' }] }, 'não aponta um único produto'],
+  ])('registrar quando %s → não grava, diz por quê', async (_n, cfg, erro) => {
+    const { sb, calls } = mkSb({ sendRow: ITENS_OK, ...cfg });
+    const r = await registrarJaEnviada(baseParams(sb));
+    expect(calls.inserts).toHaveLength(0);
+    expect(r.ok && r.orcamentoErro).toContain(erro);
+  });
+
+  it('resíduo de ponto flutuante (1,2000000000000002) não trava, e o orçamento grava o mesmo que o texto', async () => {
+    const { sb, calls } = mkSb({});
+    const cotacao = cotacaoOk();
+    cotacao.linhas[0].qtd = (1.1 + 1.3) / 2;
+    expect(cotacao.linhas[0].qtd).not.toBe(1.2);
+    expect((await enviarProposta({ ...baseParams(sb), cotacao })).ok).toBe(true);
+    expect((calls.inserts[0].payload.items as Array<{ quantidade: number }>)[0].quantidade).toBe(1.2);
+  });
+
+  it('409 duplicate com status que esta tela não conhece → incerto, nada gravado', async () => {
+    const { sb, calls } = mkSb({
+      invoke: { data: null, error: edgeErrorCtx(409, { error: 'duplicate', existing: { status: 'status_novo' } }) },
+      sendRow: { conversation_id: 'conv-9', body_params: ['João', 'x', '2× LIXA A275'] },
+    });
+    expect(await enviarProposta(baseParams(sb))).toMatchObject({ ok: false, motivo: 'incerto' });
+    expect(calls.inserts).toHaveLength(0);
+  });
+
+  it('a chamada de envio rejeita: pela lente nada saiu (propaga); por qualquer outra causa pode ter saído (incerto)', async () => {
+    const lente = new LensReadOnlyError('functions.invoke');
+    await expect(enviarProposta(baseParams(mkSb({ invokeRejeita: lente }).sb))).rejects.toBe(lente);
+    const r = await enviarProposta(baseParams(mkSb({ invokeRejeita: new Error('conexão caiu') }).sb));
+    expect(r).toMatchObject({ ok: false, motivo: 'incerto' });
+  });
+
+  it('a gravação do orçamento REJEITA depois do envio (lente "Ver como" ligada no meio) → enviada com orçamento pendente, sem exceção', async () => {
+    const { sb, calls } = mkSb({ insertRejeita: new Error('bloqueado na lente') });
+    const r = await enviarProposta(baseParams(sb));
+    expect(calls.invokes).toHaveLength(1);
+    expect(r).toMatchObject({ ok: true, conversationId: 'conv-9', orcamentoId: null, orcamentoErro: 'bloqueado na lente' });
+  });
+
+  it.each([[2.25, false], [0.04, false], [2.5, true], [3, true]])('quantidade %s: só sai se a mensagem a mostra exata (%s)', async (qtd, sai) => {
+    const { sb, calls } = mkSb({});
+    const cotacao = cotacaoOk();
+    cotacao.linhas[0].qtd = qtd;
+    const r = await enviarProposta({ ...baseParams(sb), cotacao });
+    expect(r.ok).toBe(sai);
+    expect(calls.invokes).toHaveLength(sai ? 1 : 0);
   });
 
   it('409 duplicate com send ENVIADO mas sem o envio legível → diz que JÁ foi enviada, sem "incerto" nem "recusado"', async () => {
