@@ -83,7 +83,7 @@ t("banco mudo: a conferência do veto tem prazo de 3 s ⇒ 500 e nada vai ao pro
   AbortSignal.timeout = (ms: number) => { prazos.push(ms); return AbortSignal.abort(new DOMException("Signal timed out.", "TimeoutError")); };
   try {
     const r = await enviar({ status: "opt_in", respeitaSinal: true });
-    igual([prazos.slice(0, 2).join(), r.status, r.corpo.error, r.aoProvedor].join(), "5000,3000,500,falha ao conferir opt-out,0", "prazo");
+    igual([prazos.slice(0, 3).join(), r.status, r.corpo.error, r.aoProvedor].join(), "5000,5000,3000,500,falha ao conferir opt-out,0", "prazo");
   } finally {
     AbortSignal.timeout = real;
   }

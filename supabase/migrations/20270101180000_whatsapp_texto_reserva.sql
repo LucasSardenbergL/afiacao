@@ -5,6 +5,8 @@
 -- é em_voo é final, inclusive recusado (tentar de novo depois de uma recusa é outra intenção, com outra chave).
 -- Dúvida não vence com o tempo: enquanto houver em_voo, incerto ou enviado_sem_historico, o MESMO texto não sai de
 -- novo na MESMA conversa, nem com outra chave (índice único parcial). em_voo abandonado nunca é reaberto.
+-- A chave que esbarra nesse índice não se perde: vira 'vinculado' e responde para sempre pelo desfecho do envio que a
+-- barrou. Sem isso, a resposta perdida da 2ª aba viraria um reenvio permitido assim que o 1º envio terminasse.
 -- O texto não é guardado, só o sha256. Sem ON DELETE: apagar a conversa não pode apagar a memória do envio.
 -- whatsapp_texto_veto: o veto do PARAR (whatsapp_envio_veto) amarrado ao telefone que vai no POST, no mesmo snapshot.
 -- Não recria nenhuma função existente. Ordem: esta migration ANTES da edge (sem ela, a edge não envia nada).
@@ -17,7 +19,7 @@ BEGIN
     RAISE EXCEPTION 'PRE FALHOU: public.whatsapp_envio_veto ausente (20261231220000)';
   END IF;
   FOR r IN SELECT * FROM (VALUES
-    ('public.whatsapp_texto_reservar(uuid,uuid,text,uuid)', '228a72b452877260bd1d395f618930d3'),
+    ('public.whatsapp_texto_reservar(uuid,uuid,text,uuid)', 'ed9d9d903b9be00a15c9523703d312d7'),
     ('public.whatsapp_texto_finalizar(uuid,text,text,text)', '7e0ae245044de2ac7758149cdc99ed64'),
     ('public.whatsapp_texto_veto(uuid,text)', '583d7d0fcd9371a08142ad0c0fef3249')) AS t(f, m) LOOP
     SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.f);
@@ -36,12 +38,14 @@ CREATE TABLE IF NOT EXISTS public.whatsapp_texto_envios (
   status          text NOT NULL DEFAULT 'em_voo',
   wa_message_id   text,
   erro            text,
+  vinculado_a     uuid REFERENCES public.whatsapp_texto_envios(id),
   solicitado_por  uuid,
   criado_em       timestamptz NOT NULL DEFAULT clock_timestamp(),
   finalizado_em   timestamptz,
   CONSTRAINT whatsapp_texto_envios_chave_key UNIQUE (chave),
   CONSTRAINT whatsapp_texto_envios_status_chk
-    CHECK (status IN ('em_voo', 'enviado', 'enviado_sem_historico', 'recusado', 'incerto')),
+    CHECK (status IN ('em_voo', 'enviado', 'enviado_sem_historico', 'recusado', 'incerto', 'vinculado')),
+  CONSTRAINT whatsapp_texto_envios_vinculo_chk CHECK ((status = 'vinculado') = (vinculado_a IS NOT NULL)),
   -- só o aceite com id prova o envio; e quem tem id não pode estar como recusado nem em dúvida
   CONSTRAINT whatsapp_texto_envios_prova_chk
     CHECK ((status IN ('enviado', 'enviado_sem_historico')) = (NULLIF(btrim(wa_message_id), '') IS NOT NULL))
@@ -66,11 +70,14 @@ BEGIN
   IF p_chave IS NULL OR p_conversa IS NULL OR COALESCE(pg_catalog.btrim(p_texto), '') = '' THEN
     RAISE EXCEPTION 'whatsapp_texto_reservar: chave, conversa e texto são obrigatórios' USING ERRCODE = '22023';
   END IF;
+  v_hash := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_texto, 'UTF8')), 'hex');
+
   IF NOT EXISTS (SELECT 1 FROM public.whatsapp_conversations c WHERE c.id = p_conversa) THEN
-    RETURN QUERY SELECT 'conversa_inexistente'::text, NULL::uuid, NULL::text, NULL::text;
+    -- chave já usada em outra conversa não pode ouvir "conversa inexistente": ela pode ter saído
+    RETURN QUERY SELECT CASE WHEN EXISTS (SELECT 1 FROM public.whatsapp_texto_envios e WHERE e.chave = p_chave)
+                             THEN 'conflito_payload' ELSE 'conversa_inexistente' END, NULL::uuid, NULL::text, NULL::text;
     RETURN;
   END IF;
-  v_hash := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_texto, 'UTF8')), 'hex');
 
   -- quem decide são os dois índices únicos, não uma leitura: a chamada concorrente espera a primeira e sai sem linha
   INSERT INTO public.whatsapp_texto_envios AS e (chave, conversation_id, texto_sha256, solicitado_por)
@@ -82,15 +89,32 @@ BEGIN
     RETURN;
   END IF;
 
+  -- barrada pelo texto de outra intenção: consome esta chave, presa ao envio que a barrou (o em dúvida; ou, se ele
+  -- acabou de terminar, o mais recente)
+  INSERT INTO public.whatsapp_texto_envios AS e (chave, conversation_id, texto_sha256, solicitado_por, status, vinculado_a)
+  SELECT p_chave, p_conversa, v_hash, p_usuario, 'vinculado', b.id
+    FROM public.whatsapp_texto_envios b
+   WHERE b.conversation_id = p_conversa AND b.texto_sha256 = v_hash AND b.status <> 'vinculado'
+     AND NOT EXISTS (SELECT 1 FROM public.whatsapp_texto_envios k WHERE k.chave = p_chave)
+   ORDER BY (b.status IN ('em_voo', 'incerto', 'enviado_sem_historico')) DESC, b.criado_em DESC
+   LIMIT 1
+  ON CONFLICT DO NOTHING;
+
   SELECT e.* INTO v_ja FROM public.whatsapp_texto_envios e WHERE e.chave = p_chave;
   IF NOT FOUND THEN
-    -- outra intenção com o mesmo texto está em dúvida (ou acabou de sair, entre o INSERT e esta leitura)
-    RETURN QUERY SELECT 'texto_em_duvida'::text, NULL::uuid, NULL::text, NULL::text;
-  ELSIF v_ja.conversation_id <> p_conversa OR v_ja.texto_sha256 <> v_hash THEN
-    RETURN QUERY SELECT 'conflito_payload'::text, NULL::uuid, NULL::text, NULL::text;
-  ELSE
-    RETURN QUERY SELECT 'duplicado'::text, v_ja.id, v_ja.status, v_ja.wa_message_id;
+    RAISE EXCEPTION 'whatsapp_texto_reservar: reserva não conferida' USING ERRCODE = '40001';
   END IF;
+  IF v_ja.conversation_id <> p_conversa OR v_ja.texto_sha256 <> v_hash THEN
+    RETURN QUERY SELECT 'conflito_payload'::text, NULL::uuid, NULL::text, NULL::text;
+    RETURN;
+  END IF;
+  IF v_ja.status = 'vinculado' THEN
+    SELECT e.* INTO STRICT v_ja FROM public.whatsapp_texto_envios e WHERE e.id = v_ja.vinculado_a;
+  END IF;
+  -- a edge termina em menos de 1 min (prazos dela): em_voo mais velho que isso morreu no meio, e é dúvida
+  RETURN QUERY SELECT 'duplicado'::text, v_ja.id,
+    CASE WHEN v_ja.status = 'em_voo' AND v_ja.criado_em < pg_catalog.clock_timestamp() - interval '2 minutes'
+         THEN 'incerto' ELSE v_ja.status END, v_ja.wa_message_id;
 END
 $fn$;
 
@@ -143,7 +167,7 @@ DO $pos$
 DECLARE r record; v oid; t regclass := to_regclass('public.whatsapp_texto_envios'); p text;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
-    ('public.whatsapp_texto_reservar(uuid,uuid,text,uuid)', '228a72b452877260bd1d395f618930d3|true|v'),
+    ('public.whatsapp_texto_reservar(uuid,uuid,text,uuid)', 'ed9d9d903b9be00a15c9523703d312d7|true|v'),
     ('public.whatsapp_texto_finalizar(uuid,text,text,text)', '7e0ae245044de2ac7758149cdc99ed64|true|v'),
     ('public.whatsapp_texto_veto(uuid,text)', '583d7d0fcd9371a08142ad0c0fef3249|true|s')) AS x(f, m) LOOP
     v := to_regprocedure(r.f);

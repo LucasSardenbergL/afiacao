@@ -5,8 +5,10 @@ import { useWhatsappSla } from '@/queries/useWhatsappSla';
 import { SlaBadge } from '@/components/whatsapp/SlaBadge';
 import { ClienteDaConversa } from '@/components/whatsapp/ClienteDaConversa';
 import { EnviosSemConfirmacao } from '@/components/whatsapp/EnviosSemConfirmacao';
-import { ErroEnvioWhatsapp, useSendWhatsapp } from '@/hooks/useSendWhatsapp';
+import { useSendWhatsapp } from '@/hooks/useSendWhatsapp';
 import { estaEnviando } from '@/lib/whatsapp/envio-pendente';
+import { useAuth } from '@/contexts/AuthContext';
+import { toast } from 'sonner';
 import { isOptimisticMessage, THREAD_LIMIT } from '@/lib/whatsapp/thread-cache';
 import { formatBrPhone } from '@/lib/phone';
 import { useUrlState } from '@/hooks/useUrlState';
@@ -21,28 +23,29 @@ import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
  * Form de resposta com estado PRÓPRIO: digitar não re-renderiza a lista de
  * conversas (até 200 itens) nem a thread — antes o draft vivia na page e cada
  * tecla re-executava os dois maps. O draft limpa NO CLIQUE (a mensagem
- * otimista já apareceu na thread via useSendWhatsapp.onMutate) e é restaurado
- * só se ficou provado que nada saiu (sem sobrescrever o que o usuário já
- * re-digitou); na dúvida, o texto fica no aviso acima do campo.
+ * otimista já apareceu na thread via useSendWhatsapp.onMutate); se algo der
+ * errado, o texto fica no aviso acima do campo (EnviosSemConfirmacao).
  */
 function ReplyForm({ conversationId }: { conversationId: string }) {
   const send = useSendWhatsapp(conversationId);
   const [draft, setDraft] = useState('');
-  const enviar = (t: string) => send.mutate(t, {
-    onError: (e) => { if (e instanceof ErroEnvioWhatsapp && e.nadaEnviado) setDraft((cur) => cur || t); },
-  });
+  const usuarioId = useAuth().user?.id;
   return (
     <>
-      <EnviosSemConfirmacao conversationId={conversationId} onRepetir={enviar} />
+      <EnviosSemConfirmacao conversationId={conversationId} onRepetir={(t) => send.mutate(t)} onEditar={setDraft} campoVazio={!draft} />
       <form
         className="p-3 border-t flex gap-2"
         onSubmit={(e) => {
           e.preventDefault();
           const t = draft.trim();
-          // mesmo texto ainda em voo é a mesma intenção: espera o desfecho com o rascunho no lugar
-          if (!t || estaEnviando(conversationId, t)) return;
+          if (!t) return;
+          // Limpa sempre: deixar o texto no campo faria o 2º clique virar outro envio assim que o 1º terminasse.
           setDraft('');
-          enviar(t);
+          if (usuarioId && estaEnviando(usuarioId, conversationId, t)) {
+            toast.info('Esta mensagem já está sendo enviada.');
+            return;
+          }
+          send.mutate(t);
         }}
       >
         <Input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Responder…" autoFocus />
@@ -100,7 +103,8 @@ export default function WhatsappInbox() {
   // Conversa ativa na URL (?conversa=) — deep-link do CTA "Responder" da fila
   // do Meu Dia (PR-2 do Canal WhatsApp) e sobrevive a F5 (convenção useUrlState).
   const [urlState, setUrlState] = useUrlState({ conversa: '' });
-  const activeId = urlState.conversa || undefined;
+  // minúsculas: o banco trata as duas grafias como a mesma conversa, e a chave do envio é guardada por este id
+  const activeId = urlState.conversa.trim().toLowerCase() || undefined;
   const setActiveId = (id: string) => setUrlState({ conversa: id });
   const threadQuery = useWhatsappThread(activeId);
   const messages = threadQuery.data ?? [];

@@ -10,7 +10,7 @@ const json = (v: unknown, status = 200) =>
 
 const K1 = "11111111-1111-4111-8111-111111111111";
 const K2 = "22222222-2222-4222-8222-222222222222";
-type Linha = { chave: string; texto: string; conversa: string; status: string; wa: string | null; id: string };
+type Linha = { chave: string; texto: string; conversa: string; status: string; wa: string | null; id: string; de?: Linha };
 type Conversa = { phone_e164: string | null; phone_key: string; opt_in_status?: string; last_inbound_at?: string | null };
 const aceite = () => json({ messages: [{ id: "wamid.1" }] });
 const DUVIDA = ["em_voo", "incerto", "enviado_sem_historico"];
@@ -22,6 +22,7 @@ function cenario(o: {
   h.limpar();
   const linhas: Linha[] = [];
   const posts: Array<{ to: string; redirect: string; texto: string }> = [];
+  const lidas: string[] = [];
   h.responderForaDoGate(async (r) => {
     const { pathname, host } = new URL(r.url);
     if (!host.includes("supabase")) {
@@ -35,8 +36,13 @@ function cenario(o: {
       const ja = linhas.find((l) => l.chave === b.p_chave);
       const linha = (resultado: string, l?: Linha) =>
         json([{ resultado, envio_id: l?.id ?? null, status_existente: resultado === "reservado" ? null : l?.status ?? null, wa_message_id: l?.wa ?? null }]);
-      if (ja) return ja.texto === b.p_texto && ja.conversa === b.p_conversa ? linha("duplicado", ja) : linha("conflito_payload");
-      if (linhas.some((l) => l.conversa === b.p_conversa && l.texto === b.p_texto && DUVIDA.includes(l.status))) return linha("texto_em_duvida");
+      const fim = (l: Linha) => linha("duplicado", l.de ?? l);
+      if (ja) return ja.texto === b.p_texto && ja.conversa === b.p_conversa ? fim(ja) : linha("conflito_payload");
+      const de = linhas.find((l) => l.conversa === b.p_conversa && l.texto === b.p_texto && DUVIDA.includes(l.status));
+      if (de) {
+        linhas.push({ chave: b.p_chave, texto: b.p_texto, conversa: b.p_conversa, status: "vinculado", wa: null, id: `e${linhas.length + 1}`, de });
+        return fim(linhas[linhas.length - 1]);
+      }
       const nova = { chave: b.p_chave, texto: b.p_texto, conversa: b.p_conversa, status: "em_voo", wa: null, id: `e${linhas.length + 1}` };
       linhas.push(nova);
       return linha("reservado", nova);
@@ -52,19 +58,20 @@ function cenario(o: {
     if (pathname.endsWith("/rpc/whatsapp_texto_veto")) return o.veto?.() ?? json("livre");
     if (pathname === "/rest/v1/whatsapp_messages") return o.historico?.() ?? json([], 201);
     if (pathname === "/rest/v1/whatsapp_conversations" && r.method === "GET") {
+      lidas.push(new URL(r.url).searchParams.get("id") ?? "");
       return json({ opt_in_status: "opt_in", last_inbound_at: new Date().toISOString(), ...(o.conversa ?? { phone_e164: "+5537999990000", phone_key: "37999990000" }) });
     }
     return json([]);
   });
-  const enviar = async (chave: unknown = K1, text = "oi") => {
+  const enviar = async (chave: unknown = K1, text = "oi", conversationId = "c1") => {
     const r = await handler(new Request(`${ENV_TESTE.SUPABASE_URL}/functions/v1/whatsapp-send`, {
       method: "POST",
       headers: { "content-type": "application/json", Authorization: "Bearer jwt-employee" },
-      body: JSON.stringify({ conversationId: "c1", text, chave }),
+      body: JSON.stringify({ conversationId, text, chave }),
     }));
     return { status: r.status, corpo: await r.json() };
   };
-  return { enviar, posts, linhas };
+  return { enviar, posts, linhas, lidas };
 }
 const t = (name: string, fn: () => Promise<void>) => Deno.test({ name, fn, sanitizeOps: false, sanitizeResources: false });
 const cair = () => { throw new TypeError("connection reset"); };
@@ -86,7 +93,7 @@ t("incerto: o mesmo texto com OUTRA chave também não sai", async () => {
   const c = cenario({ provedor: cair });
   await c.enviar(K1);
   const b = await c.enviar(K2);
-  igual([b.status, b.corpo, c.posts.length], [409, { error: "texto_em_duvida" }, 1], "dúvida");
+  igual([b.status, b.corpo, c.posts.length], [409, { error: "send_incerto" }, 1], "dúvida");
 });
 t("duas chamadas concorrentes da mesma chave ⇒ 1 POST", async () => {
   const c = cenario();
@@ -127,7 +134,7 @@ for (const [nome, provedor] of [
     const c = cenario({ provedor });
     const a = await c.enviar();
     await c.enviar(K2);
-    igual([a.status, a.corpo, c.posts.length, c.linhas.map((l) => l.status)], [502, { error: "send_incerto" }, 1, ["incerto"]], nome);
+    igual([a.status, a.corpo, c.posts.length, c.linhas.map((l) => l.status)], [502, { error: "send_incerto" }, 1, ["incerto", "vinculado"]], nome);
   });
 }
 t("provedor mudo: o POST tem prazo de 15 s ⇒ incerto", async () => {
@@ -181,7 +188,27 @@ t("desfecho não gravado ⇒ segue em voo e bloqueado", async () => {
   const c = cenario({ finalizar: () => json({ message: "x", code: "57014" }, 500) });
   const a = await c.enviar(K1);
   const b = await c.enviar(K2);
-  igual([a.status, b.corpo.error, c.posts.length, c.linhas[0].status], [200, "texto_em_duvida", 1, "em_voo"], "fail-closed");
+  igual([a.status, b.corpo.error, c.posts.length, c.linhas[0].status], [200, "em_andamento", 1, "em_voo"], "fail-closed");
+});
+
+t("o que se reserva é o que se posta: texto exato e a conversa do pedido", async () => {
+  const c = cenario();
+  await c.enviar(K1, "  dois  espaços ", "c1");
+  await c.enviar(K2, "outro", "c2");
+  igual(c.linhas.map((l) => [l.conversa, l.texto]), [["c1", "  dois  espaços "], ["c2", "outro"]], "reserva");
+  igual([c.posts.map((p) => p.texto), c.lidas], [["  dois  espaços ", "outro"], ["eq.c1", "eq.c2"]], "post");
+});
+t("duas abas, 409 perdido: a chave barrada não posta depois que o 1º envio termina", async () => {
+  let soltar = () => {};
+  const espera = new Promise<void>((r) => { soltar = r; });
+  const c = cenario({ provedor: async () => { await espera; return aceite(); } });
+  const a = c.enviar(K1);
+  while (c.posts.length === 0) await new Promise((r) => setTimeout(r, 1));
+  const b = await c.enviar(K2);
+  soltar();
+  const depois = [(await a).status, await c.enviar(K2)];
+  igual([b.corpo, c.posts.length], [{ error: "em_andamento" }, 1], "em voo não é incerto");
+  igual(depois, [200, { status: 200, corpo: { ok: true, duplicado: true, wa_message_id: "wamid.1", persisted: true } }], "vinculada");
 });
 
 // destino

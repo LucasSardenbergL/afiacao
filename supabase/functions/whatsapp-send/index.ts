@@ -79,7 +79,6 @@ Deno.serve(async (req) => {
     | null;
   const envioId = reserva?.envio_id ?? null;
   if (reserva?.resultado === "conversa_inexistente") return json({ error: "conversa não encontrada", nada_enviado: true }, 404);
-  if (reserva?.resultado === "texto_em_duvida") return json({ error: "texto_em_duvida" }, 409);
   if (reserva?.resultado === "conflito_payload") return json({ error: "conflito_payload" }, 409);
   if (reserva?.resultado === "duplicado") {
     const st = reserva.status_existente;
@@ -87,7 +86,8 @@ Deno.serve(async (req) => {
       return json({ ok: true, duplicado: true, wa_message_id: reserva.wa_message_id ?? null, persisted: st === "enviado" });
     }
     if (st === "recusado") return json({ error: "recusado", nada_enviado: true }, 409);
-    return json({ error: "send_incerto" }, 409); // em_voo ou incerto: pode ter saído
+    // ainda sem desfecho: a tela guarda a chave e pergunta de novo; só o incerto é definitivo
+    return json({ error: st === "em_voo" ? "em_andamento" : "send_incerto" }, 409);
   }
   if (reserva?.resultado !== "reservado" || !envioId) {
     console.error("[whatsapp-send] reserva não conferida, nada enviado", rErr?.code ?? reserva?.resultado ?? "?");
@@ -118,7 +118,8 @@ Deno.serve(async (req) => {
   };
 
   const { data: conv, error: cErr } = await supabase.from("whatsapp_conversations")
-    .select("phone_e164, phone_key, opt_in_status, last_inbound_at").eq("id", conversationId).maybeSingle();
+    .select("phone_e164, phone_key, opt_in_status, last_inbound_at").eq("id", conversationId)
+    .abortSignal(AbortSignal.timeout(PRAZO_RESERVA_MS)).maybeSingle();
   if (cErr || !conv) return await recusar({ error: "falha ao ler conversa" }, 500);
   const c = conv as { phone_e164: string | null; phone_key: string | null; opt_in_status: string | null; last_inbound_at: string | null };
 

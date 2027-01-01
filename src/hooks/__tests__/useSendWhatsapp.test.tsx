@@ -5,7 +5,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@/integrations/supabase/client', () => ({ supabase: { functions: { invoke } } }));
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), warning: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
+const auth = vi.hoisted(() => ({ user: { id: 'u1' } }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
 
 import { toast } from 'sonner';
 import { useSendWhatsapp } from '@/hooks/useSendWhatsapp';
@@ -25,7 +27,7 @@ function montar(conversa = 'c1') {
     { semEsperar: (t: string) => act(() => { result.current.mutate(t); }) });
 }
 
-beforeEach(() => { sessionStorage.clear(); recarregarEnvios(); invoke.mockReset(); vi.clearAllMocks(); });
+beforeEach(() => { auth.user = { id: 'u1' }; sessionStorage.clear(); recarregarEnvios(); invoke.mockReset(); vi.clearAllMocks(); });
 
 describe('useSendWhatsapp: a chave é da intenção de envio', () => {
   it('sucesso encerra a intenção; o próximo envio igual é outra', async () => {
@@ -51,7 +53,7 @@ describe('useSendWhatsapp: a chave é da intenção de envio', () => {
     invoke.mockReturnValue(new Promise(() => undefined));
     montar().semEsperar('oi');
     await waitFor(() => expect(invoke).toHaveBeenCalled());
-    expect(estaEnviando('c1', 'oi')).toBe(true);
+    expect(estaEnviando('u1', 'c1', 'oi')).toBe(true);
     recarregarEnvios();
     expect(lerEnvios()).toMatchObject([{ chave: chaves()[0], situacao: 'sem_resposta' }]);
   });
@@ -60,19 +62,19 @@ describe('useSendWhatsapp: a chave é da intenção de envio', () => {
     invoke.mockResolvedValueOnce(http({ error: 'window_closed', nada_enviado: true })).mockResolvedValueOnce(ok);
     const enviar = montar();
     await enviar('oi');
-    expect(lerEnvios()).toEqual([]);
+    expect(lerEnvios()).toMatchObject([{ texto: 'oi', situacao: 'nao_enviado' }]);
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Janela de 24h'));
     await enviar('oi');
     expect(new Set(chaves()).size).toBe(2);
   });
 
-  it.each(['send_incerto', 'texto_em_duvida'])('%s fica como incerto', async (error) => {
-    invoke.mockResolvedValue(http({ error }));
+  it('send_incerto fica como incerto', async () => {
+    invoke.mockResolvedValue(http({ error: 'send_incerto' }));
     await montar()('oi');
     expect(lerEnvios()).toMatchObject([{ situacao: 'incerto' }]);
   });
 
-  it.each([['erro sem nada_enviado', http({ error: 'reserva_nao_conferida' })], ['2xx sem ok', { data: null, error: null }]])(
+  it.each([['ainda em andamento', http({ error: 'em_andamento' })], ['erro sem nada_enviado', http({ error: 'reserva_nao_conferida' })], ['2xx sem ok', { data: null, error: null }]])(
     '%s não é prova de que não saiu', async (_n, resposta) => {
       invoke.mockResolvedValue(resposta);
       await montar()('oi');
@@ -84,19 +86,74 @@ describe('useSendWhatsapp: a chave é da intenção de envio', () => {
     await montar('c1')('oi'); await montar('c1')('tchau'); await montar('c2')('oi');
     expect(new Set(chaves()).size).toBe(3);
   });
+
+  it('enviada sem registro: o aviso fica mesmo depois do refetch', async () => {
+    invoke.mockResolvedValue({ data: { ok: true, persisted: false }, error: null });
+    await montar()('oi');
+    recarregarEnvios();
+    expect(lerEnvios()).toMatchObject([{ texto: 'oi', situacao: 'sem_historico' }]);
+  });
+
+  it('sem onde guardar a chave, não envia, e o texto não se perde', async () => {
+    vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => { throw new DOMException('x', 'QuotaExceededError'); } });
+    try {
+      await montar()('oi');
+    } finally { vi.unstubAllGlobals(); }
+    expect(invoke).not.toHaveBeenCalled();
+    expect(lerEnvios()).toMatchObject([{ texto: 'oi', situacao: 'nao_enviado' }]);
+  });
+
+  it('outro usuário na mesma aba não herda a intenção', async () => {
+    invoke.mockResolvedValue(semRede);
+    await montar()('oi');
+    auth.user = { id: 'u2' };
+    await montar()('oi');
+    expect(new Set(chaves()).size).toBe(2);
+  });
 });
 
 describe('EnviosSemConfirmacao', () => {
-  it('mostra só os da conversa; sem resposta oferece repetir, incerto só conferir', async () => {
-    invoke.mockResolvedValueOnce(semRede).mockResolvedValueOnce(http({ error: 'send_incerto' })).mockResolvedValueOnce(semRede);
-    await montar('c1')('primeira'); await montar('c1')('segunda'); await montar('c2')('alheia');
+  const aviso = (p: Partial<Parameters<typeof EnviosSemConfirmacao>[0]> = {}) =>
+    render(<EnviosSemConfirmacao conversationId="c1" onRepetir={vi.fn()} onEditar={vi.fn()} campoVazio {...p} />);
+  const botoes = () => screen.queryAllByRole('button').map((b) => b.textContent);
+
+  it('sem desfecho só dá para conferir: não há como jogar a chave fora', async () => {
+    invoke.mockResolvedValue(http({ error: 'em_andamento' }));
+    await montar('c1')('primeira'); await montar('c2')('alheia');
     const onRepetir = vi.fn();
-    render(<EnviosSemConfirmacao conversationId="c1" onRepetir={onRepetir} />);
+    aviso({ onRepetir });
     expect(screen.queryByText('alheia')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Tentar de novo' }));
+    expect(botoes()).toEqual(['Conferir envio']);
+    fireEvent.click(screen.getByRole('button'));
     expect(onRepetir.mock.calls).toEqual([['primeira']]);
-    fireEvent.click(screen.getByRole('button', { name: 'Já conferi' }));
-    expect(screen.queryByText('segunda')).toBeNull();
-    expect(screen.getByText('primeira')).toBeTruthy();
+  });
+
+  it('incerto pode ser dispensado', async () => {
+    invoke.mockResolvedValue(http({ error: 'send_incerto' }));
+    await montar()('oi');
+    aviso();
+    fireEvent.click(screen.getByRole('button', { name: 'Entendi' }));
+    expect(lerEnvios()).toEqual([]);
+  });
+
+  it('não enviada volta para o campo, mas nunca por cima de outro rascunho', async () => {
+    invoke.mockResolvedValue(http({ error: 'window_closed', nada_enviado: true }));
+    await montar()('oi');
+    const onEditar = vi.fn();
+    const { unmount } = aviso({ onEditar, campoVazio: false });
+    expect(screen.getByRole('button', { name: 'Voltar para o campo' })).toHaveProperty('disabled', true);
+    unmount();
+    aviso({ onEditar });
+    fireEvent.click(screen.getByRole('button', { name: 'Voltar para o campo' }));
+    expect(onEditar.mock.calls).toEqual([['oi']]);
+    expect(lerEnvios()).toEqual([]);
+  });
+
+  it('não mostra a mensagem de outro usuário', async () => {
+    invoke.mockResolvedValue(semRede);
+    await montar()('oi');
+    auth.user = { id: 'u2' };
+    aviso();
+    expect(screen.queryByText('oi')).toBeNull();
   });
 });

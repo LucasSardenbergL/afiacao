@@ -56,16 +56,16 @@ resql() { echo "SELECT r.resultado || '|' || COALESCE(r.status_existente, '-') |
 cid() { q "SELECT id FROM public.whatsapp_conversations WHERE phone_key = '$1'"; }
 res() { Pq -c "SET ROLE service_role;" -c "$(resql "$1" "$(cid "$2")" "$3")" | tail -1; }
 eid() { q "SELECT COALESCE((SELECT id FROM public.whatsapp_texto_envios WHERE chave = '$1' ORDER BY criado_em LIMIT 1), '00000000-0000-0000-0000-000000000000')"; }
-fin() { Pq -c "SET ROLE service_role;" -c "SELECT public.whatsapp_texto_finalizar('$(eid "$1")', '$2', ${3:-NULL}, NULL)::text" | tail -1; }
+fin() { Pq -c "SET ROLE service_role;" -c "SELECT public.whatsapp_texto_finalizar('$(eid "$1")', '$2', ${3:-NULL}, NULL)::text" 2>&1 | tail -1 || true; }
 vet() { Pq -c "SET ROLE service_role;" -c "SELECT public.whatsapp_texto_veto('$(eid "$1")', '$2')" | tail -1; }
 st()  { q "SELECT status || '|' || COALESCE(wa_message_id, '-') FROM public.whatsapp_texto_envios WHERE chave = '$1'"; }
-n()   { q "SELECT count(*) FROM public.whatsapp_texto_envios"; }
+n()   { q "SELECT count(*) FROM public.whatsapp_texto_envios WHERE status <> 'vinculado'"; }
 # a base do motor não conhece esta tabela: o TRUNCATE das conversas precisa levá-la junto
 case "$(declare -f base)" in *"public.whatsapp_inbound_paradas;"*) ;; *) echo "❌ setup: âncora do TRUNCATE ausente em base()" >&2; exit 1;; esac
 eval "$(declare -f base | sed 's/public\.whatsapp_inbound_paradas;/public.whatsapp_inbound_paradas, public.whatsapp_texto_envios;/')"
 zera() { base; }
 
-# corrida <chave A> <chave B>: A reserva e segura a transação até VER alguém bloqueado por ela (pg_blocking_pids, não sleep).
+# corrida <chave A> <chave B> [texto de B]: A reserva e segura a transação até VER alguém bloqueado por ela (pg_blocking_pids, não sleep).
 # Devolve: bloqueou? / resultado de A / resultado de B
 corrida() {
   local c; c="$(cid "$K1")"
@@ -87,7 +87,7 @@ SQL
   local pa=$!
   for _ in $(seq 1 200); do
     [ "$(q "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 770101 AND granted")" = 1 ] && break; sleep 0.05; done
-  local b; b="$(Pq -c "SET ROLE service_role;" -c "$(resql "$2" "$c" oi)" 2>&1 | tail -1)"
+  local b; b="$(Pq -c "SET ROLE service_role;" -c "$(resql "$2" "$c" "${3:-oi}")" 2>&1 | tail -1)"
   wait "$pa" || true
   echo "$(grep -o 'bloqueou=.*' "$SAB/ca.txt") $(grep -m1 '|' "$SAB/ca.txt") $b"
 }
@@ -97,12 +97,23 @@ cenarios() {
   zera
   eq "C1 primeira reserva" "$(res $UA "$K1" oi)" "reservado|-|-"
   eq "C2 mesma chave em voo não reserva de novo" "$(res $UA "$K1" oi)" "duplicado|em_voo|-"
-  eq "C3 outra chave, mesmo texto em voo" "$(res $UB "$K1" oi)" "texto_em_duvida|-|-"
+  eq "C3 outra chave, mesmo texto em voo" "$(res $UB "$K1" oi)" "duplicado|em_voo|-"
   eq "C4 outro texto passa" "$(res $UC "$K1" tchau)" "reservado|-|-"
   eq "C5 mesmo texto em outra conversa passa" "$(res aaaaaaaa-0000-4000-8000-000000000005 "$K2" oi)" "reservado|-|-"
   eq "C6 mesma chave com outro texto" "$(res $UA "$K1" outro)" "conflito_payload|-|-"
   eq "C7 mesma chave em outra conversa" "$(res $UA "$K2" oi)" "conflito_payload|-|-"
   eq "C8 espaço a mais é outro texto: a chave não confunde os dois" "$(res $UA "$K1" 'oi ')" "conflito_payload|-|-"
+
+  eq "C9 chave já usada não ouve conversa inexistente" "$(Pq -c "$(resql $UA "$X" oi)")" "conflito_payload|-|-"
+
+  echo "  ── chave barrada pelo texto de outra"
+  zera; res $UA "$K1" oi >/dev/null; res $UB "$K1" oi >/dev/null; fin $UA enviado "'w1'" >/dev/null
+  eq "B1 o 1º terminou: a chave barrada responde por ele, não reserva" "$(res $UB "$K1" oi)" "duplicado|enviado|w1"
+  eq "B2 a chave barrada não aceita outro texto" "$(res $UB "$K1" outro)" "conflito_payload|-|-"
+  zera; res $UA "$K1" oi >/dev/null; res $UB "$K1" oi >/dev/null; fin $UA recusado >/dev/null
+  eq "B3 o 1º foi recusado: a barrada também é final" "$(res $UB "$K1" oi)/$(res $UC "$K1" oi)" "duplicado|recusado|-/reservado|-|-"
+  zera; res $UA "$K1" oi >/dev/null; q "UPDATE public.whatsapp_texto_envios SET criado_em = criado_em - interval '3 minutes'" >/dev/null
+  eq "B4 em voo há 3 min é edge que morreu: dúvida, e não reabre" "$(res $UA "$K1" oi)" "duplicado|incerto|-"
 
   echo "  ── desfecho"
   zera; res $UA "$K1" oi >/dev/null
@@ -116,9 +127,9 @@ cenarios() {
   fin $UC incerto >/dev/null
   # a dúvida não vence com o tempo: 30 dias depois continua barrando
   q "UPDATE public.whatsapp_texto_envios SET criado_em = criado_em - interval '30 days', finalizado_em = finalizado_em - interval '30 days'" >/dev/null
-  eq "D7 incerto de 30 dias ainda barra o mesmo texto" "$(res aaaaaaaa-0000-4000-8000-000000000004 "$K1" oi)" "texto_em_duvida|-|-"
+  eq "D7 incerto de 30 dias ainda barra o mesmo texto" "$(res aaaaaaaa-0000-4000-8000-000000000004 "$K1" oi)" "duplicado|incerto|-"
   zera; res $UA "$K1" oi >/dev/null; fin $UA enviado_sem_historico "'w2'" >/dev/null
-  eq "D8 enviado sem histórico barra o mesmo texto" "$(res $UB "$K1" oi)" "texto_em_duvida|-|-"
+  eq "D8 enviado sem histórico barra o mesmo texto" "$(res $UB "$K1" oi)" "duplicado|enviado_sem_historico|w2"
   zera; res $UA "$K1" oi >/dev/null
   tem "D9 enviado sem id do provedor não grava" "$(comorole service_role "SELECT public.whatsapp_texto_finalizar('$(eid $UA)', 'enviado', NULL, NULL)")" "23514"
   tem "D10 recusado com id do provedor não grava" "$(comorole service_role "SELECT public.whatsapp_texto_finalizar('$(eid $UA)', 'recusado', 'w3', NULL)")" "23514"
@@ -127,7 +138,8 @@ cenarios() {
 
   echo "  ── corrida em duas conexões"
   zera; eq "E1 mesma chave: a 2ª espera e não reserva" "$(corrida $UA $UA)/$(n)" "bloqueou=true reservado|-|- duplicado|em_voo|-/1"
-  zera; eq "E2 mesmo texto, chaves diferentes: a 2ª espera e não reserva" "$(corrida $UA $UB)/$(n)" "bloqueou=true reservado|-|- texto_em_duvida|-|-/1"
+  zera; eq "E2 mesmo texto, chaves diferentes: a 2ª espera e não reserva" "$(corrida $UA $UB)/$(n)" "bloqueou=true reservado|-|- duplicado|em_voo|-/1"
+  zera; eq "E3 mesma chave, textos diferentes: a 2ª espera e é conflito" "$(corrida $UA $UA tchau)/$(n)" "bloqueou=true reservado|-|- conflito_payload|-|-/1"
 
   echo "  ── veto"
   zera; res $UA "$K1" oi >/dev/null
@@ -189,16 +201,16 @@ idx() { q "DROP INDEX public.whatsapp_texto_envios_duvida_uidx" >/dev/null
 restaura "controle"; roda_quieto
 [ -z "$ROSTO" ] || { echo "❌ controle vermelho em $ROSTO: a falsificação não roda"; exit 1; }
 ok "H0 controle: sem sabotagem, nenhum cenário vermelho"
-idx ""; sabota "H1 sem o índice da dúvida" "C3|D7|D8|E2"
-idx "'incerto', 'enviado_sem_historico'"; sabota "H2 em_voo não barra outra chave" "C3|D7|D8|E2"
+idx ""; sabota "H1 sem o índice da dúvida" "C3|B1|B3|D7|D8|E2"
+idx "'incerto', 'enviado_sem_historico'"; sabota "H2 em_voo não barra outra chave" "C3|B1|B3|D7|D8|E2"
 idx "'em_voo', 'enviado_sem_historico'"; sabota "H3 incerto não barra outra chave" "D7"
 idx "'em_voo', 'incerto'"; sabota "H4 enviado sem histórico não barra" "D8"
 alheio "$FIN" " AND e.status = 'em_voo'" ""; sabota "H5 desfecho atrasado sobrescreve" "D2|D3|D4|D5|D6"
-alheio "$RES" " OR v_ja.texto_sha256 <> v_hash" ""; sabota "H6 mesma chave aceita outro texto" "C6|C8"
+alheio "$RES" " OR v_ja.texto_sha256 <> v_hash" ""; sabota "H6 mesma chave aceita outro texto" "C6|C8|B2|E3"
 alheio "$RES" "v_ja.conversation_id <> p_conversa OR " ""; sabota "H7 mesma chave aceita outra conversa" "C7"
-alheio "$RES" "SELECT e.* INTO v_ja FROM" "UPDATE public.whatsapp_texto_envios e SET status = 'em_voo' WHERE e.chave = p_chave AND e.status = 'recusado' RETURNING e.id INTO v_id;
+alheio "$RES" "SELECT e.* INTO v_ja FROM public.whatsapp_texto_envios e WHERE e.chave = p_chave;" "UPDATE public.whatsapp_texto_envios e SET status = 'em_voo' WHERE e.chave = p_chave AND e.status = 'recusado' RETURNING e.id INTO v_id;
   IF v_id IS NOT NULL THEN RETURN QUERY SELECT 'reservado'::text, v_id, NULL::text, NULL::text; RETURN; END IF;
-  SELECT e.* INTO v_ja FROM"; sabota "H8 recusado reabre" "D5|D6"
+  SELECT e.* INTO v_ja FROM public.whatsapp_texto_envios e WHERE e.chave = p_chave;"; sabota "H8 recusado reabre" "D5|D6"
 alheio "$VET" "IF v_chave IS DISTINCT FROM p_chave_telefone THEN RETURN 'telefone_mudou'; END IF;" ""; sabota "H9 veto sem o telefone do POST" "V2"
 alheio "$VET" "IF v_status <> 'em_voo' THEN RETURN 'envio_encerrado'; END IF;" ""; sabota "H10 veto autoriza envio encerrado" "V5"
 alheio "$VET" "RETURN public.whatsapp_envio_veto(v_conversa);" "RETURN 'livre';"; sabota "H11 veto sem o PARAR" "V3|V4|V7|V8"
@@ -206,8 +218,11 @@ q "GRANT EXECUTE ON FUNCTION $RES, $FIN TO authenticated; GRANT SELECT ON public
 sabota "H12 o app alcança as RPCs e a tabela" "F4|F5|F6"
 q "REVOKE EXECUTE ON FUNCTION $RES, $FIN FROM authenticated; REVOKE SELECT ON public.whatsapp_texto_envios FROM authenticated" >/dev/null
 q "ALTER TABLE public.whatsapp_texto_envios DROP CONSTRAINT whatsapp_texto_envios_chave_key" >/dev/null
-sabota "H13 a chave deixa de ser única" "C6|C8|D3|D4|D5|D6"
+sabota "H13 a chave deixa de ser única" "C6|C8|B1|B2|B3|D3|D4|D5|D6|E3"
 q "ALTER TABLE public.whatsapp_texto_envios ADD CONSTRAINT whatsapp_texto_envios_chave_key UNIQUE (chave)" >/dev/null
+alheio "$RES" "RAISE EXCEPTION 'whatsapp_texto_reservar: reserva não conferida' USING ERRCODE = '40001';" "RETURN QUERY SELECT 'duplicado'::text, NULL::uuid, 'em_voo'::text, NULL::text; RETURN;"
+alheio "$RES" "b.status <> 'vinculado'" "false"; sabota "H14 a chave barrada não é gravada" "B1|B3|D7|D8"
+alheio "$RES" "interval '2 minutes'" "interval '100 years'"; sabota "H15 em_voo abandonado nunca vira dúvida" "B4"
 cenarios   # controle verde na mesma invocação
 
 echo
