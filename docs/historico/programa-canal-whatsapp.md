@@ -236,3 +236,13 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - *Ordem de deploy:* migration ANTES das duas edges. Sem ela, nenhuma das duas envia.
 - *Janela residual (aceita, não zerada):* o veto vale a foto do INÍCIO da consulta; o PARAR confirmado depois dela ainda cruza com o POST (até 3 s da consulta + 15 s do envio no template; o texto livre não tem limite próprio), e o que ainda não chegou ao nosso webhook ninguém conhece. Fechar exigiria segurar a trava do consentimento durante a chamada ao provedor.
 - Prova: `db/test-whatsapp-envio-veto.sh`, 10 sabotagens em C e pt_BR; 16 nas edges.
+
+**Texto livre: uma intenção, no máximo um envio (2027-01-01, whatsapp-send v1.3, três defeitos apontados pelo Codex no #4941).** Aceite seguido de queda de conexão e reenvio, ou duas chamadas juntas, geravam duas mensagens. Latente: 0 conversas em produção.
+- *Reserva antes do POST* (migration `20270101180000`, tabela `whatsapp_texto_envios`): a tela cria uma chave por intenção e a edge a reserva antes de qualquer conferência. Todo desfecho é final, inclusive a recusa; tentar depois de uma recusa usa outra chave. O texto não é guardado, só o sha256.
+- *Dúvida não vence com o tempo:* rede, prazo de 15 s, 5xx, recusa não provada e aceite sem id viram `incerto`. Enquanto houver dúvida, o mesmo texto não sai de novo na mesma conversa, nem com outra chave. Não há tela para liberar: a saída é escrever outro texto. O desenho inicial liberava em 24 h; o Codex reprovou, porque o tempo não prova nada sobre o aceite.
+- *Tela:* a chave fica no `sessionStorage` (sobrevive a F5 e à troca de conversa), e a mensagem sem confirmação fica num aviso acima do campo, com "Tentar de novo" (mesma chave) ou "Já conferi".
+- *Destino sai da `phone_key`*, a mesma que o veto confere (`whatsapp_texto_veto`). Se o `phone_e164` der outra chave, recusa (`telefone_incoerente`): `33987654321` sem `+` é DDD 33 ou França, e completar com 55 poderia escrever a um desconhecido. Só atinge conversa legada, porque o inbound grava sempre com `+`.
+- *PARAR largo demais:* saiu a busca da edge por `waCandidatosChave`, que barrava `+33987654321` por causa de `33987654321` e o celular `11932345678` por causa do fixo `1132345678`. O veto do banco já confere as variantes verdadeiras.
+- *Janela residual do PARAR:* a mesma do registro anterior, agora limitada a 3 s da consulta + 15 s do envio também no texto livre.
+- *Ordem de deploy:* migration, edge e Publish. Entre a edge e o Publish, a tela antiga não envia (400 `chave_obrigatoria`).
+- Prova: `db/test-whatsapp-texto-reserva.sh`, 13 sabotagens em C e pt_BR; 25 sabotagens na edge.

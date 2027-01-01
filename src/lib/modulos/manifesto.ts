@@ -1010,6 +1010,7 @@ export const MODULOS: ModuloApp[] = [
       "src/hooks/__tests__/useIsTelefoniaManager.test.tsx",
       "src/hooks/__tests__/useTranscription.test.tsx",
       "src/hooks/__tests__/useTranscription.c7.test.tsx",
+      "src/hooks/__tests__/useSendWhatsapp.test.tsx",
       "src/hooks/__tests__/useWebRTCCall.test.tsx",
       "src/pages/__tests__/RotaPainelLigacoes.erro-honesto.test.tsx",
       "src/pages/__tests__/AdminRoutePlanner.erro-honesto.test.tsx",

@@ -4,7 +4,9 @@ import { useWhatsappConversations, useWhatsappThread, useLoadOlderWhatsappMessag
 import { useWhatsappSla } from '@/queries/useWhatsappSla';
 import { SlaBadge } from '@/components/whatsapp/SlaBadge';
 import { ClienteDaConversa } from '@/components/whatsapp/ClienteDaConversa';
-import { useSendWhatsapp } from '@/hooks/useSendWhatsapp';
+import { EnviosSemConfirmacao } from '@/components/whatsapp/EnviosSemConfirmacao';
+import { ErroEnvioWhatsapp, useSendWhatsapp } from '@/hooks/useSendWhatsapp';
+import { estaEnviando } from '@/lib/whatsapp/envio-pendente';
 import { isOptimisticMessage, THREAD_LIMIT } from '@/lib/whatsapp/thread-cache';
 import { formatBrPhone } from '@/lib/phone';
 import { useUrlState } from '@/hooks/useUrlState';
@@ -20,25 +22,33 @@ import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
  * conversas (até 200 itens) nem a thread — antes o draft vivia na page e cada
  * tecla re-executava os dois maps. O draft limpa NO CLIQUE (a mensagem
  * otimista já apareceu na thread via useSendWhatsapp.onMutate) e é restaurado
- * se o envio falhar (sem sobrescrever o que o usuário já re-digitou).
+ * só se ficou provado que nada saiu (sem sobrescrever o que o usuário já
+ * re-digitou); na dúvida, o texto fica no aviso acima do campo.
  */
 function ReplyForm({ conversationId }: { conversationId: string }) {
   const send = useSendWhatsapp(conversationId);
   const [draft, setDraft] = useState('');
+  const enviar = (t: string) => send.mutate(t, {
+    onError: (e) => { if (e instanceof ErroEnvioWhatsapp && e.nadaEnviado) setDraft((cur) => cur || t); },
+  });
   return (
-    <form
-      className="p-3 border-t flex gap-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        const t = draft.trim();
-        if (!t) return;
-        setDraft('');
-        send.mutate(t, { onError: () => setDraft((cur) => cur || t) });
-      }}
-    >
-      <Input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Responder…" autoFocus />
-      <Button type="submit">Enviar</Button>
-    </form>
+    <>
+      <EnviosSemConfirmacao conversationId={conversationId} onRepetir={enviar} />
+      <form
+        className="p-3 border-t flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const t = draft.trim();
+          // mesmo texto ainda em voo é a mesma intenção: espera o desfecho com o rascunho no lugar
+          if (!t || estaEnviando(conversationId, t)) return;
+          setDraft('');
+          enviar(t);
+        }}
+      >
+        <Input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Responder…" autoFocus />
+        <Button type="submit">Enviar</Button>
+      </form>
+    </>
   );
 }
 

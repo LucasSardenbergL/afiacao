@@ -206,7 +206,7 @@ q "GRANT EXECUTE ON FUNCTION $RES, $FIN TO authenticated; GRANT SELECT ON public
 sabota "H12 o app alcança as RPCs e a tabela" "F4|F5|F6"
 q "REVOKE EXECUTE ON FUNCTION $RES, $FIN FROM authenticated; REVOKE SELECT ON public.whatsapp_texto_envios FROM authenticated" >/dev/null
 q "ALTER TABLE public.whatsapp_texto_envios DROP CONSTRAINT whatsapp_texto_envios_chave_key" >/dev/null
-sabota "H13 a chave deixa de ser única" "@"
+sabota "H13 a chave deixa de ser única" "C6|C8|D3|D4|D5|D6"
 q "ALTER TABLE public.whatsapp_texto_envios ADD CONSTRAINT whatsapp_texto_envios_chave_key UNIQUE (chave)" >/dev/null
 cenarios   # controle verde na mesma invocação
 
