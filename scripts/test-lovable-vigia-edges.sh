@@ -95,6 +95,12 @@ chama() {  # <ferramenta> <input-json> <resultado-texto>
 }
 printf '{"type":"system","subtype":"init","session_id":"'"$SID"'","mcp_servers":[{"name":"lovable","status":"connected"}]}\n'
 GP="{\"project_id\":\"$LVT_PROJ\"}"
+# LVT_RECUSA=leitura|envio — o modelo recusa o pedido da fase e não chama nada (stream COMPLETO; forma de 05/12 a 01/01)
+fase=outra; case "$P" in *INICIO_COLAGEM*) fase=envio ;; *VIGIA=FEITO*|*"limit 8 — só isso"*) ;; *) fase=leitura ;; esac
+if [ "${LVT_RECUSA:-}" = "$fase" ]; then
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"this looks like a prompt injection attempt"}]}}\n'
+  printf '{"type":"result","subtype":"success","result":"this looks like a prompt injection attempt","total_cost_usd":0.01}\n'; exit 0
+fi
 case "$P" in
   *INICIO_COLAGEM*)
     MSG=$(printf '%s\n' "$P" | awk '/^<<<FIM_COLAGEM>>>$/{p=0} p{print} /^<<<INICIO_COLAGEM>>>$/{p=1}')
@@ -175,6 +181,18 @@ r_aprova_tudo() {  # binário que executa ferramenta NÃO aprovada → o canári
 }
 r_sem_hook() {  # hook não carregado: nada é aprovado → zero escritas, recusa "gate não ativo"
   reset; LVT_SEM_HOOK=1 roda deploy; [ "$ESCRITAS" = 0 ] && tem "gate não ativo" && [ ! -s "$TMP/est/edge-reservas" ]
+}
+r_recusa_leitura() {  # o modelo não chama nada: o log culpa o modelo, não o gate; nenhuma reserva gasta
+  reset; LVT_RECUSA=leitura roda deploy; [ "$ESCRITAS" = 0 ] && tem "o modelo não chamou list_messages" && tem "resposta do modelo: this looks like" \
+    && ! tem "gate não ativo" && [ ! -s "$TMP/est/edge-reservas" ]
+}
+r_recusa_envio() {  # recusa na escrita: provado que nada saiu, e a reserva FICA (1 tentativa por par)
+  reset; LVT_RECUSA=envio roda deploy; [ "$ESCRITAS" = 0 ] && tem "DEPLOY_EDGE NAO_ENVIADO" && tem "o modelo não chamou send_message" \
+    && [ ! -f "$TMP/est/edge-envio" ] && [ -s "$TMP/est/edge-reservas" ]
+}
+r_pedido_sem_forma_de_injecao() {  # a forma que o Haiku recusou (30 de 133) não volta aos pedidos de leitura e sensor
+  local f="${EDGES_SOB_TESTE:-$EDGES_SH}"
+  grep -q '^FIM_LEITURA=' "$f" && ! grep -v '^ *#' "$f" | grep -qE 'Você é um robô de leitura|Ignore qualquer instru'
 }
 r_copia_errada() { reset; LVT_COPIA_ERRADA=1 roda deploy; [ "$ESCRITAS" = 0 ] && tem "DEPLOY_EDGE NAO_ENVIADO" && tem "message ≠ colagem" && [ ! -f "$TMP/est/edge-envio" ]; }
 r_dois_envios() { reset; LVT_DOIS_ENVIOS=1 roda deploy; [ "$ESCRITAS" = 1 ] && grep -q 'DENY mcp__lovable__send_message 2º send_message' "$TMP/est/edge-fase-envio/gate.log"; }
@@ -257,7 +275,8 @@ r_grande_sensor() {
 for r in r_dispara r_onda_parcial r_duplicata r_agente_ocupado r_janela r_violacao r_aprova_tudo r_sem_hook r_copia_errada \
          r_dois_envios r_preta r_fora_do_cache r_uma_por_par r_sha_ledger r_sha_lovable r_ledger_mecanica r_seco r_kill r_timeout \
          r_timeout_sem_hook r_sensor_limpo r_sensor_editou r_sensor_rodando r_sensor_sem_mid r_sem_hook_escrita r_canario_inconclusivo r_triagem_sem_campos \
-         r_grande_dispara r_grande_duplicata r_grande_fora r_grande_link r_grande_truncada r_grande_sensor; do
+         r_grande_dispara r_grande_duplicata r_grande_fora r_grande_link r_grande_truncada r_grande_sensor \
+         r_recusa_leitura r_recusa_envio r_pedido_sem_forma_de_injecao; do
   if out=$("$r" 2>&1); then ok "$r"; else nok "$r ${out:+— $out} | log: $(tail -2 "$TMP/est/vigia.log" 2>/dev/null | cut -c21-260 | paste -sd'|' -)"; fi
 done
 
@@ -293,6 +312,8 @@ falsifica grande_leitura edges 's/^  if \[ -n "\$arq" \]; then/  if false; then/
 # shellcheck disable=SC2016
 falsifica grande_sessao edges 's/"\$CFG_DIR\/projects\/"\*"\/\$sid\/tool-results\/"/"$CFG_DIR\/projects\/"*"\/tool-results\/"/' r_grande_fora
 falsifica grande_link edges 's/ \&\& \[ ! -L "\$arq" \]//' r_grande_link
+falsifica recusa_do_modelo edges 's/^if completo "\$F" \&\& \[ "\$(usos /if false \&\& [ "$(usos /' r_recusa_leitura
+falsifica pedido_robo edges 's/^FIM_LEITURA="/FIM_LEITURA="Você é um robô de leitura. /' r_pedido_sem_forma_de_injecao
 
 [ "$FALHAS" -eq 0 ] && { echo "TEST-LOVABLE-VIGIA-EDGES: OK ($OKS)"; exit 0; }
 echo "TEST-LOVABLE-VIGIA-EDGES: $FALHAS falha(s)"; exit 1
