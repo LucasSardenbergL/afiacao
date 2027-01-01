@@ -11,7 +11,10 @@
 // - 409 duplicate: NUNCA re-envia. Send 'queued' = outra aba em voo → erro claro (não é
 //   "já enviada" — Codex P1). Send sent/delivered/read sem orçamento → grava agora com
 //   nota explícita de pós-retry (os preços são os da recotação ATUAL; a mensagem não cita
-//   preços — Codex P1, mitigação mínima documentada);
+//   preços), e SÓ se os itens desta cotação são os que o cliente recebeu (`body_params`
+//   gravado na reserva): outra aba pode ter cotado outra cesta;
+// - depois do envio confirmado nada lança: falha ao gravar o orçamento volta em `orcamentoErro`
+//   (a exceção virava "Envio não realizado" na tela, com a mensagem já no cliente);
 // - idempotência do orçamento é ATÔMICA no banco: whatsapp_proposta_dedupe UNIQUE
 //   (migration 050000) — INSERT direto; 23505 → reusar o existente (Codex P0: o padrão
 //   SELECT-então-INSERT por conversa+status+janela criava 2 orçamentos sob concorrência).
@@ -22,6 +25,9 @@ import type { Database } from '@/integrations/supabase/types';
 import { isValidUnitPrice } from '@/lib/pricing/mergeCustomerPrices';
 import type { CotacaoProposta } from '@/lib/whatsapp/proposta-cotacao';
 import { montarParamsProposta } from '@/lib/whatsapp/proposta-cotacao';
+import { sanitizeTemplateParam } from '@/lib/whatsapp/template-payload';
+import { mensagemDeErro } from '@/lib/erro-mensagem';
+import { LensReadOnlyError } from '@/lib/impersonation/lens-write-guard';
 
 export const TEMPLATE_PROPOSTA = 'colacor_proposta_recompra';
 
@@ -156,6 +162,12 @@ function lerRecusa(corpo: EdgeErrorBody | null): { motivo: 'edge' | 'incerto'; d
     + `a proposta pode ter saído — confira no WhatsApp do cliente e avise a gestão${error ? ` (código: ${error})` : ''}` };
 }
 
+/** O texto mostra a quantidade com 1 casa (fmtQty): 2,25 sairia "2,3×" e o orçamento gravaria 2,25. Mesma regra do motor
+ * (violacaoInvariantes em whatsapp-disparo-rota/plano.ts): o que o cliente lê tem de ser o que se grava. */
+export function quantidadeCabeNoTexto(qtd: number): boolean {
+  return Math.round(qtd * 10) / 10 === qtd;
+}
+
 /** Defesa em profundidade: revalida as invariantes money-path independentemente do avaliador. */
 function violacaoInvariantes(cotacao: CotacaoProposta): string | null {
   if (cotacao.travada || cotacao.total === null || cotacao.render === null) return 'proposta travada';
@@ -164,6 +176,7 @@ function violacaoInvariantes(cotacao: CotacaoProposta): string | null {
     if (l.motivoTrava !== null) return `linha travada: ${l.nome}`;
     if (!isValidUnitPrice(l.preco)) return `preço inválido: ${l.nome}`;
     if (!(Number.isFinite(l.qtd) && l.qtd > 0)) return `quantidade inválida: ${l.nome}`;
+    if (!quantidadeCabeNoTexto(l.qtd)) return `quantidade que a mensagem arredondaria: ${l.nome}`;
   }
   return null;
 }
@@ -196,6 +209,10 @@ export async function enviarProposta(params: EnviarPropostaParams): Promise<Envi
       bodyParams,
       origem: 'proposta',
     },
+  }).catch((e: unknown) => {
+    // a lente recusa ANTES de chamar o servidor: nada saiu. Qualquer outra rejeição pode ser depois do envio.
+    if (e instanceof LensReadOnlyError) throw e;
+    return { data: null, error: e };
   });
 
   if (error) {
@@ -207,21 +224,14 @@ export async function enviarProposta(params: EnviarPropostaParams): Promise<Envi
         // Outra aba/tentativa está COM o envio em voo agora — não é "já enviada".
         return { ok: false, motivo: 'envio_em_andamento', detalhe: 'outro envio desta proposta está em andamento — aguarde alguns segundos e recote. Se continuar assim por mais de alguns minutos, avise a gestão: a reserva pode ter ficado presa' };
       }
-      if (statusSend === 'failed' || statusSend === null) {
+      if (!envioConfirmado(statusSend)) {
         // A edge só devolve 'duplicate' de um 'failed' quando o resultado foi INCERTO (rede caiu,
         // 5xx): a recusa provada (4xx) ela mesma reenvia. Reenviar às cegas pode cobrar 2×.
         return { ok: false, motivo: 'incerto', detalhe: 'o envio anterior desta proposta teve resultado incerto — confira no WhatsApp do cliente e avise a gestão: esta proposta fica bloqueada e não pode ser reenviada' };
       }
       // sent/delivered/read: mensagem JÁ foi. Auto-conserto: se o envio anterior gravou o
       // send mas não o orçamento (falha pós-envio), grava agora — com nota de pós-retry.
-      const { data: send } = await supabase.from('whatsapp_template_sends')
-        .select('conversation_id').eq('dedupe_key', dedupeKey).maybeSingle();
-      const conversationId = send?.conversation_id;
-      if (!conversationId) {
-        return { ok: false, motivo: 'ja_enviada_sem_registro', detalhe: 'Esta proposta já foi enviada para esta rota, mas não localizei a conversa dela para registrar o orçamento. Não reenvie e avise a gestão.' };
-      }
-      const orc = await garantirOrcamento(params, conversationId, dedupeKey, { posRetry: true });
-      return { ok: true, conversationId, jaEnviada: true, orcamentoId: orc.id, orcamentoErro: orc.erro };
+      return registrarJaEnviada(params);
     }
     return { ok: false, ...lerRecusa(corpo) };
   }
@@ -232,8 +242,78 @@ export async function enviarProposta(params: EnviarPropostaParams): Promise<Envi
     return { ok: true, conversationId: '', jaEnviada: false, orcamentoId: null, orcamentoErro: 'edge não retornou conversationId — orçamento não gravado' };
   }
 
-  const orc = await garantirOrcamento(params, conversationId, dedupeKey, { posRetry: false });
+  const orc = await semLancar(() => garantirOrcamento(params, conversationId, dedupeKey, { posRetry: false }));
   return { ok: true, conversationId, jaEnviada: false, orcamentoId: orc.id, orcamentoErro: orc.erro };
+}
+
+interface Orcamento { id: string | null; erro: string | null }
+
+/** Posição do {{3}} (a lista de itens) em montarParamsProposta. */
+const ITENS = 2;
+
+/** A mensagem JÁ saiu: rejeição aqui (rede, write-guard da lente "Ver como") é orçamento pendente, nunca "não enviado". */
+async function semLancar(gravar: () => Promise<Orcamento>): Promise<Orcamento> {
+  try {
+    return await gravar();
+  } catch (e) {
+    return { id: null, erro: mensagemDeErro(e) ?? 'erro desconhecido ao gravar o orçamento' };
+  }
+}
+
+/** Só estes status provam que a mensagem saiu; qualquer outro (inclusive um novo) é dúvida. */
+export function envioConfirmado(status: string | null | undefined): boolean {
+  return status === 'sent' || status === 'delivered' || status === 'read';
+}
+
+/** Produtos e quantidades do {{3}}, sem a sugestão: ela não entra no orçamento, e trocá-la não muda o que se grava. */
+function soItens(texto: string): string {
+  return sanitizeTemplateParam(texto).replace(/; sugest(?:ão|ões): .*$/, '');
+}
+
+/**
+ * Grava o orçamento que faltou de uma proposta JÁ enviada, conferindo antes o que o cliente recebeu. Nunca chama o envio:
+ * o cliente pode ter pedido PARAR depois de receber, e a edge recusaria o que é só um registro.
+ */
+export async function registrarJaEnviada(params: EnviarPropostaParams): Promise<EnviarPropostaResult> {
+  const violacao = violacaoInvariantes(params.cotacao);
+  if (violacao) return { ok: false, motivo: 'travada', detalhe: violacao };
+  const dedupeKey = dedupeKeyProposta(params.customerUserId, params.prazo.iso);
+  const itensDesta = montarParamsProposta({
+    primeiroNome: params.primeiroNome, prazoLabel: params.prazo.label,
+    linhas: params.cotacao.linhas, crossSellOk: params.cotacao.crossSellOk,
+  })[ITENS];
+  let conversationId = '';
+  const orc = await semLancar(async () => {
+    const { data: send, error } = await params.supabase.from('whatsapp_template_sends')
+      .select('conversation_id, body_params, status').eq('dedupe_key', dedupeKey).maybeSingle();
+    if (error) throw new Error(error.message);
+    conversationId = send?.conversation_id ?? '';
+    if (!send || !conversationId) return { id: null, erro: null };
+    if (!envioConfirmado(send.status)) return { id: null, erro: 'o envio ainda não está confirmado — recote para atualizar' };
+    const recebidos = Array.isArray(send.body_params) ? send.body_params[ITENS] : null;
+    if (typeof recebidos === 'string' && soItens(recebidos) === soItens(itensDesta)) {
+      return garantirOrcamento(params, conversationId, dedupeKey, { posRetry: true });
+    }
+    const existente = await orcamentoDaProposta(params.supabase, dedupeKey);
+    if (existente) return { id: existente, erro: null };
+    return { id: null, erro: typeof recebidos === 'string'
+      ? `o cliente recebeu outra lista de itens (${recebidos}) — registre o orçamento por ela, à mão`
+      : 'não consegui ler os itens que o cliente recebeu — confira no WhatsApp dele e registre o orçamento à mão' };
+  });
+  if (!conversationId) {
+    return { ok: false, motivo: 'ja_enviada_sem_registro', detalhe: 'Esta proposta já foi enviada para esta rota, mas não localizei a conversa dela para registrar o orçamento. Não reenvie e avise a gestão.' };
+  }
+  return { ok: true, conversationId, jaEnviada: true, orcamentoId: orc.id, orcamentoErro: orc.erro };
+}
+
+/** O orçamento já gravado para esta proposta (chave única); falha de leitura LANÇA — não é "não existe". */
+export async function orcamentoDaProposta(
+  supabase: Pick<SupabaseWhatsappProposta, 'from'>, dedupeKey: string,
+): Promise<string | null> {
+  const { data, error } = await supabase.from('sales_orders')
+    .select('id').eq('whatsapp_proposta_dedupe', dedupeKey).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data?.id ?? null;
 }
 
 /** Grava o orçamento com o elo — idempotência ATÔMICA pela chave única da proposta
@@ -243,7 +323,7 @@ async function garantirOrcamento(
   conversationId: string,
   dedupeKey: string,
   opts: { posRetry: boolean },
-): Promise<{ id: string | null; erro: string | null }> {
+): Promise<Orcamento> {
   const { supabase, cotacao, prazo } = params;
 
   // violacaoInvariantes (na entrada) já barrou total/preço nulos — o estreitamento aqui é o que o tipo

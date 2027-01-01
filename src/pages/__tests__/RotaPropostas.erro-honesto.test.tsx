@@ -72,12 +72,13 @@ function rpc(_n: string, a: { p_objeto_ids: string[] }) {
   });
 }
 vi.mock('@/integrations/supabase/client', () => ({ supabase: { from: (t: string) => chain(t), rpc } }));
-vi.mock('@/queries/useRouteContactList', () => ({
-  useRouteContactList: () => ({
-    data: { whatsappQueue: [CLIENTE], callQueue: [], resolvidosQueue: [], excluidos: [], routeDate: null, cidades: [], dailyOnly: true },
-    isLoading: false,
-  }),
-}));
+const PRONTA = {
+  data: { whatsappQueue: [CLIENTE], callQueue: [], resolvidosQueue: [], excluidos: [], routeDate: null, cidades: [], dailyOnly: true, cadenciaIndisponivel: false },
+  status: 'success', fetchStatus: 'idle', isFetching: false,
+};
+const refetchFila = vi.fn();
+let fila: Record<string, unknown> = PRONTA;
+vi.mock('@/queries/useRouteContactList', () => ({ useRouteContactList: () => ({ ...fila, refetch: refetchFila }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));
 vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: false }) }));
 vi.mock('@/lib/analytics', () => ({ track: vi.fn(), captureException: vi.fn() }));
@@ -101,6 +102,8 @@ const COTAR = { name: /Cotar & revisar envio/ };
 describe('RotaPropostas — falha ao montar a proposta é dita, não um card em branco nem a cesta antiga', () => {
   beforeEach(() => {
     falharHistorico = false;
+    fila = PRONTA;
+    refetchFila.mockReset();
   });
 
   it('sem cache: falha da leitura → aviso + "Tentar de novo" (o erro é o do fetchAllPages); a nova tentativa mostra a proposta', async () => {
@@ -138,5 +141,28 @@ describe('RotaPropostas — falha ao montar a proposta é dita, não um card em 
     expect(await screen.findByTestId('aviso-leitura-falhou')).toBeTruthy();
     expect(qc.getQueryState(['proposta-preview', 'c1'])?.data).toBeDefined(); // o cache ainda existe…
     expect(screen.queryByRole('button', COTAR)).toBeNull(); // …mas não vai para a tela
+  });
+
+  it.each([
+    ['sem rede e sem cache', { data: undefined, status: 'pending', fetchStatus: 'paused' }, 'sem-rede', 'a fila de propostas'],
+    ['leitura falhou', { data: undefined, status: 'error', fetchStatus: 'idle' }, 'erro', 'a fila de propostas'],
+    ['registro das ligações ilegível', { ...PRONTA, data: { ...PRONTA.data, cadenciaIndisponivel: true } }, 'erro', 'o registro das ligações'],
+  ])('%s ⇒ diz que não leu, nunca "Nenhum cliente" nem a fila; dá para tentar de novo', (_n, estado, esperado, texto) => {
+    fila = estado;
+    montar();
+    const aviso = screen.getByTestId('aviso-fila-propostas');
+    expect(aviso.getAttribute('data-estado')).toBe(esperado);
+    expect(aviso.textContent).toContain(texto);
+    expect(screen.queryByText(/Nenhum cliente na fila/)).toBeNull();
+    expect(screen.queryByText('Cliente Um')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Tentar de novo' }));
+    expect(refetchFila).toHaveBeenCalledTimes(1);
+  });
+
+  it('controle: leitura pronta e fila vazia ⇒ "Nenhum cliente", sem aviso de falha', () => {
+    fila = { ...PRONTA, data: { ...PRONTA.data, whatsappQueue: [] } };
+    montar();
+    expect(screen.getByText(/Nenhum cliente na fila/)).toBeTruthy();
+    expect(screen.queryByTestId('aviso-fila-propostas')).toBeNull();
   });
 });

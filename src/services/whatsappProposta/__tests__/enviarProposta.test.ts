@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { enviarProposta, dedupeKeyProposta, TEMPLATE_PROPOSTA } from '../enviarProposta';
+import { enviarProposta, dedupeKeyProposta, registrarJaEnviada, TEMPLATE_PROPOSTA } from '../enviarProposta';
+import { LensReadOnlyError } from '@/lib/impersonation/lens-write-guard';
 import type { SupabaseWhatsappProposta } from '../enviarProposta';
 import { avaliarCotacaoProposta, type CotacaoRow } from '@/lib/whatsapp/proposta-cotacao';
 import type { CestaItem, CestaResult } from '@/lib/whatsapp/cesta-recompra';
@@ -36,7 +37,9 @@ const cotacaoOk = () => avaliarCotacaoProposta({
 
 interface MockCfg {
   invoke?: { data: unknown; error: unknown };
-  sendRow?: { conversation_id: string } | null;
+  sendRow?: { conversation_id: string; body_params?: unknown; status?: string } | null;
+  invokeRejeita?: Error;
+  insertRejeita?: Error; // a promessa REJEITA (write-guard da lente), em vez de devolver { error }
   insertError?: { message: string; code?: string } | null;
   orcamentoExistenteId?: string | null; // lido pelo maybeSingle de sales_orders (pós-23505)
 }
@@ -62,6 +65,7 @@ function mkSb(cfg: MockCfg): { sb: SupabaseWhatsappProposta; calls: Calls } {
     functions: {
       invoke: async (name: string, opts: { body: Record<string, unknown> }) => {
         calls.invokes.push({ name, body: opts.body });
+        if (cfg.invokeRejeita) throw cfg.invokeRejeita;
         return cfg.invoke ?? { data: { ok: true, conversationId: 'conv-9' }, error: null };
       },
     },
@@ -71,14 +75,14 @@ function mkSb(cfg: MockCfg): { sb: SupabaseWhatsappProposta; calls: Calls } {
         eq: () => chain,
         maybeSingle: () => Promise.resolve(
           table === 'whatsapp_template_sends'
-            ? { data: cfg.sendRow ?? null, error: null }
+            ? { data: cfg.sendRow ? { status: 'sent', ...cfg.sendRow } : null, error: null }
             : { data: cfg.orcamentoExistenteId ? { id: cfg.orcamentoExistenteId } : null, error: null },
         ),
         insert: (payload: Record<string, unknown>) => {
           calls.inserts.push({ table, payload });
           return chain;
         },
-        single: () => Promise.resolve(
+        single: () => cfg.insertRejeita ? Promise.reject(cfg.insertRejeita) : Promise.resolve(
           cfg.insertError ? { data: null, error: cfg.insertError } : { data: { id: 'orc-1' }, error: null },
         ),
       };
@@ -181,11 +185,12 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
   it('409 duplicate com send ENVIADO (sent) → não re-envia; grava orçamento pós-retry com nota explícita', async () => {
     const { sb, calls } = mkSb({
       invoke: { data: null, error: edgeErrorCtx(409, { error: 'duplicate', existing: { status: 'sent' } }) },
-      sendRow: { conversation_id: 'conv-9' },
+      sendRow: { conversation_id: 'conv-9', body_params: ['João', 'amanhã (14/07)', '2× LIXA A275'] },
     });
     const r = await enviarProposta(baseParams(sb));
     expect(r.ok).toBe(true);
     if (r.ok) {
+      expect(r.orcamentoErro).toBeNull();
       expect(r.jaEnviada).toBe(true);
       expect(r.conversationId).toBe('conv-9');
     }
@@ -193,6 +198,71 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
     expect(calls.inserts).toHaveLength(1);
     expect(calls.inserts[0].payload.whatsapp_conversation_id).toBe('conv-9');
     expect(String(calls.inserts[0].payload.notes)).toContain('após reenvio');
+  });
+
+  it.each([
+    ['outra quantidade', ['João', 'amanhã (14/07)', '4× LIXA A275'], null, 'o cliente recebeu outra lista de itens (4× LIXA A275)'],
+    ['itens ilegíveis', null, null, 'não consegui ler os itens'],
+    ['outra quantidade, com o orçamento já gravado', ['João', 'x', '4× LIXA A275'], 'orc-certo', null],
+  ])('409 duplicate/sent em que o cliente recebeu %s → nunca grava ESTA cotação como se fosse a enviada', async (_n, body_params, existente, erro) => {
+    const { sb, calls } = mkSb({
+      invoke: { data: null, error: edgeErrorCtx(409, { error: 'duplicate', existing: { status: 'sent' } }) },
+      sendRow: { conversation_id: 'conv-9', body_params },
+      orcamentoExistenteId: existente,
+    });
+    const r = await enviarProposta(baseParams(sb));
+    expect(calls.inserts).toHaveLength(0);
+    expect(r).toMatchObject({ ok: true, jaEnviada: true, orcamentoId: existente });
+    if (!r.ok) return;
+    if (erro === null) expect(r.orcamentoErro).toBeNull();
+    else expect(r.orcamentoErro).toContain(erro);
+  });
+
+  it('registrar o orçamento que faltou: grava sem NENHUMA chamada ao envio (o cliente pode ter pedido PARAR depois)', async () => {
+    const { sb, calls } = mkSb({ sendRow: { conversation_id: 'conv-9', body_params: ['João', 'x', '2× LIXA A275; sugestão: THINNER'] } });
+    const r = await registrarJaEnviada(baseParams(sb));
+    expect(calls.invokes).toHaveLength(0);
+    expect(r).toMatchObject({ ok: true, jaEnviada: true, orcamentoId: 'orc-1', orcamentoErro: null }); // só a sugestão mudou
+    expect(calls.inserts[0].payload.whatsapp_proposta_dedupe).toBe(dedupeKeyProposta('cust-1', '2026-07-14'));
+  });
+
+  it.each(['queued', 'failed', 'status_novo'])('registrar com o envio em "%s" → não grava orçamento de mensagem não confirmada', async (status) => {
+    const { sb, calls } = mkSb({ sendRow: { conversation_id: 'conv-9', body_params: ['João', 'x', '2× LIXA A275'], status } });
+    const r = await registrarJaEnviada(baseParams(sb));
+    expect(calls.inserts).toHaveLength(0);
+    expect(r.ok && r.orcamentoErro).toContain('ainda não está confirmado');
+  });
+
+  it('409 duplicate com status que esta tela não conhece → incerto, nada gravado', async () => {
+    const { sb, calls } = mkSb({
+      invoke: { data: null, error: edgeErrorCtx(409, { error: 'duplicate', existing: { status: 'status_novo' } }) },
+      sendRow: { conversation_id: 'conv-9', body_params: ['João', 'x', '2× LIXA A275'] },
+    });
+    expect(await enviarProposta(baseParams(sb))).toMatchObject({ ok: false, motivo: 'incerto' });
+    expect(calls.inserts).toHaveLength(0);
+  });
+
+  it('a chamada de envio rejeita: pela lente nada saiu (propaga); por qualquer outra causa pode ter saído (incerto)', async () => {
+    const lente = new LensReadOnlyError('functions.invoke');
+    await expect(enviarProposta(baseParams(mkSb({ invokeRejeita: lente }).sb))).rejects.toBe(lente);
+    const r = await enviarProposta(baseParams(mkSb({ invokeRejeita: new Error('conexão caiu') }).sb));
+    expect(r).toMatchObject({ ok: false, motivo: 'incerto' });
+  });
+
+  it('a gravação do orçamento REJEITA depois do envio (lente "Ver como" ligada no meio) → enviada com orçamento pendente, sem exceção', async () => {
+    const { sb, calls } = mkSb({ insertRejeita: new Error('bloqueado na lente') });
+    const r = await enviarProposta(baseParams(sb));
+    expect(calls.invokes).toHaveLength(1);
+    expect(r).toMatchObject({ ok: true, conversationId: 'conv-9', orcamentoId: null, orcamentoErro: 'bloqueado na lente' });
+  });
+
+  it.each([[2.25, false], [0.04, false], [2.5, true], [3, true]])('quantidade %s: só sai se a mensagem a mostra exata (%s)', async (qtd, sai) => {
+    const { sb, calls } = mkSb({});
+    const cotacao = cotacaoOk();
+    cotacao.linhas[0].qtd = qtd;
+    const r = await enviarProposta({ ...baseParams(sb), cotacao });
+    expect(r.ok).toBe(sai);
+    expect(calls.invokes).toHaveLength(sai ? 1 : 0);
   });
 
   it('409 duplicate com send ENVIADO mas sem o envio legível → diz que JÁ foi enviada, sem "incerto" nem "recusado"', async () => {
