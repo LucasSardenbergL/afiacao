@@ -315,6 +315,9 @@ describe('nomeParaSaudacao — como a mensagem chama o cliente', () => {
     ['OFICINA 12ABC34501DE35', 'Oficina'],
     ['OFICINA 12ABC345/01DE-35', 'Oficina'],
     ['OFICINA ABCDEFGH000195', 'Oficina'],
+    ['OFICINA ABCDEFGH000195 262', 'Oficina 262'],
+    ['OFICINA0/000000 0000', 'Oficina'],
+    ['OFICINA0000000 0000', 'Oficina'], // nome colado: 7 letras + 7 dígitos também somam 14
     ['OFICINA CPF XXX.000.000-XX', 'Oficina'],
     ['OFICINA 262 000.***.***-00', 'Oficina 262'],
     ['OFICINA 262 XXX.000.000-XX', 'Oficina 262'],

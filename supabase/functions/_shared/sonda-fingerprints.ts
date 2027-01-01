@@ -109,7 +109,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "tint-sync-agent": "8219b0e507a24b22e4d7ef84cae04f935eed28dcb3e149aa33e01b2ad8e24fc9",
   "visit-score-recalc-batch": "7b6ec97bb52b24b72d8a024a7ac1e1274052e63fc2583c6b811ac8817322a40b",
   "visit-score-recalc-client": "8c418006f8e3b905c3f5c1bb3b59920d3aac95f86d458b37b6868e101c6391a2",
-  "whatsapp-disparo-rota": "a01e51852296865f47e29bd9d26c76a62a5dfd3792e7a5ca8cd2201e37ca780b",
+  "whatsapp-disparo-rota": "8072d9db29a6fd1e2d5cc170d908d36723987d3c3b7208648c93c7d4e79af723",
   "whatsapp-inbound": "23d576952eb2c6381e9ae228b48499c66485f36d50e85e9d02443e79383927e7",
   "whatsapp-send": "f9627f87941a9d7b9a9532b8496657ace2068f83e6042f9dfa8c5f7aa076305e",
   "whatsapp-send-template": "12a903a4ac1c4f85ebef2bf3d76045f613ed1bb0a51d1eaf9035a4f6b9de6ffa",
