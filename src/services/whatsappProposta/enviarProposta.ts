@@ -309,6 +309,32 @@ async function temPedidoNoutraConta({ supabase, account, customerUserId, prazo }
   return data.length > 0;
 }
 
+/** Confere o que o cliente recebeu contra a cotação da tela: null = pode gravar; texto = por que não, e o que fazer. */
+async function motivoParaNaoRegistrar(
+  params: EnviarPropostaParams, send: { conversation_id: string; body_params: unknown; phone_e164: string }, itensDesta: string,
+): Promise<string | null> {
+  const recebidos = Array.isArray(send.body_params) ? send.body_params[ITENS] : null;
+  if (typeof recebidos === 'string' && soItens(recebidos) === soItens(itensDesta)) {
+    if (!await nomesIdentificam(params)) {
+      return 'o nome enviado não aponta um único produto do catálogo de hoje — registre o orçamento à mão';
+    }
+    if (await temPedidoNoutraConta(params)) {
+      return 'este cliente tem pedidos em mais de uma empresa, e o envio não guarda de qual saiu a proposta — confira e registre o orçamento à mão';
+    }
+    // o telefone pode ter mudado de dono, ou o cliente de telefone, depois do envio: o elo não pode ligar A à conversa de B
+    const { data: conv, error: convErro } = await params.supabase.from('whatsapp_conversations')
+      .select('customer_user_id').eq('id', send.conversation_id).maybeSingle();
+    if (convErro) throw new Error(convErro.message);
+    if (conv?.customer_user_id !== params.customerUserId || waChaveTelefone(send.phone_e164) !== waChaveTelefone(params.phoneE164)) {
+      return 'a conversa ou o telefone deste cliente mudou depois do envio — avise a gestão para registrar o orçamento';
+    }
+    return null;
+  }
+  return typeof recebidos === 'string'
+    ? `o cliente recebeu outra lista de itens (${recebidos}) — registre o orçamento por ela, à mão`
+    : 'não consegui ler os itens que o cliente recebeu — confira no WhatsApp dele e registre o orçamento à mão';
+}
+
 /**
  * Grava o orçamento que faltou de uma proposta JÁ enviada, conferindo antes o que o cliente recebeu. Nunca chama o envio:
  * o cliente pode ter pedido PARAR depois de receber, e a edge recusaria o que é só um registro. Chame SÓ com o envio
@@ -331,26 +357,11 @@ export async function registrarJaEnviada(params: EnviarPropostaParams): Promise<
     if (!send || !conversationId) return { id: null, erro: null };
     const existente = await orcamentoDaProposta(params.supabase, dedupeKey);
     if (existente) return { id: existente, erro: null };
-    const recebidos = Array.isArray(send.body_params) ? send.body_params[ITENS] : null;
-    if (typeof recebidos === 'string' && soItens(recebidos) === soItens(itensDesta)) {
-      if (!await nomesIdentificam(params)) {
-        return { id: null, erro: 'o nome enviado não aponta um único produto do catálogo de hoje — registre o orçamento à mão' };
-      }
-      if (await temPedidoNoutraConta(params)) {
-        return { id: null, erro: 'este cliente tem pedidos em mais de uma empresa, e o envio não guarda de qual saiu a proposta — confira e registre o orçamento à mão' };
-      }
-      // o telefone pode ter mudado de dono, ou o cliente de telefone, depois do envio: o elo não pode ligar A à conversa de B
-      const { data: conv, error: convErro } = await params.supabase.from('whatsapp_conversations')
-        .select('customer_user_id').eq('id', conversationId).maybeSingle();
-      if (convErro) throw new Error(convErro.message);
-      if (conv?.customer_user_id !== params.customerUserId || waChaveTelefone(send.phone_e164) !== waChaveTelefone(params.phoneE164)) {
-        return { id: null, erro: 'a conversa ou o telefone deste cliente mudou depois do envio — avise a gestão para registrar o orçamento' };
-      }
-      return garantirOrcamento(params, conversationId, dedupeKey, { posRetry: true });
-    }
-    return { id: null, erro: typeof recebidos === 'string'
-      ? `o cliente recebeu outra lista de itens (${recebidos}) — registre o orçamento por ela, à mão`
-      : 'não consegui ler os itens que o cliente recebeu — confira no WhatsApp dele e registre o orçamento à mão' };
+    const recusa = await motivoParaNaoRegistrar(params, { ...send, conversation_id: conversationId }, itensDesta);
+    if (recusa === null) return garantirOrcamento(params, conversationId, dedupeKey, { posRetry: true });
+    // outra aba pode ter gravado durante a conferência: "registre à mão" com o orçamento pronto viraria duplicata
+    const gravadoNoMeio = await orcamentoDaProposta(params.supabase, dedupeKey);
+    return gravadoNoMeio ? { id: gravadoNoMeio, erro: null } : { id: null, erro: recusa };
   });
   if (!conversationId) {
     return { ok: false, motivo: 'ja_enviada_sem_registro', detalhe: 'Esta proposta já foi enviada para esta rota, mas não localizei a conversa dela para registrar o orçamento. Não reenvie e avise a gestão.' };

@@ -40,6 +40,7 @@ interface MockCfg {
   sendRow?: { conversation_id: string; body_params?: unknown; phone_e164?: string } | null;
   donoConversa?: string | null;
   produtos?: Array<{ omie_codigo_produto: number; descricao: string; account?: string }>; // sem conta = oben
+  orcamentoNaReleitura?: string; // outra aba grava depois da 1ª leitura
   contasComPedido?: string[];
   pedidoEm?: string; // data dos pedidos acima
   erroLeitura?: { orcamento?: string; pedidos?: string };
@@ -64,6 +65,7 @@ function edgeErrorCtx(status: number, body: unknown) {
 }
 
 function mkSb(cfg: MockCfg): { sb: SupabaseWhatsappProposta; calls: Calls } {
+  let leiturasDoOrcamento = 0;
   const calls: Calls = { padroes: [], invokes: [], inserts: [] };
   // Dublê só do que o serviço usa; o tipo da porta é o cliente REAL (SupabaseClient<Database>), então o
   // cast mora aqui, no teste — nunca no código de produção.
@@ -106,6 +108,7 @@ function mkSb(cfg: MockCfg): { sb: SupabaseWhatsappProposta; calls: Calls } {
             : table === 'whatsapp_conversations'
             ? { data: { customer_user_id: cfg.donoConversa === undefined ? 'cust-1' : cfg.donoConversa }, error: null }
             : cfg.erroLeitura?.orcamento ? { data: null, error: { message: cfg.erroLeitura.orcamento } }
+            : cfg.orcamentoNaReleitura && ++leiturasDoOrcamento > 1 ? { data: { id: cfg.orcamentoNaReleitura }, error: null }
             : { data: cfg.orcamentoExistenteId ? { id: cfg.orcamentoExistenteId } : null, error: null },
         ),
         insert: (payload: Record<string, unknown>) => {
@@ -299,6 +302,13 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
       const { sb, calls } = mkSb({ sendRow: enviada, erroLeitura: { pedidos: 'sem rede' } });
       const r = await registrarJaEnviada(baseParams(sb));
       expect(r.ok && r.orcamentoErro).toBe('sem rede');
+      expect(calls.inserts).toHaveLength(0);
+    });
+
+    it('outra aba gravou durante a conferência → usa o dela, nunca manda registrar à mão (duplicaria)', async () => {
+      const { sb, calls } = mkSb({ sendRow: enviada, contasComPedido: ['oben', 'colacor'], orcamentoNaReleitura: 'orc-da-outra-aba' });
+      const r = await registrarJaEnviada(baseParams(sb));
+      expect(r).toMatchObject({ ok: true, orcamentoId: 'orc-da-outra-aba', orcamentoErro: null });
       expect(calls.inserts).toHaveLength(0);
     });
 
