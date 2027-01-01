@@ -66,13 +66,15 @@ export const respostaSonda = criarRespostaSonda("omie-nfe-recebimento");
 // PR D (v2.9): ESCRITA LIGADA para o armazém OB (`ARMAZENS_COM_ESCRITA = ["OB"]`); os demais seguem em
 // `escrita_desligada`. No piloto, só a NF de `NFS_COM_ESCRITA` escreve; as outras do OB também seguem em
 // `escrita_desligada`. Deployar esta versão É ligar a escrita dessa NF: finalizar ajusta, e o "Reprocessar" conclui. Runbook: docs/historico/recebimento-ligar-escrita-ob.md.
+// DESLIGAMENTO (v2.10): `ARMAZENS_COM_ESCRITA` volta a `[]`; nenhuma NF escreve no Omie. A confirmação pelo cron e
+// "Já recebida no Omie?" continuam, porque só leem. Não desfaz o que já foi gravado no Omie.
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v2.9-escrita-ob-piloto";
+export const VERSAO = "v2.10-escrita-desligada";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
   "esta edge EFETIVA a NF-e no Omie (AlterarRecebimento + AlterarEtapaRecebimento etapa 40 + " +
-  "ConcluirRecebimento) quando chamada com acao \"efetivar\" numa NF com escrita liberada (na v2.9, só a do piloto no OB) — dá entrada de estoque e fiscal no ERP, " +
+  "ConcluirRecebimento) quando chamada com acao \"efetivar\" numa NF com escrita liberada (nenhuma na v2.10) — dá entrada de estoque e fiscal no ERP, " +
   "toma o lock de efetivação e queima uma tentativa; sem acao (ou \"reconciliar\") ainda toma o lock, " +
   "queima uma tentativa e consulta o Omie, e pode marcar a NF efetivada se o Omie já a recebeu";
