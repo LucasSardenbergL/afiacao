@@ -268,7 +268,7 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     enviarProposta.mockResolvedValue({ ok: true, conversationId: 'cv', jaEnviada: false, orcamentoId: null, orcamentoErro: 'sem permissão' });
     const botao = await cotarNaVespera();
     await act(async () => { fireEvent.click(botao); });
-    expect(screen.getByRole('status').textContent).toContain('A proposta foi enviada, mas o orçamento não foi registrado: sem permissão');
+    expect(screen.getByRole('status').textContent).toContain('A proposta foi enviada, mas não confirmei o orçamento: sem permissão');
     expect(screen.queryByRole('button', ENVIAR)).toBeNull();
     // a edge confirmou o envio mas não gravou o aceite: a linha segue queued, e recotar não pode apagar o que se sabe
     envios.data = [{ dedupe_key: 'proposta:c1:2026-12-22', status: 'queued', retry_seguro: null, created_at: '2026-12-22T02:00:00Z', reservado_em: null }] as never;
@@ -296,7 +296,7 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     const botao = await cotarNaVespera();
     await act(async () => { fireEvent.click(botao); });
     expect(sucesso).not.toHaveBeenCalled();
-    expect(erro.mock.calls).toEqual([['Orçamento não registrado: outra lista']]);
+    expect(erro.mock.calls).toEqual([['Orçamento não confirmado: outra lista']]);
   });
 
   it('"Ver como" ligado com a revisão aberta ⇒ o envio fica bloqueado', async () => {
