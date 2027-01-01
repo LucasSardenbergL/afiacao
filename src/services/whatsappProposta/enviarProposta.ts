@@ -27,6 +27,7 @@ import type { CotacaoProposta } from '@/lib/whatsapp/proposta-cotacao';
 import { montarParamsProposta } from '@/lib/whatsapp/proposta-cotacao';
 import { sanitizeTemplateParam } from '@/lib/whatsapp/template-payload';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
+import { waChaveTelefone } from '@/lib/whatsapp/inbound';
 import { LensReadOnlyError } from '@/lib/impersonation/lens-write-guard';
 
 export const TEMPLATE_PROPOSTA = 'colacor_proposta_recompra';
@@ -162,10 +163,12 @@ function lerRecusa(corpo: EdgeErrorBody | null): { motivo: 'edge' | 'incerto'; d
     + `a proposta pode ter saído — confira no WhatsApp do cliente e avise a gestão${error ? ` (código: ${error})` : ''}` };
 }
 
+const umaCasa = (qtd: number) => Math.round(qtd * 10) / 10;
+
 /** O texto mostra a quantidade com 1 casa (fmtQty): 2,25 sairia "2,3×" e o orçamento gravaria 2,25. Mesma regra do motor
  * (violacaoInvariantes em whatsapp-disparo-rota/plano.ts): o que o cliente lê tem de ser o que se grava. */
 export function quantidadeCabeNoTexto(qtd: number): boolean {
-  return Math.round(qtd * 10) / 10 === qtd;
+  return Math.abs(umaCasa(qtd) - qtd) < 1e-9; // a mediana de 1,1 e 1,3 dá 1.2000000000000002
 }
 
 /** Defesa em profundidade: revalida as invariantes money-path independentemente do avaliador. */
@@ -270,9 +273,21 @@ function soItens(texto: string): string {
   return sanitizeTemplateParam(texto).replace(/; sugest(?:ão|ões): .*$/, '');
 }
 
+/** A mensagem só guarda nomes: cada um tem de apontar UM produto da conta (inativos contam, o enviado pode ter saído de linha). */
+async function nomesIdentificam({ supabase, account, cotacao }: EnviarPropostaParams): Promise<boolean> {
+  const achados = await Promise.all(cotacao.linhas.map(async (l) => {
+    const { data, error } = await supabase.from('omie_products')
+      .select('omie_codigo_produto').eq('account', account).eq('descricao', l.nome).limit(2);
+    if (error) throw new Error(error.message);
+    return data.length === 1 && data[0].omie_codigo_produto === l.omie_codigo_produto;
+  }));
+  return achados.every(Boolean);
+}
+
 /**
  * Grava o orçamento que faltou de uma proposta JÁ enviada, conferindo antes o que o cliente recebeu. Nunca chama o envio:
- * o cliente pode ter pedido PARAR depois de receber, e a edge recusaria o que é só um registro.
+ * o cliente pode ter pedido PARAR depois de receber, e a edge recusaria o que é só um registro. Chame SÓ com o envio
+ * confirmado (resposta da edge ou status lido): a linha pode seguir `queued` se a edge não conseguiu gravar o aceite.
  */
 export async function registrarJaEnviada(params: EnviarPropostaParams): Promise<EnviarPropostaResult> {
   const violacao = violacaoInvariantes(params.cotacao);
@@ -285,17 +300,26 @@ export async function registrarJaEnviada(params: EnviarPropostaParams): Promise<
   let conversationId = '';
   const orc = await semLancar(async () => {
     const { data: send, error } = await params.supabase.from('whatsapp_template_sends')
-      .select('conversation_id, body_params, status').eq('dedupe_key', dedupeKey).maybeSingle();
+      .select('conversation_id, body_params, phone_e164').eq('dedupe_key', dedupeKey).maybeSingle();
     if (error) throw new Error(error.message);
     conversationId = send?.conversation_id ?? '';
     if (!send || !conversationId) return { id: null, erro: null };
-    if (!envioConfirmado(send.status)) return { id: null, erro: 'o envio ainda não está confirmado — recote para atualizar' };
-    const recebidos = Array.isArray(send.body_params) ? send.body_params[ITENS] : null;
-    if (typeof recebidos === 'string' && soItens(recebidos) === soItens(itensDesta)) {
-      return garantirOrcamento(params, conversationId, dedupeKey, { posRetry: true });
-    }
     const existente = await orcamentoDaProposta(params.supabase, dedupeKey);
     if (existente) return { id: existente, erro: null };
+    // o telefone pode ter mudado de dono, ou o cliente de telefone, depois do envio: o elo não pode ligar A à conversa de B
+    const { data: conv, error: convErro } = await params.supabase.from('whatsapp_conversations')
+      .select('customer_user_id').eq('id', conversationId).maybeSingle();
+    if (convErro) throw new Error(convErro.message);
+    if (conv?.customer_user_id !== params.customerUserId || waChaveTelefone(send.phone_e164) !== waChaveTelefone(params.phoneE164)) {
+      return { id: null, erro: 'a conversa ou o telefone deste cliente mudou depois do envio — avise a gestão para registrar o orçamento' };
+    }
+    const recebidos = Array.isArray(send.body_params) ? send.body_params[ITENS] : null;
+    if (typeof recebidos === 'string' && soItens(recebidos) === soItens(itensDesta)) {
+      if (!await nomesIdentificam(params)) {
+        return { id: null, erro: 'há mais de um produto com o mesmo nome na lista — registre o orçamento à mão' };
+      }
+      return garantirOrcamento(params, conversationId, dedupeKey, { posRetry: true });
+    }
     return { id: null, erro: typeof recebidos === 'string'
       ? `o cliente recebeu outra lista de itens (${recebidos}) — registre o orçamento por ela, à mão`
       : 'não consegui ler os itens que o cliente recebeu — confira no WhatsApp dele e registre o orçamento à mão' };
@@ -340,9 +364,9 @@ async function garantirOrcamento(
       codigo: l.codigo,
       descricao: l.descricao ?? l.nome,
       unidade: l.unidade,
-      quantidade: l.qtd,
+      quantidade: umaCasa(l.qtd), // a mesma do texto (violacaoInvariantes já barrou o que não cabe)
       valor_unitario: l.preco,
-      valor_total: l.qtd * l.preco,
+      valor_total: umaCasa(l.qtd) * l.preco,
     });
   }
 

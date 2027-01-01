@@ -19,6 +19,7 @@ const lente = vi.hoisted(() => ({ ativa: false }));
 const diasPedidos = vi.hoisted(() => [] as string[]);
 const warning = vi.hoisted(() => vi.fn());
 const erro = vi.hoisted(() => vi.fn());
+const sucesso = vi.hoisted(() => vi.fn());
 
 const envios = vi.hoisted(() => ({ data: [] as unknown[] | null, error: null as unknown }));
 
@@ -100,7 +101,7 @@ vi.mock('@/queries/useRouteContactList', () => ({
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));
 vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: lente.ativa }) }));
 vi.mock('@/lib/analytics', () => ({ track: vi.fn(), captureException: vi.fn() }));
-vi.mock('sonner', () => ({ toast: { error: erro, success: vi.fn(), warning, message: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: erro, success: sucesso, warning, message: vi.fn() } }));
 
 import RotaPropostas from '../RotaPropostas';
 
@@ -214,6 +215,13 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     render(<QueryClientProvider client={qc}><RotaPropostas /></QueryClientProvider>);
     fireEvent.click(screen.getByText('Cliente Um'));
     fireEvent.click(await screen.findByRole('button', COTAR));
+    if (temOrcamento) {
+      // a cotação de agora pode não ser a que o cliente recebeu: não aparece ao lado de "enviada"
+      expect((await screen.findByRole('status')).textContent).toContain(aviso);
+      expect(screen.queryByText(/Entrega de amanhã \(22\/12\)/)).toBeNull();
+      expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+      return;
+    }
     await screen.findByText(/Entrega de amanhã \(22\/12\)/);
     expect((screen.getByRole('button', { name: rotulo }) as HTMLButtonElement).disabled).toBe(bloqueado);
     expect(!!screen.queryByRole('button', ENVIAR)).toBe(rotulo === 'Enviar via WhatsApp');
@@ -262,11 +270,23 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     await act(async () => { fireEvent.click(botao); });
     expect(screen.getByRole('status').textContent).toContain('A proposta foi enviada, mas o orçamento não foi registrado: sem permissão');
     expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+    // a edge confirmou o envio mas não gravou o aceite: a linha segue queued, e recotar não pode apagar o que se sabe
+    envios.data = [{ dedupe_key: 'proposta:c1:2026-12-22', status: 'queued', retry_seguro: null, created_at: '2026-12-22T02:00:00Z', reservado_em: null }] as never;
+    await act(async () => { fireEvent.click(screen.getByRole('button', COTAR)); });
     feriado.data = { cancela_rota: true }; // registrar não depende de haver entrega: a mensagem já saiu
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Registrar orçamento' })); });
     expect(registrarJaEnviada).toHaveBeenCalledTimes(1);
     expect(enviarProposta).toHaveBeenCalledTimes(1); // só o primeiro envio
     expect((screen.getByRole('button', { name: 'Enviada' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('já havia sido enviada por outra aba, com outra lista ⇒ não diz "registro conferido"', async () => {
+    enviarProposta.mockResolvedValue({ ok: true, conversationId: 'cv', jaEnviada: true, orcamentoId: null, orcamentoErro: 'outra lista' });
+    sucesso.mockReset();
+    const botao = await cotarNaVespera();
+    await act(async () => { fireEvent.click(botao); });
+    expect(sucesso).not.toHaveBeenCalled();
+    expect(erro.mock.calls).toEqual([['Orçamento não registrado: outra lista']]);
   });
 
   it('"Ver como" ligado com a revisão aberta ⇒ o envio fica bloqueado', async () => {

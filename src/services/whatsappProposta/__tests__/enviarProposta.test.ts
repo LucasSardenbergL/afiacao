@@ -37,7 +37,9 @@ const cotacaoOk = () => avaliarCotacaoProposta({
 
 interface MockCfg {
   invoke?: { data: unknown; error: unknown };
-  sendRow?: { conversation_id: string; body_params?: unknown; status?: string } | null;
+  sendRow?: { conversation_id: string; body_params?: unknown; phone_e164?: string } | null;
+  donoConversa?: string | null;
+  produtos?: Array<{ omie_codigo_produto: number }>;
   invokeRejeita?: Error;
   insertRejeita?: Error; // a promessa REJEITA (write-guard da lente), em vez de devolver { error }
   insertError?: { message: string; code?: string } | null;
@@ -73,9 +75,12 @@ function mkSb(cfg: MockCfg): { sb: SupabaseWhatsappProposta; calls: Calls } {
       const chain = {
         select: () => chain,
         eq: () => chain,
+        limit: () => Promise.resolve({ data: cfg.produtos ?? [{ omie_codigo_produto: 1 }], error: null }),
         maybeSingle: () => Promise.resolve(
           table === 'whatsapp_template_sends'
-            ? { data: cfg.sendRow ? { status: 'sent', ...cfg.sendRow } : null, error: null }
+            ? { data: cfg.sendRow ? { phone_e164: '+5537999990000', ...cfg.sendRow } : null, error: null }
+            : table === 'whatsapp_conversations'
+            ? { data: { customer_user_id: cfg.donoConversa === undefined ? 'cust-1' : cfg.donoConversa }, error: null }
             : { data: cfg.orcamentoExistenteId ? { id: cfg.orcamentoExistenteId } : null, error: null },
         ),
         insert: (payload: Record<string, unknown>) => {
@@ -226,11 +231,27 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
     expect(calls.inserts[0].payload.whatsapp_proposta_dedupe).toBe(dedupeKeyProposta('cust-1', '2026-07-14'));
   });
 
-  it.each(['queued', 'failed', 'status_novo'])('registrar com o envio em "%s" → não grava orçamento de mensagem não confirmada', async (status) => {
-    const { sb, calls } = mkSb({ sendRow: { conversation_id: 'conv-9', body_params: ['João', 'x', '2× LIXA A275'], status } });
+  const ITENS_OK = { conversation_id: 'conv-9', body_params: ['João', 'x', '2× LIXA A275'] };
+  it.each<[string, Partial<MockCfg>, string]>([
+    ['a conversa passou a ser de outro cliente', { donoConversa: 'cust-2' }, 'mudou depois do envio'],
+    ['a conversa ficou sem cliente', { donoConversa: null }, 'mudou depois do envio'],
+    ['o telefone do cliente mudou', { sendRow: { ...ITENS_OK, phone_e164: '5537888880000' } }, 'mudou depois do envio'],
+    ['dois produtos com o mesmo nome', { produtos: [{ omie_codigo_produto: 1 }, { omie_codigo_produto: 2 }] }, 'mais de um produto'],
+    ['o nome aponta outro produto', { produtos: [{ omie_codigo_produto: 2 }] }, 'mais de um produto'],
+  ])('registrar quando %s → não grava, diz por quê', async (_n, cfg, erro) => {
+    const { sb, calls } = mkSb({ sendRow: ITENS_OK, ...cfg });
     const r = await registrarJaEnviada(baseParams(sb));
     expect(calls.inserts).toHaveLength(0);
-    expect(r.ok && r.orcamentoErro).toContain('ainda não está confirmado');
+    expect(r.ok && r.orcamentoErro).toContain(erro);
+  });
+
+  it('resíduo de ponto flutuante (1,2000000000000002) não trava, e o orçamento grava o mesmo que o texto', async () => {
+    const { sb, calls } = mkSb({});
+    const cotacao = cotacaoOk();
+    cotacao.linhas[0].qtd = (1.1 + 1.3) / 2;
+    expect(cotacao.linhas[0].qtd).not.toBe(1.2);
+    expect((await enviarProposta({ ...baseParams(sb), cotacao })).ok).toBe(true);
+    expect((calls.inserts[0].payload.items as Array<{ quantidade: number }>)[0].quantidade).toBe(1.2);
   });
 
   it('409 duplicate com status que esta tela não conhece → incerto, nada gravado', async () => {

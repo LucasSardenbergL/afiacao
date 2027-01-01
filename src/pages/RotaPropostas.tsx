@@ -112,7 +112,7 @@ async function situacaoDoEnvio(
   const quando = fmtDiaMes(envio.created_at);
   return (await orcamentoDaProposta(supabase, chave))
     ? { tipo: 'enviada', aviso: `A proposta desta rota já foi enviada em ${quando}.` }
-    : { tipo: 'sem_orcamento', aviso: `A proposta desta rota já foi enviada em ${quando}, mas não encontrei o orçamento dela. Registrar não manda outra mensagem.` };
+    : { tipo: 'sem_orcamento', aviso: `A proposta desta rota já foi enviada em ${quando}, mas não encontrei o orçamento dela. Registrar não manda outra mensagem, e só grava se os itens abaixo forem os que o cliente recebeu.` };
 }
 
 /** Recotação no CLIQUE (money-path): RPC determinística + travas puras + render fiel. */
@@ -310,10 +310,11 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
     setCotando(true);
     try {
       const r = await cotarProposta(data, cliente, prazo, dia);
-      setRev(r);
+      setRev(r.situacao?.tipo === 'enviada' ? null : r); // já enviada: esta cotação pode não ser a que o cliente recebeu
       // o banco manda, menos para apagar a dúvida (ou o envio) que ESTA tela viu e a leitura ainda não mostra
       setSituacao(atual => {
-        if (atual?.tipo === 'incerta' && r.situacao?.tipo !== 'enviada' && r.situacao?.tipo !== 'sem_orcamento') return atual;
+        const lido = r.situacao?.tipo;
+        if ((atual?.tipo === 'incerta' || atual?.tipo === 'sem_orcamento') && lido !== 'enviada' && lido !== 'sem_orcamento') return atual;
         return r.situacao ?? (atual?.tipo === 'em_andamento' ? null : atual);
       });
       track('whatsapp.proposta_cotada', {
@@ -371,7 +372,7 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
         setSituacao(r.orcamentoErro
           ? { tipo: 'sem_orcamento', aviso: `A proposta foi enviada, mas o orçamento não foi registrado: ${r.orcamentoErro}` }
           : { tipo: 'enviada', aviso: null });
-        if (!soRegistrar || !r.orcamentoErro) toast.success(r.jaEnviada ? 'Proposta já havia sido enviada para esta rota — registro conferido' : 'Proposta enviada ✓');
+        if (!r.jaEnviada || !r.orcamentoErro) toast.success(r.jaEnviada ? 'Proposta já havia sido enviada para esta rota — registro conferido' : 'Proposta enviada ✓');
         if (r.orcamentoErro) toast.error('Orçamento não registrado: ' + r.orcamentoErro);
         track('whatsapp.proposta_enviada', { jaEnviada: r.jaEnviada, comOrcamento: !!r.orcamentoId });
       } else if (r.motivo === 'envio_em_andamento' || r.motivo === 'ja_enviada_sem_registro') {

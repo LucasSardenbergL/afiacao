@@ -236,3 +236,11 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - *Ordem de deploy:* migration ANTES das duas edges. Sem ela, nenhuma das duas envia.
 - *Janela residual (aceita, não zerada):* o veto vale a foto do INÍCIO da consulta; o PARAR confirmado depois dela ainda cruza com o POST (até 3 s da consulta + 15 s do envio no template; o texto livre não tem limite próprio), e o que ainda não chegou ao nosso webhook ninguém conhece. Fechar exigiria segurar a trava do consentimento durante a chamada ao provedor.
 - Prova: `db/test-whatsapp-envio-veto.sh`, 10 sabotagens em C e pt_BR; 16 nas edges.
+
+**Tela de propostas sem troca de cesta nem falha muda (2027-01-01, revisão do Codex sobre a tela).** Sete defeitos do 1-toque, nenhum capaz de enviar em dobro. Latentes: 0 envios em produção e template inativo. Só frontend.
+- *Orçamento de outra cesta:* no `duplicate`/`sent`, a tela gravava a cotação DELA. Agora compara produtos e quantidades com o `body_params` da reserva (a sugestão não conta: não entra no orçamento). Diferente ou ilegível, não grava e diz o que o cliente recebeu. A mensagem guarda nome, não SKU: nome que não aponta um único produto da conta recusa. Recusa também se a conversa mudou de dono ou o cliente de telefone depois do envio.
+- *Depois do envio nada lança:* a rejeição da lente no INSERT virava "Envio não realizado". Agora é orçamento pendente, com botão **Registrar orçamento**, que nunca chama a edge (um PARAR posterior faria a edge recusar o registro).
+- *Recarregar:* a situação da rota vem do banco (`queued`, enviada com ou sem orçamento, sem confirmação). Status desconhecido é dúvida, não sucesso.
+- *Recotar × enviar:* recotar derruba a revisão anterior antes de ler; enviando ou enviada, não recota.
+- *Fila:* sem o registro das ligações, ou sem rede, a fila não aparece (aviso + "Tentar de novo"). Na tela de ligações a mesma falha segue só como aviso.
+- *Quantidade:* a que não cabe em 1 casa trava a proposta, como no motor (que ainda trava à toa em resíduo de ponto flutuante, como 1,2000000000000002; a tela tolera). O formato não mudou, porque o núcleo é espelhado na edge. Na medição, 69 de 6.531 itens de pedidos em 180 dias estão nesse caso.
