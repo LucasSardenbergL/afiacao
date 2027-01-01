@@ -237,13 +237,13 @@ falsifica() {  # $1=nome  $2=sed-expr  $3=descricao do vermelho esperado  $4=que
 
 # F1: remove o cap do ramo ELSE (LEAST vira so a necessidade) -> T3 volta a comprar 18
 falsifica "F1-sem-least" \
-  "s/ceil(LEAST(b.estoque_maximo - b.estoque_efetivo,/ceil(GREATEST(b.estoque_maximo - b.estoque_efetivo,/" \
+  "s/ceil(LEAST(b.falta_com_minimo,/ceil(GREATEST(b.falta_com_minimo,/" \
   "cap removido faz B comprar 18" \
   "qf OBEN 2026-07-05 9003" "18"
 
 # F2: remove o piso de servico (GREATEST(0, ceil(pp-est)) vira 0 fixo) -> T7 compra 1 em vez de 4
 falsifica "F2-sem-piso" \
-  "s/GREATEST(0, ceil(b0.ponto_pedido - b0.estoque_efetivo))/0/" \
+  "s/GREATEST(0, ceil(b0.ponto_pedido - b0.estoque_efetivo - b0.fila_codigo_antigo))/0/" \
   "sem piso de servico o pp alto compra so 1" \
   "qf OBEN 2026-07-05 9007" "1"
 
