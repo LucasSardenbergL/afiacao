@@ -19,7 +19,7 @@ MIG="$M/20270101170000_reposicao_recompra_importado_e_bloqueado.sql"
 MIG_ANTES="$M/20261231190000_reposicao_split_recusa_disparo_pendente.sql"
 MIG_SELO="$M/20260906170000_reposicao_selo_aprovacao_m1_expandir.sql"
 MIG_CLAIM="$M/20261229170000_reposicao_disparo_sem_desfecho_segura_compra.sql"
-TOTAL_ESPERADO=48
+TOTAL_ESPERADO=60
 
 # shellcheck disable=SC1091  # helper versionado ao lado
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -93,6 +93,11 @@ renumera() {
 IMP="importado_portal_em='2026-12-29 12:00+00', portal_protocolo='1998000', omie_pedido_compra_numero='9001'"
 BLOQ="status='bloqueado_guardrail', aprovado_em=NULL"
 PEND="status='pendente_aprovacao', aprovado_em=NULL"
+FORA="status='cancelado'"
+# depois de renumerar: um #700 bloqueado do mesmo item, ao lado do lote #900
+cena2_bloq() {
+  P -q -c "SET session_replication_role=replica; INSERT INTO public.pedido_compra_sugerido (id, empresa, fornecedor_nome, data_ciclo, status, tipo_ciclo, valor_total, num_skus, status_envio_portal, criado_em) VALUES (700,'OBEN','RENNER SAYERLACK S/A','2026-12-29','bloqueado_guardrail','normal',10,1,'nao_aplicavel','2026-12-29 12:00+00'); INSERT INTO public.pedido_compra_item (pedido_id, sku_codigo_omie, qtde_sugerida, qtde_final, preco_unitario) VALUES (700,'840001',1,1,10)" >/dev/null
+}
 # DISPARA | RECOMPRADO:<novos> | OUTRO:<resposta>
 dispara() {
   P -qAt 2>&1 <<SQL | tail -1
@@ -135,6 +140,10 @@ cena "" "$IMP"; renumera 700 900 split_parent_id=700
 eq R9 "lote #900 do #700: compara pelo pedido de origem" "$(dispara 900)" "RECOMPRADO:#800"
 eq R10 "a função diz o pedido e o item" "$(P -qAt -c "SELECT bloqueado||'|'||pedidos_novos::text||'|'||skus::text FROM public.reposicao_falha_recomprada(ARRAY[900]::bigint[])")" "true|{800}|{840001}"
 
+subst() { P -q -c "INSERT INTO public.sku_substituicao (empresa, sku_codigo_antigo, sku_codigo_novo, acao_parametros, data_substituicao, status) VALUES ('OBEN','840009','840001','consolidar_demanda','2026-12-01','aplicada')" >/dev/null; }
+cena "" "$IMP" 840009; subst
+eq R11 "pedido no código novo × importado pelo código antigo" "$(dispara)" "RECOMPRADO:#800"
+
 echo "── P: o que não pode mudar"
 cena "" "";                                      eq P1 "mais novo do motor, nascido depois da aprovação: só o que faltava" "$(dispara)" DISPARA
 cena "" "$IMP, status='cancelado_humano'";       eq P2 "importado cancelado não conta" "$(dispara)" DISPARA
@@ -151,6 +160,17 @@ cena "portal_protocolo='1997000'" "$IMP";        eq P10 "com protocolo da fábri
 cena "data_ciclo='2026-12-20'" "";               eq P11 "fora dos 7 dias: segue recusado" "$(dispara)" "RECOMPRADO:#800"
 cena "status='falha_envio'" "";                  eq P12 "falha recomprada: segue recusada" "$(dispara)" "RECOMPRADO:#800"
 
+cena "" "" 840009; subst
+eq P13 "código antigo num pedido que não é compra à mão: segue como era" "$(dispara)" DISPARA
+# #700 (28/12) dividido no lote #900 depois de o motor sugerir o complemento #800: aqui o #800 é quem dispara
+LOTE="split_parent_id=650, criado_em='2026-12-29 14:00+00'"
+cena "$LOTE" "aprovado_em='2026-12-29 15:00+00', status='aprovado_aguardando_disparo', status_envio_portal='nao_aplicavel', data_ciclo='2026-12-27'"; renumera 700 900
+eq P14 "complemento × lote de pedido mais velho" "$(dispara 800)" DISPARA
+cena "split_parent_id=650" "$FORA"; renumera 700 900; cena2_bloq
+eq P15 "bloqueado × lote de pedido mais velho: aprova" "$(aprova)" APROVA
+cena "data_ciclo='2026-12-29', aprovado_em='2026-12-29 12:01+00'" ""
+eq P16 "aprovado no meio da rodada do mesmo dia" "$(dispara)" DISPARA
+
 echo "── C: corrida com o motor"
 motor() { # segura a trava por $1 s e só então a compra dele (#800) aparece
   P -q >/dev/null 2>&1 <<SQL &
@@ -165,11 +185,11 @@ SQL
   done
   echo "INFRA: a trava do motor não foi tomada"; exit 1
 }
-FORA="status='cancelado'"
 cena "$BLOQ" "$FORA"; motor 1;                   eq C1 "a rodada termina durante a espera: vê a compra dela" "$(aprova)" "DOBRO:#800"; wait "$MPID"
 cena "$BLOQ" "$FORA"; motor 5;                   eq C2 "a rodada não termina em 3 s: pede para tentar de novo" "$(aprova)" GERANDO
 eq C3 "…e nada mudou" "$(estado)" "bloqueado_guardrail|true|-|true"; wait "$MPID"
-cena "$PEND" "$FORA"; motor 2;                   eq C4 "o pendente não espera o motor" "$(aprova)" APROVA; wait "$MPID"
+cena "$PEND" "$FORA"; motor 5
+eq C4 "o pendente não espera o motor: aprova com a trava ainda tomada" "$(aprova)|$(P -qAt -c "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted")" "APROVA|1"; wait "$MPID"
 
 echo "── S: sabotagens"
 so_funcao "$MIG" reposicao_falha_recomprada > "$TMPD/fr.sql"; so_funcao "$MIG" aprovar_pedido_sugerido > "$TMPD/ap.sql"
@@ -181,13 +201,14 @@ print(t.replace(sys.argv[2],sys.argv[3],1))' "$1" "$2" "$3" > "$TMPD/sab.sql"
   P -q -f "$TMPD/sab.sql" >/dev/null
 }
 volta() { P -q -f "$TMPD/fr.sql" -f "$TMPD/ap.sql" >/dev/null; }
-sabota "$TMPD/fr.sql" " OR n.importado_portal_em IS NOT NULL" ""
+sabota "$TMPD/fr.sql" "OR n.importado_portal_em IS NOT NULL
+                    OR f" "OR f"
 cena "" "$IMP";                                  eq S1 "sem o importado, R1 dispara" "$(dispara)" DISPARA
 cena "$BLOQ" "";                                 eq S1c "controle: o bloqueado segue recusado" "$(aprova)" "DOBRO:#800"; volta
-sabota "$TMPD/fr.sql" " OR n.criado_em < f.aprovado_em" ""
+sabota "$TMPD/fr.sql" "n.criado_em < f.aprovado_em)" "false)"
 cena "aprovado_em='2026-12-29 15:00+00'" "";     eq S2 "sem o horário da aprovação, R3 dispara" "$(dispara)" DISPARA
 cena "" "$IMP";                                  eq S2c "controle: o importado segue recusado" "$(dispara)" "RECOMPRADO:#800"; volta
-sabota "$TMPD/fr.sql" "f.status IN ('falha_envio', 'bloqueado_guardrail') OR" "f.status = 'falha_envio' OR"
+sabota "$TMPD/fr.sql" "OR f.status = 'bloqueado_guardrail'" ""
 cena "$BLOQ" "";                                 eq S3 "sem o bloqueado na regra, R4 aprova" "$(aprova)" APROVA
 eq S3c "controle: o disparo ainda o segura, pelo horário" "$(dispara)" "RECOMPRADO:#800"; volta
 sabota "$TMPD/ap.sql" "IF v_novos IS NOT NULL THEN" "IF false THEN"
@@ -196,10 +217,22 @@ eq S4c "controle: o disparo ainda o segura" "$(dispara)" "RECOMPRADO:#800"; volt
 sabota "$TMPD/ap.sql" "IF v_pedido.status = 'bloqueado_guardrail' THEN" "IF false THEN"
 cena "$BLOQ" "$FORA"; motor 1;                   eq S5 "sem esperar o motor, C1 aprova" "$(aprova)" APROVA; wait "$MPID"
 cena "$BLOQ" "";                                 eq S5c "controle: sem corrida, segue recusado" "$(aprova)" "DOBRO:#800"; volta
-sabota "$TMPD/fr.sql" "n.id > COALESCE(f.split_parent_id, f.id)" "n.id > f.id"
+sabota "$TMPD/fr.sql" "n.id) > COALESCE(f.split_parent_id, f.id)" "n.id) > f.id"
 cena "" "$IMP"; renumera 700 900 split_parent_id=700
 eq S6 "comparando pelo lote, R9 dispara" "$(dispara 900)" DISPARA
 cena "" "$IMP";                                  eq S6c "controle: o pedido inteiro segue recusado" "$(dispara)" "RECOMPRADO:#800"; volta
+sabota "$TMPD/fr.sql" "SELECT s.sku_codigo_antigo, true" "SELECT NULL::text, true"
+cena "" "$IMP" 840009; subst;                    eq S8 "sem o código antigo, R11 dispara" "$(dispara)" DISPARA
+cena "" "$IMP";                                  eq S8c "controle: pelo mesmo código segue recusado" "$(dispara)" "RECOMPRADO:#800"; volta
+sabota "$TMPD/fr.sql" "NOT c.so_importado OR" "true OR"
+cena "status='falha_envio'" "" 840009; subst;    eq S9 "código antigo valendo para todos: muda o que não devia" "$(dispara)" "RECOMPRADO:#800"; volta
+cena "status='falha_envio'" "" 840009; subst;    eq S9c "controle: como está, não muda" "$(dispara)" DISPARA
+sabota "$TMPD/fr.sql" "COALESCE(n.split_parent_id, n.id) >" "n.id >"
+cena "split_parent_id=650" "$FORA"; renumera 700 900; cena2_bloq
+eq S10 "sem a origem do mais novo, P15 é recusado à toa" "$(aprova)" "DOBRO:#900"; volta
+sabota "$TMPD/fr.sql" "f.data_ciclo < n.data_ciclo AND n.criado_em" "n.criado_em"
+cena "data_ciclo='2026-12-29', aprovado_em='2026-12-29 12:01+00'" ""
+eq S11 "sem exigir outro ciclo, P16 é recusado à toa" "$(dispara)" "RECOMPRADO:#800"; volta
 cena "" "$IMP";                                  eq S7 "restaurada, recusa de novo" "$(dispara)" "RECOMPRADO:#800"
 
 echo "── G: a migration recusa o que não conhece"
@@ -211,6 +244,9 @@ done
 P -q -c "GRANT EXECUTE ON FUNCTION public.aprovar_pedido_sugerido(bigint,text,jsonb) TO anon" >/dev/null
 eq G3 "anon com EXECUTE: aborta" "$(recusa)" "POS-4 FALHOU"
 P -q -c "REVOKE EXECUTE ON FUNCTION public.aprovar_pedido_sugerido(bigint,text,jsonb) FROM anon" >/dev/null
+P -q -c "REVOKE EXECUTE ON FUNCTION public.reposicao_falha_recomprada(bigint[]) FROM service_role" >/dev/null
+eq G5 "service_role sem a trava: aborta" "$(recusa)" "POS-4 FALHOU"
+P -q -c "GRANT EXECUTE ON FUNCTION public.reposicao_falha_recomprada(bigint[]) TO service_role" >/dev/null
 eq G4 "controle: sem isso, aplica" "$(P -q --single-transaction -f "$MIG" >/dev/null 2>&1 && echo APLICA)" APLICA
 
 echo; echo "RESULTADO: $PASS ok / $FAIL fail · total $((PASS+FAIL)) (esperado $TOTAL_ESPERADO) · lc=$HARNESS_LC"

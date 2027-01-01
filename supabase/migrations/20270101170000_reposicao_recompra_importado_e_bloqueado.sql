@@ -25,7 +25,7 @@ DO $pre$
 DECLARE v text;
 BEGIN
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.reposicao_falha_recomprada(bigint[])'));
-  IF v IS NULL OR v NOT IN ('311a63a66fb0e78da11ccbc6fc7ddb18', '99c23a8b166b54caa2cbfafa6ab56c00') THEN
+  IF v IS NULL OR v NOT IN ('311a63a66fb0e78da11ccbc6fc7ddb18', 'e33d9b5772fbc0ebd675bb54442e6e48') THEN
     RAISE EXCEPTION 'PRE FALHOU: public.reposicao_falha_recomprada(bigint[]) viva (md5 %) não é a revisada nem esta — reconcilie antes de aplicar', v;
   END IF;
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.aprovar_pedido_sugerido(bigint, text, jsonb)'));
@@ -48,11 +48,17 @@ AS $function$
     FROM public.pedido_compra_item fi
     -- o código do item e, se ele foi substituído, o código novo: é por ele que o motor compra a demanda dos dois
     CROSS JOIN LATERAL (
-      SELECT fi.sku_codigo_omie AS sku
+      SELECT fi.sku_codigo_omie AS sku, false AS so_importado
       UNION
-      SELECT s.sku_codigo_novo
+      SELECT s.sku_codigo_novo, false
       FROM public.sku_substituicao s
       WHERE s.empresa = f.empresa AND s.sku_codigo_antigo = fi.sku_codigo_omie
+        AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
+      UNION
+      -- o contrário só na compra à mão: o motor não compra mais pelo código antigo, mas o portal ainda o vende
+      SELECT s.sku_codigo_antigo, true
+      FROM public.sku_substituicao s
+      WHERE s.empresa = f.empresa AND s.sku_codigo_novo = fi.sku_codigo_omie
         AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
     ) c
     JOIN public.pedido_compra_item ni
@@ -65,6 +71,7 @@ AS $function$
     JOIN public.pedido_compra_sugerido n ON n.id = ni.pedido_id
     WHERE fi.pedido_id = f.id
       AND n.empresa = f.empresa
+      AND (NOT c.so_importado OR n.importado_portal_em IS NOT NULL)
       AND n.status IN ('pendente_aprovacao', 'bloqueado_guardrail', 'aprovado_aguardando_disparo', 'falha_envio',
                        'disparado', 'disparado_simulado', 'concluido_recebido')
       AND (f.split_parent_id IS NULL OR n.split_parent_id IS DISTINCT FROM f.split_parent_id)
@@ -72,13 +79,18 @@ AS $function$
       -- Aprovado parado: enquanto o motor o contava como a caminho, o pedido mais novo é só o que faltava. Passados os 7 dias
       -- da janela do motor (gerar_pedidos_sugeridos_ciclo), o mais novo nasceu sem contá-lo e já comprou os mesmos itens.
       -- O lote é comparado pelo pedido de origem: ele nasce depois, e o pedido mais novo pode ter id menor que o do lote.
-      -- Dentro dos 7 dias, o mais novo também comprou sem contá-lo em dois casos:
+      -- Dentro dos 7 dias, o mais novo também comprou sem contá-lo em três casos:
       --   importado_portal_em: compra feita à mão no portal. Quem a fez não descontou o que o app já tinha.
-      --   criado_em < aprovado_em: o motor só conta o aprovado, e este foi aprovado depois de o mais novo nascer.
-      -- Bloqueado: o motor nunca o conta, então qualquer pedido mais novo com o item já o recomprou.
-      AND ((n.id > f.id AND (f.status IN ('falha_envio', 'bloqueado_guardrail') OR f.status_envio_portal = 'erro_nao_retentavel'))
-           OR (n.id > COALESCE(f.split_parent_id, f.id)
-               AND (f.data_ciclo < n.data_ciclo - 7 OR n.importado_portal_em IS NOT NULL OR n.criado_em < f.aprovado_em)))
+      --   bloqueado: o motor nunca o conta, então qualquer pedido mais novo com o item já o recomprou.
+      --   criado_em < aprovado_em: o motor só conta o aprovado, e este foi aprovado depois de o mais novo nascer. Só entre
+      --   ciclos: no mesmo dia o motor refaz a sugestão, e o horário da rodada é o do começo dela.
+      -- Aqui os dois lados são comparados pelo pedido de origem: lote de pedido mais velho não é recompra.
+      AND ((n.id > f.id AND (f.status = 'falha_envio' OR f.status_envio_portal = 'erro_nao_retentavel'))
+           OR (COALESCE(n.split_parent_id, n.id) > COALESCE(f.split_parent_id, f.id)
+               AND (f.data_ciclo < n.data_ciclo - 7
+                    OR n.importado_portal_em IS NOT NULL
+                    OR f.status = 'bloqueado_guardrail'
+                    OR (f.data_ciclo < n.data_ciclo AND n.criado_em < f.aprovado_em))))
   ) r ON (f.status = 'falha_envio'
           -- aprovado: recusado em definitivo pelo portal, ou fora da janela em que o motor o contava (condição acima)
           OR f.status = 'aprovado_aguardando_disparo'
@@ -219,15 +231,16 @@ DO $pos$
 DECLARE v text;
 BEGIN
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = 'public.reposicao_falha_recomprada(bigint[])'::regprocedure);
-  IF v IS DISTINCT FROM '99c23a8b166b54caa2cbfafa6ab56c00' THEN RAISE EXCEPTION 'POS-1 FALHOU: public.reposicao_falha_recomprada(bigint[]) ficou com md5 %', v; END IF;
+  IF v IS DISTINCT FROM 'e33d9b5772fbc0ebd675bb54442e6e48' THEN RAISE EXCEPTION 'POS-1 FALHOU: public.reposicao_falha_recomprada(bigint[]) ficou com md5 %', v; END IF;
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = 'public.aprovar_pedido_sugerido(bigint, text, jsonb)'::regprocedure);
   IF v IS DISTINCT FROM 'e3b9da3304ff006638ee330ce40bd99c' THEN RAISE EXCEPTION 'POS-2 FALHOU: public.aprovar_pedido_sugerido(bigint, text, jsonb) ficou com md5 %', v; END IF;
   IF NOT (SELECT p.prosecdef FROM pg_catalog.pg_proc p WHERE p.oid = 'public.aprovar_pedido_sugerido(bigint, text, jsonb)'::regprocedure) THEN
     RAISE EXCEPTION 'POS-3 FALHOU: aprovar_pedido_sugerido deixou de ser SECURITY DEFINER';
   END IF;
   IF has_function_privilege('anon', 'public.aprovar_pedido_sugerido(bigint, text, jsonb)', 'EXECUTE') OR has_function_privilege('anon', 'public.reposicao_falha_recomprada(bigint[])', 'EXECUTE')
-     OR NOT has_function_privilege('authenticated', 'public.aprovar_pedido_sugerido(bigint, text, jsonb)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'POS-4 FALHOU: anon não executa, e authenticated aprova';
+     OR NOT has_function_privilege('authenticated', 'public.aprovar_pedido_sugerido(bigint, text, jsonb)', 'EXECUTE') OR NOT has_function_privilege('authenticated', 'public.reposicao_falha_recomprada(bigint[])', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.aprovar_pedido_sugerido(bigint, text, jsonb)', 'EXECUTE') OR NOT has_function_privilege('service_role', 'public.reposicao_falha_recomprada(bigint[])', 'EXECUTE') THEN
+    RAISE EXCEPTION 'POS-4 FALHOU: anon não executa; authenticated e service_role executam as duas';
   END IF;
 END
 $pos$;
