@@ -873,7 +873,7 @@ dano; FALTA num estado certo, por normalização imperfeita, é falso vermelho a
 - **Correção no vigia.** Se o ar tinha carimbo antes do deploy e o mesmo entry aparece com `dev` em 2 leituras
   seguidas: loga `NO_AR_SEM_CARIMBO`, não debita tentativa, encerra a intenção e o próximo tick decide do `ar-ultimo`
   com o gate inteiro (camada pendente segue RETIDO). `dev` de novo na republicação cai no `FALHOU` com backoff.
-- **Por que o `git` falha no builder: AINDA NÃO SABEMOS.** O `catch` do `vite.config.ts` jogava o erro fora. Agora o
+- **Por que o `git` falha no builder:** sem resposta nesta data; ver "01/01 — `dev` é commit novo demais". O `catch` do `vite.config.ts` jogava o erro fora. Agora o
   build `dev` leva `<meta name="app-commit-falha" content="<motivo>/<estado do .git>">` (só categoria: o HTML é
   público), e o vigia copia para o log como `git: …`. Para ler: `grep 'git: ' vigia.log`.
 
@@ -919,3 +919,22 @@ texto original. A barreira é o gate, que não mudou. Sem chamada, o log agora d
 
 **Como medir depois:** `grep -c 'resposta do modelo:' vigia.log` contra o número de transcrições em
 `<store>/projects/*edge-fase-leitura`. Base: 30/133.
+
+## 01/01 — `dev` é commit novo demais
+
+**Incidente:** em 01/01 o site saiu `dev` às 14:42, 15:04 e 19:54; a das 15:04 só foi provada às 15:26.
+
+**Medição** (`vigia.log`, 22/11 a 01/01; idade = disparo confirmado menos `%ct` do commit; só a 1ª publicação de cada
+commit): 42 de 95 saíram `dev` com menos de 140 s, **0 de 34** com 140 s ou mais. Dos 42, 4 têm `NO_AR_SEM_CARIMBO` no
+log e 38 são deduzidos de `FALHOU` seguido de `CARIMBO_INVALIDO`. Republicação do mesmo commit: nenhum `dev`.
+
+**Causa:** a instrumentação de 27/12 deu sempre `sem-commit/com-arquivo`: há um `.git`, e o HEAD não aponta para
+commit nenhum. Com o padrão de idade, a leitura é que o builder recebe os arquivos antes do histórico. A segunda metade
+é dedução: não temos acesso ao builder.
+
+**Mudança:** o vigia espera o commit completar 180 s na main (`LV_ASSENTA_S`), com teto de 15 min para main que não para
+(`LV_ASSENTA_MAX_S`). Publish feito por sessão ou no editor segue sujeito: a regra está em `docs/agent/deploy.md`.
+
+**Achado útil:** o `published_commit_sha` do `get_project` trouxe o commit certo mesmo com o ar em `dev` (3 leituras).
+
+**Como medir depois:** `NO_AR_SEM_CARIMBO` no `vigia.log` deve cair a zero; `CARIMBO_INVALIDO` restante é Publish de fora.

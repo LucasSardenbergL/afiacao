@@ -125,7 +125,7 @@ roda() {  # roda <cenario> → um tick do vigia num estado novo (LVT_MANTEM=1: m
   cp "${VIGIA_SOB_TESTE:-$VIGIA}" "$TMP/vigia.sh"
   # PR 3: store próprio é obrigatório — todo cenário o tem, salvo LVT_SEM_STORE=1
   rm -rf "$TMP/cfg"; [ "${LVT_SEM_STORE:-0}" = 1 ] || { mkdir -p "$TMP/cfg" && touch "$TMP/cfg/.vigia-pronto"; }
-  LVT="$TMP" LVT_CENARIO="$c" LV_ESTADO="$est" LV_WT="$TMP/wt" LV_ESPERA_AR="${LVT_ESPERA:-20}" LV_PASSO_AR=1 \
+  LVT="$TMP" LVT_CENARIO="$c" LV_ESTADO="$est" LV_WT="$TMP/wt" LV_ESPERA_AR="${LVT_ESPERA:-20}" LV_PASSO_AR=1 LV_ASSENTA_S="${LVT_ASSENTA:-0}" \
     LV_CLAUDE="$TMP/bin/claude-falso" LV_CLAUDE_DIR="$TMP/cfg" PATH="$TMP/bin:$PATH" bash "$TMP/vigia.sh"
   CHAMADAS=$({ wc -l < "$TMP/chamadas"; } 2>/dev/null | tr -d ' '); LOGV="$est/vigia.log"; TENT="$est/tentativa"
 }
@@ -462,6 +462,27 @@ r_dev_1x() {
   roda dev_novo; rm -f "$TMP/ar-sequencia"; tem "PUBLICADO" && ! tem "NO_AR_SEM_CARIMBO"
 }
 r_dev_1x && ok "1 leitura dev e depois a main → PUBLICADO" || nok "dev_1x: $(tail -4 "$LOGV")"
+# commit novo na main espera LV_ASSENTA_S (incidente: 42 de 95 publicações com < 140 s saíram `dev`)
+r_assenta() {  # novo demais: nenhum claude, nenhuma tentativa gasta, e 2 ticks logam 1 vez só
+  LVT_ASSENTA=100000 roda dev_novo; [ -z "$CHAMADAS" ] && [ ! -f "$TENT" ] && tem "antes de publicar" && ! tem " PUBLICAR " || return 1
+  LVT_MANTEM=1 LVT_ASSENTA=100000 roda dev_novo; [ -z "$CHAMADAS" ] && [ "$(grep -c 'antes de publicar' "$LOGV")" = 1 ]
+}
+r_assenta && ok "commit recém-chegado → espera, sem chamar o claude" || nok "assenta: $(tail -4 "$LOGV")"
+r_assentou() {  # idade suficiente → publica, e a espera anterior não deixa resto
+  LVT_ASSENTA=100000 roda dev_novo; sleep 1; LVT_MANTEM=1 LVT_ASSENTA=1 roda dev_novo
+  tem " PUBLICAR " && [ "$CHAMADAS" = 1 ] && [ ! -f "$TMP/est-dev_novo/assentando" ]
+}
+r_assentou && ok "commit assentado → publica" || nok "assentou: $(tail -4 "$LOGV")"
+r_assenta_teto() {  # main que não para: passado o teto, publica mesmo com commit novo
+  LVT_ASSENTA=100000 roda dev_novo; echo "$(( $(date +%s) - 1000 )) $(date +%s)" > "$TMP/est-dev_novo/assentando"
+  LVT_MANTEM=1 LVT_ASSENTA=100000 roda dev_novo; tem "sem esperar" && tem " PUBLICAR "
+}
+r_assenta_teto && ok "espera no teto → publica" || nok "assenta_teto: $(tail -4 "$LOGV")"
+r_assenta_velha() {  # espera abandonada há horas não vale como teto: recomeça
+  LVT_ASSENTA=100000 roda dev_novo; echo "$(( $(date +%s) - 9000 )) $(( $(date +%s) - 8000 ))" > "$TMP/est-dev_novo/assentando"
+  LVT_MANTEM=1 LVT_ASSENTA=100000 roda dev_novo; [ -z "$CHAMADAS" ] && ! tem " PUBLICAR "
+}
+r_assenta_velha && ok "espera abandonada não conta para o teto" || nok "assenta_velha: $(tail -4 "$LOGV")"
 r_nao_dev() {
   local e="$TMP/est-dev_novo"; rm -rf "$e"; echo '/assets/index-X.js (visto: nenhum __BUILD_SHA__)' > "$TMP/ar-sequencia"
   LVT_ESPERA=4 roda dev_novo; rm -f "$TMP/ar-sequencia"; tem "FALHOU" && ! tem "NO_AR_SEM_CARIMBO"
@@ -731,6 +752,12 @@ falsifica dev_ramo 's/^  if \[ -n "\$AR_ANTES" \] && \[ -n "\$DEV_VISTO" \]/  if
 falsifica dev_laco 's/^  if \[ -n "\$AR_ANTES" \] && \[ -n "\$DEV_VISTO" \]/  if [ -n "$DEV_VISTO" ]/' r_dev_2x
 # shellcheck disable=SC2016
 falsifica dev_1leitura 's/ && \[ "\$DEV_VISTO" = "\$DEV_ANTES" \]; then$/; then/' r_dev_1x
+# shellcheck disable=SC2016
+falsifica assenta 's/\[ \$((AG - CT)) -lt "\$ASSENTA" \]; then$/false; then/' r_assenta
+# shellcheck disable=SC2016
+falsifica assenta_teto 's/-lt "\${LV_ASSENTA_MAX_S:-900}"/-lt 999999/' r_assenta_teto
+# shellcheck disable=SC2016
+falsifica assenta_velha 's/ \&\& \[ \$((AG - A_ULT)) -le 300 \]; then :/; then :/' r_assenta_velha
 
 [ "$FALHAS" -eq 0 ] && { echo "TEST-LOVABLE-VIGIA: OK ($OKS)"; exit 0; }
 echo "TEST-LOVABLE-VIGIA: $FALHAS falha(s)"; exit 1

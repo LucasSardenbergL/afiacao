@@ -384,6 +384,20 @@ if [ "$INT_PENDENTE" = 1 ]; then   # (antes do backoff e da releitura de recibos
   exit 0
 fi
 
+# ── commit recém-chegado ao main: espera assentar ──────────────────────────────────────
+# O builder do Lovable monta o site antes de ter o histórico do git: o build sai `dev` (sem carimbo) e o vigia
+# republica. Medido no vigia.log de 22/11 a 01/01, na 1ª publicação do commit: 42 de 95 com < 140 s de idade, 0 de 34
+# depois disso. Main que não para de andar não adia para sempre: teto LV_ASSENTA_MAX_S desde o começo da espera.
+# <ini> <último tick>: espera abandonada (ar andou por fora, RETIDO) não conta para o teto da próxima.
+ASSENTA=${LV_ASSENTA_S:-180}; CT=$(git -C "$WT" show -s --format=%ct "$HEAD_SHA" 2>/dev/null); AG=$(date +%s)
+if [ -n "$CT" ] && [ $((AG - CT)) -lt "$ASSENTA" ]; then
+  A_INI=$AG; A_ULT=0
+  if read -r A_INI A_ULT 2>/dev/null < "$EST/assentando" && [ $((AG - A_ULT)) -le 300 ]; then :; else A_INI=$AG; log "${HEAD_SHA:0:8} entrou na main há $((AG - CT))s — espero ${ASSENTA}s antes de publicar"; fi
+  if [ $((AG - A_INI)) -lt "${LV_ASSENTA_MAX_S:-900}" ]; then grava "$EST/assentando" "$A_INI $AG"; exit 0; fi
+  log "a main não para há $((AG - A_INI))s — publico ${HEAD_SHA:0:8} sem esperar"
+fi
+rm -f "$EST/assentando"
+
 # ── backoff no MESMO SHA ───────────────────────────────────────────────────────────────────────
 AGORA=$(date +%s); N=0
 if read -r T_SHA T_N T_PROX 2>/dev/null < "$EST/tentativa" && [ "$T_SHA" = "$HEAD_SHA" ]; then
