@@ -42,7 +42,8 @@ export interface LinhaSelecao {
   priority: number;
   /** null = revenue_potential sem writer ("não medido"). Ver profitPerHora para o guard. */
   rev: number | null;
-  avg: number;
+  /** null = gasto não medido (calculate-scores v1.8), nunca R$ 0. */
+  avg: number | null;
   marginPct: number | null;
 }
 
