@@ -293,23 +293,20 @@ async function nomesIdentificam({ supabase, account, cotacao }: EnviarPropostaPa
   return achados.every(Boolean);
 }
 
+/** A conta sai dos pedidos dos 365 dias antes do envio (JANELA_FETCH_DIAS da tela, JANELA_HISTORICO_DIAS do motor); a folga cobre o envio anterior ao prazo. */
+const JANELA_CONTA_DIAS = 400;
+
 /**
  * O envio não guarda a conta, e a predominante do cliente pode ter mudado desde então: a mesma lista pode ser de outra
- * empresa, com outro SKU. Só é possível se ele já teve pedido lá (qualquer status: o que foi cancelado depois também
- * contava) e se TODOS os nomes existem lá. Teto batido = não sei = possível.
+ * empresa, com outro SKU. Comparar os nomes de lá não basta (o sync renomeia produto): só é seguro quem não teve pedido noutra
+ * conta na janela que a escolhe. Qualquer status conta: o que foi cancelado depois também pesava na escolha.
  */
-async function podeSerDeOutraConta({ supabase, account, customerUserId, cotacao }: EnviarPropostaParams): Promise<boolean> {
-  const { data: pedidos, error: pedErro } = await supabase.from('sales_orders')
-    .select('id').eq('customer_user_id', customerUserId).neq('account', account).limit(1);
-  if (pedErro) throw new Error(pedErro.message);
-  if (pedidos.length === 0) return false;
-  const achados = await Promise.all(cotacao.linhas.map(async (l) => {
-    const { data, error } = await supabase.from('omie_products')
-      .select('descricao').neq('account', account).ilike('descricao', padraoDoNome(l.nome)).limit(TETO_HOMONIMOS);
-    if (error) throw new Error(error.message);
-    return data.length >= TETO_HOMONIMOS || data.some(p => sanitizeTemplateParam(p.descricao) === sanitizeTemplateParam(l.nome));
-  }));
-  return achados.every(Boolean);
+async function temPedidoNoutraConta({ supabase, account, customerUserId, prazo }: EnviarPropostaParams): Promise<boolean> {
+  const desde = new Date(Date.parse(prazo.iso) - JANELA_CONTA_DIAS * 86_400_000).toISOString();
+  const { data, error } = await supabase.from('sales_orders')
+    .select('id').eq('customer_user_id', customerUserId).neq('account', account).gte('created_at', desde).limit(1);
+  if (error) throw new Error(error.message);
+  return data.length > 0;
 }
 
 /**
@@ -339,8 +336,8 @@ export async function registrarJaEnviada(params: EnviarPropostaParams): Promise<
       if (!await nomesIdentificam(params)) {
         return { id: null, erro: 'o nome enviado não aponta um único produto do catálogo de hoje — registre o orçamento à mão' };
       }
-      if (await podeSerDeOutraConta(params)) {
-        return { id: null, erro: 'este cliente compra em mais de uma empresa e os mesmos nomes existem nas duas — confira de qual saiu a proposta e registre o orçamento à mão' };
+      if (await temPedidoNoutraConta(params)) {
+        return { id: null, erro: 'este cliente tem pedidos em mais de uma empresa, e o envio não guarda de qual saiu a proposta — confira e registre o orçamento à mão' };
       }
       // o telefone pode ter mudado de dono, ou o cliente de telefone, depois do envio: o elo não pode ligar A à conversa de B
       const { data: conv, error: convErro } = await params.supabase.from('whatsapp_conversations')
@@ -428,7 +425,7 @@ async function garantirOrcamento(
     try {
       id = await orcamentoDaProposta(supabase, dedupeKey);
     } catch (e) {
-      return { id: null, erro: `o orçamento já foi gravado por outra aba, mas não consegui lê-lo: ${mensagemDeErro(e) ?? 'erro desconhecido'}` };
+      return { id: null, erro: `o orçamento pode já ter sido gravado por outra aba, e não consegui conferir: ${mensagemDeErro(e) ?? 'erro desconhecido'}` };
     }
     return id ? { id, erro: null } : { id: null, erro: 'orçamento duplicado mas ilegível: não encontrado' };
   }
