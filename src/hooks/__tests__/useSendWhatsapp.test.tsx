@@ -9,6 +9,15 @@ vi.mock('sonner', () => ({ toast: { error: vi.fn(), warning: vi.fn(), info: vi.f
 const auth = vi.hoisted(() => ({ user: { id: 'u1' } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
 
+vi.mock('@/queries/useWhatsappInbox', () => ({
+  useWhatsappConversations: () => ({ data: [], isLoading: false, isError: false }),
+  useWhatsappThread: () => ({ data: [], isLoading: false, isError: false }),
+  useLoadOlderWhatsappMessages: () => ({ loadOlder: vi.fn(), isLoadingOlder: false, exhausted: true }),
+}));
+vi.mock('@/queries/useWhatsappSla', () => ({ useWhatsappSla: () => ({ data: [], isSuccess: true }) }));
+
+import { MemoryRouter } from 'react-router-dom';
+import WhatsappInbox from '@/pages/WhatsappInbox';
 import { toast } from 'sonner';
 import { useSendWhatsapp } from '@/hooks/useSendWhatsapp';
 import { EnviosSemConfirmacao } from '@/components/whatsapp/EnviosSemConfirmacao';
@@ -74,7 +83,7 @@ describe('useSendWhatsapp: a chave é da intenção de envio', () => {
     expect(lerEnvios()).toMatchObject([{ situacao: 'incerto' }]);
   });
 
-  it.each([['ainda em andamento', http({ error: 'em_andamento' })], ['erro sem nada_enviado', http({ error: 'reserva_nao_conferida' })], ['2xx sem ok', { data: null, error: null }]])(
+  it.each([['ainda em andamento', http({ error: 'em_andamento' })], ['erro sem nada_enviado', http({ error: 'reserva_nao_conferida' })], ['2xx sem ok', { data: {}, error: null }]])(
     '%s não é prova de que não saiu', async (_n, resposta) => {
       invoke.mockResolvedValue(resposta);
       await montar()('oi');
@@ -155,5 +164,48 @@ describe('EnviosSemConfirmacao', () => {
     auth.user = { id: 'u2' };
     aviso();
     expect(screen.queryByText('oi')).toBeNull();
+  });
+});
+
+describe('WhatsappInbox: campo de resposta', () => {
+  const C = 'abcdef00-0000-4000-8000-000000000001';
+  const abrir = (conversa: string) => render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={[`/whatsapp?conversa=${conversa}`]}><WhatsappInbox /></MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const campo = () => screen.getByPlaceholderText<HTMLInputElement>('Responder…');
+  const enviar = (t?: string) => {
+    if (t !== undefined) fireEvent.change(campo(), { target: { value: t } });
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar' }));
+  };
+
+  it('mesmo texto ainda em voo: limpa o campo, e o 2º clique não vira outro envio', async () => {
+    let responder: (v: unknown) => void = () => undefined;
+    invoke.mockReturnValueOnce(new Promise((r) => { responder = r; })).mockResolvedValue(ok);
+    abrir(C);
+    enviar('oi');
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    enviar('oi');
+    expect(campo().value).toBe('');
+    await act(async () => { responder(ok); });
+    await waitFor(() => expect(lerEnvios()).toEqual([]));
+    enviar();
+    await act(async () => { await Promise.resolve(); });
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('endereço em maiúsculas é a mesma conversa', async () => {
+    invoke.mockResolvedValue(semRede);
+    abrir(C.toUpperCase());
+    enviar('oi');
+    await waitFor(() => expect(lerEnvios()).toMatchObject([{ conversationId: C, situacao: 'sem_resposta' }]));
+  });
+
+  it('dois envios seguidos recusados: nenhum texto se perde', async () => {
+    invoke.mockResolvedValue(http({ error: 'window_closed', nada_enviado: true }));
+    abrir(C);
+    enviar('A'); enviar('B');
+    await waitFor(() => expect(lerEnvios()).toMatchObject([{ texto: 'A', situacao: 'nao_enviado' }, { texto: 'B', situacao: 'nao_enviado' }]));
   });
 });

@@ -245,5 +245,5 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 - *PARAR largo demais:* saiu a busca da edge por `waCandidatosChave`, que barrava `+33987654321` por causa de `33987654321` e o celular `11932345678` por causa do fixo `1132345678`. O veto do banco já confere as variantes verdadeiras.
 - *Janela residual do PARAR:* a mesma do registro anterior, agora limitada a 3 s da consulta + 15 s do envio também no texto livre.
 - *Ordem de deploy:* migration, edge e Publish. Entre a edge e o Publish, a tela antiga não envia (400 `chave_obrigatoria`).
-- Prova: `db/test-whatsapp-texto-reserva.sh`, 15 sabotagens em C e pt_BR; 29 na edge e 14 na tela.
+- Prova: `db/test-whatsapp-texto-reserva.sh`, 15 sabotagens em C e pt_BR; 29 na edge e 16 na tela.
 - *Codex:* desenho reprovado e refeito; código reprovado com 2 P0 (as duas passagens de uma chave para outra, acima) e 9 achados menores, todos corrigidos.
