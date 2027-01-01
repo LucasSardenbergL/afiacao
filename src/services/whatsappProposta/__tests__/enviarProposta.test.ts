@@ -236,11 +236,11 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
 
   it('nome com vírgula: a busca alcança o homônimo com quebra de linha, que o envio transforma em vírgula', async () => {
     const cotacao = cotacaoOk();
-    cotacao.linhas[0].nome = 'DISCO, AZUL';
-    const { sb, calls } = mkSb({ sendRow: { conversation_id: 'conv-9', body_params: ['João', 'x', '2× DISCO, AZUL'] },
-      produtos: [{ omie_codigo_produto: 1, descricao: 'DISCO, AZUL' }, { omie_codigo_produto: 2, descricao: 'DISCO\nAZUL' }] });
+    cotacao.linhas[0].nome = 'DISCO_5%, AZUL';
+    const { sb, calls } = mkSb({ sendRow: { conversation_id: 'conv-9', body_params: ['João', 'x', '2× DISCO_5%, AZUL'] },
+      produtos: [{ omie_codigo_produto: 1, descricao: 'DISCO_5%, AZUL' }, { omie_codigo_produto: 2, descricao: 'DISCO_5%\nAZUL' }] });
     const r = await registrarJaEnviada({ ...baseParams(sb), cotacao });
-    expect(calls.padroes).toEqual(['%DISCO%AZUL%']);
+    expect(calls.padroes).toEqual(['%DISCO%5%AZUL%']);
     expect(calls.inserts).toHaveLength(0);
     expect(r.ok && r.orcamentoErro).toContain('não aponta um único produto');
   });

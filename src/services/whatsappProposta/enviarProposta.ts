@@ -275,9 +275,10 @@ function soItens(texto: string): string {
 
 const TETO_HOMONIMOS = 200; // bateu no teto = pode haver outro igual que não veio: não identifica
 
-/** O envio junta espaços repetidos: "Disco  Azul" e "Disco Azul" chegam iguais ao cliente, e quebra de linha vira vírgula. Busca larga; quem decide é a igualdade. */
+/** O envio junta espaços repetidos: "Disco  Azul" e "Disco Azul" chegam iguais ao cliente, e quebra de linha vira vírgula. Busca larga, só por letras e
+ * números (nenhum curinga do nome chega ao padrão); quem decide é a igualdade. */
 function padraoDoNome(nome: string): string {
-  return `%${nome.trim().split(/[\s,]+/).map(p => p.replace(/[\\%_]/g, '\\$&')).join('%')}%`;
+  return ['', ...nome.split(/[^\p{L}\p{N}]+/u).filter(Boolean), ''].join('%');
 }
 
 /** A mensagem só guarda nomes: cada um tem de apontar UM produto da conta (inativos contam, o enviado pode ter saído de linha). */
@@ -401,11 +402,8 @@ async function garantirOrcamento(
 
   if (insErr?.code === '23505') {
     // Outra aba/tentativa já gravou — reusar (idempotente, sem duplicar).
-    const { data: existente, error: selErr } = await supabase.from('sales_orders')
-      .select('id').eq('whatsapp_proposta_dedupe', dedupeKey).maybeSingle();
-    const id = existente?.id ?? null;
-    if (id) return { id, erro: null };
-    return { id: null, erro: `orçamento duplicado mas ilegível: ${selErr?.message ?? 'não encontrado'}` };
+    const id = await orcamentoDaProposta(supabase, dedupeKey);
+    return id ? { id, erro: null } : { id: null, erro: 'orçamento duplicado mas ilegível: não encontrado' };
   }
 
   return { id: null, erro: insErr?.message ?? 'insert do orçamento falhou' };
