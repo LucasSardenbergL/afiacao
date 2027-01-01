@@ -206,6 +206,52 @@ export function avaliarCotacaoProposta(input: {
   return { linhas, crossSellOk, crossSellRemovidos, travasGerais, travada, total, render };
 }
 
+/** Forma jurídica no fim do nome ("LTDA", "- ME", "EIRELI EPP", "S/A"): ninguém cumprimenta por ela. */
+const FORMA_JURIDICA = /[\s,.-]+(?:ltda|me|mei|epp|eireli|s\/a|s\.a)\.?$/i;
+/**
+ * CPF/CNPJ, com ou sem o rótulo. Primeiro os formatos oficiais (CNPJ, CPF, CPF mascarado, raiz do CNPJ do MEI), que têm
+ * tamanho certo e por isso não levam junto um número que é do nome ("OFICINA 262 000.000.000-00"). Depois a rede: o que
+ * sobrar com máscara ou com 8+ dígitos sai inteiro; na dúvida, perde-se um número do nome, nunca se expõe um documento.
+ */
+const ROTULO_DOC = String.raw`(?:\b(?:CPF|CNPJ)[^\p{L}\d*]*)?`;
+const SEP = String.raw`[\s.\-/]*`;
+const DOCUMENTOS = [
+  String.raw`(?<!\d)\d{2}${SEP}\d{3}${SEP}\d{3}${SEP}\d{4}${SEP}\d{2}(?!\d)`,
+  // CNPJ alfanumérico (Receita, 2026): pontuado, com o rótulo, ou corrido (letra depois de dígito, ou final de 6 dígitos que não siga num CPF colado ao nome)
+  String.raw`(?<![\p{L}\d])[A-Z\d]{2}\s*\.?\s*[A-Z\d]{3}\s*\.?\s*[A-Z\d]{3}\s*/\s*[A-Z\d]{4}\s*-?\s*\d{2}(?![\p{L}\d]|(?:${SEP}\d){4})`,
+  String.raw`\bCNPJ[^\p{L}\d]*[A-Z\d]{2}${SEP}[A-Z\d]{3}${SEP}[A-Z\d]{3}${SEP}[A-Z\d]{4}${SEP}\d{2}(?![\p{L}\d])`,
+  String.raw`(?<![\p{L}\d])(?=[A-Z\d]*\d[A-Z]|[A-Z\d]{8}\d{6}(?!(?:${SEP}\d){4}))[A-Z\d]{12}\d{2}(?![\p{L}\d])`,
+  // CPF aberto ou mascarado em qualquer posição, com * ou X
+  String.raw`(?<![\dX*])[\dX*]{3}${SEP}[\dX*]{3}${SEP}[\dX*]{3}${SEP}[\dX*]{2}(?![\dX*])`,
+  String.raw`(?<!\d${SEP})\d{2}\.\d{3}\.\d{3}(?!${SEP}\d)`,
+  String.raw`(?:\d[\d\s.\-/]*)?\*(?:${SEP}[\d*])*`,
+  String.raw`\d(?:${SEP}\d){7,}`,
+].map((formato) => new RegExp(ROTULO_DOC + formato, 'giu'));
+const LIGACAO = new Set(['de', 'da', 'do', 'das', 'dos', 'e']);
+
+function palavraLegivel(p: string, i: number): string {
+  const min = p.toLowerCase();
+  if (LIGACAO.has(min)) return i === 0 ? min[0].toUpperCase() + min.slice(1) : min;
+  // sigla (XY, XPTGH, Z99, X.Y., III): fica como está no cadastro
+  if (p.length <= 2 || /\d|^(?:\p{L}\.)+\p{L}?$/u.test(p) || !/[aeiouyà-ü]/i.test(p) || /^[IVX]+$/.test(p)) return p;
+  return min.replace(/(^|[^\p{L}])(\p{L})/gu, (_, antes: string, letra: string) => antes + letra.toUpperCase());
+}
+
+/**
+ * Como a mensagem chama o cliente: o nome do cadastro INTEIRO, sem o que não se diz a ninguém (CNPJ do MEI, CPF, forma
+ * jurídica). Não corta na 1ª palavra: o cadastro não diz se o nome é de pessoa ou de empresa, e "Olá, MARCENARIA!" ou
+ * "Olá, S.!" é pior que um nome completo. null = não sobrou nome (trava sem_nome).
+ */
+export function nomeParaSaudacao(cadastro: string | null | undefined): string | null {
+  let nome = DOCUMENTOS.reduce((n, doc) => n.replace(doc, ' '), (cadastro ?? '').replace(/&amp;/gi, '&'))
+    .replace(/\b(?:CPF|CNPJ)[\s:.-]*$/i, '')
+    .replace(/\s+/g, ' ').replace(/^[\s.,-]+|[\s,-]+$/g, '');
+  while (FORMA_JURIDICA.test(nome)) nome = nome.replace(FORMA_JURIDICA, '');
+  if (!/\p{L}/u.test(nome)) return null;
+  const gritado = nome === nome.toUpperCase() || nome === nome.toLowerCase();
+  return gritado ? nome.split(' ').map(palavraLegivel).join(' ') : nome;
+}
+
 /** Params do template colacor_proposta_recompra: {{1}} nome · {{2}} prazo · {{3}} cesta compacta.
  * O {{3}} é COMPACTO (a edge achataria \n em ", " de qualquer forma) e NÃO repete a saudação
  * (o corpo do template já tem "Olá, {{1}}!"). */
