@@ -19,7 +19,10 @@ export const respostaSonda = criarRespostaSonda("whatsapp-send");
 // v1.2 (2026-12-31, revisão retroativa do Codex) — PARAR recebido e ainda não registrado (pendência do inbound) também
 // barra: whatsapp_envio_veto (migration 20261231220000) colado no POST ⇒ 409 parada_pendente; não conferido ⇒ 500.
 // Sem a migration, a edge não envia nada.
-export const VERSAO = "v1.2-parar-pendente-barra";
+// v1.3 (2027-01-01) — uma intenção, no máximo um POST: a tela manda `chave` (obrigatória; sem ela 400) e a edge reserva em
+// whatsapp_texto_reservar (migration 20270101180000) antes de enviar; incerto nunca reenvia. Destino sai da phone_key.
+// Sem a migration, a edge não envia nada.
+export const VERSAO = "v1.3-reserva-antes-do-post";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

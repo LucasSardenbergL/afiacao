@@ -24,6 +24,7 @@ vi.mock('@/components/whatsapp/ClienteDaConversa', () => ({
     return <div data-testid="faixa" />;
   },
 }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));
 
 import WhatsappInbox from '../WhatsappInbox';
 

@@ -1,10 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { MessageCircle } from 'lucide-react';
 import { useWhatsappConversa, useWhatsappConversations, useWhatsappThread, useLoadOlderWhatsappMessages } from '@/queries/useWhatsappInbox';
 import { useWhatsappSla } from '@/queries/useWhatsappSla';
 import { SlaBadge } from '@/components/whatsapp/SlaBadge';
 import { ClienteDaConversa } from '@/components/whatsapp/ClienteDaConversa';
+import { EnviosSemConfirmacao } from '@/components/whatsapp/EnviosSemConfirmacao';
 import { useSendWhatsapp } from '@/hooks/useSendWhatsapp';
+import { estaEnviando, idCanonico, recarregarAoRestaurar } from '@/lib/whatsapp/envio-pendente';
+import { useAuth } from '@/contexts/AuthContext';
+import { toast } from 'sonner';
 import { isOptimisticMessage, THREAD_LIMIT } from '@/lib/whatsapp/thread-cache';
 import { formatBrPhone } from '@/lib/phone';
 import { useUrlState } from '@/hooks/useUrlState';
@@ -19,26 +23,40 @@ import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
  * Form de resposta com estado PRÓPRIO: digitar não re-renderiza a lista de
  * conversas (até 200 itens) nem a thread — antes o draft vivia na page e cada
  * tecla re-executava os dois maps. O draft limpa NO CLIQUE (a mensagem
- * otimista já apareceu na thread via useSendWhatsapp.onMutate) e é restaurado
- * se o envio falhar (sem sobrescrever o que o usuário já re-digitou).
+ * otimista já apareceu na thread via useSendWhatsapp.onMutate); se algo der
+ * errado, o texto fica no aviso acima do campo (EnviosSemConfirmacao).
  */
 function ReplyForm({ conversationId }: { conversationId: string }) {
   const send = useSendWhatsapp(conversationId);
   const [draft, setDraft] = useState('');
+  const usuarioId = useAuth().user?.id;
+  const repetir = (t: string) => {
+    // o mesmo texto redigitado no campo sairia outra vez depois da confirmação
+    setDraft((atual) => (atual.trim() === t ? '' : atual));
+    void send.enviar(t);
+  };
   return (
-    <form
-      className="p-3 border-t flex gap-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        const t = draft.trim();
-        if (!t) return;
-        setDraft('');
-        send.mutate(t, { onError: () => setDraft((cur) => cur || t) });
-      }}
-    >
-      <Input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Responder…" autoFocus />
-      <Button type="submit">Enviar</Button>
-    </form>
+    <>
+      <EnviosSemConfirmacao conversationId={conversationId} onRepetir={repetir} onEditar={setDraft} campoVazio={!draft} />
+      <form
+        className="p-3 border-t flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const t = draft.trim();
+          if (!t || !usuarioId) return;
+          // Limpa sempre: deixar o texto no campo faria o 2º clique virar outro envio assim que o 1º terminasse.
+          setDraft('');
+          if (estaEnviando(usuarioId, conversationId, t)) {
+            toast.info('Esta mensagem já está sendo enviada.');
+            return;
+          }
+          void send.enviar(t);
+        }}
+      >
+        <Input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Responder…" autoFocus />
+        <Button type="submit">Enviar</Button>
+      </form>
+    </>
   );
 }
 
@@ -74,6 +92,7 @@ const ConversationsSkeleton = () => (
 );
 
 export default function WhatsappInbox() {
+  useEffect(() => recarregarAoRestaurar(), []);
   const conversationsQuery = useWhatsappConversations();
   const conversations = conversationsQuery.data ?? [];
   // `useWhatsappSla` LANÇA (fetchWhatsappSla faz `throw new Error(res.error.message)`) —
@@ -90,7 +109,7 @@ export default function WhatsappInbox() {
   // Conversa ativa na URL (?conversa=) — deep-link do CTA "Responder" da fila
   // do Meu Dia (PR-2 do Canal WhatsApp) e sobrevive a F5 (convenção useUrlState).
   const [urlState, setUrlState] = useUrlState({ conversa: '' });
-  const activeId = urlState.conversa || undefined;
+  const activeId = idCanonico(urlState.conversa) || undefined;
   const setActiveId = (id: string) => setUrlState({ conversa: id });
   const threadQuery = useWhatsappThread(activeId);
   const messages = threadQuery.data ?? [];

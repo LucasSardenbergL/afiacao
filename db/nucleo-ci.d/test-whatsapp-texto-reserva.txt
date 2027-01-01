@@ -1,0 +1,3 @@
+# Reserva do texto livre do inbox (20270101180000): uma intenção, no máximo um POST; dúvida não vence; o veto do PARAR
+# confere o telefone que vai no POST. Quatro corridas em 2 conexões (pg_blocking_pids) e 19 sabotagens com controle verde.
+db/test-whatsapp-texto-reserva.sh 158

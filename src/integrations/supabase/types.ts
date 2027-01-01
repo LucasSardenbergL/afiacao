@@ -28838,6 +28838,63 @@ export type Database = {
         }
         Relationships: []
       }
+      whatsapp_texto_envios: {
+        Row: {
+          chave: string
+          conversation_id: string
+          criado_em: string
+          erro: string | null
+          finalizado_em: string | null
+          id: string
+          solicitado_por: string | null
+          status: string
+          texto_sha256: string
+          vinculado_a: string | null
+          wa_message_id: string | null
+        }
+        Insert: {
+          chave: string
+          conversation_id: string
+          criado_em?: string
+          erro?: string | null
+          finalizado_em?: string | null
+          id?: string
+          solicitado_por?: string | null
+          status?: string
+          texto_sha256: string
+          vinculado_a?: string | null
+          wa_message_id?: string | null
+        }
+        Update: {
+          chave?: string
+          conversation_id?: string
+          criado_em?: string
+          erro?: string | null
+          finalizado_em?: string | null
+          id?: string
+          solicitado_por?: string | null
+          status?: string
+          texto_sha256?: string
+          vinculado_a?: string | null
+          wa_message_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "whatsapp_texto_envios_conversation_id_fkey"
+            columns: ["conversation_id"]
+            isOneToOne: false
+            referencedRelation: "whatsapp_conversations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "whatsapp_texto_envios_vinculado_a_fkey"
+            columns: ["vinculado_a"]
+            isOneToOne: false
+            referencedRelation: "whatsapp_texto_envios"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       whatsapp_webhook_events: {
         Row: {
           id: string
@@ -37732,6 +37789,33 @@ export type Database = {
           send_id: string
           status_existente: string
         }[]
+      }
+      whatsapp_texto_finalizar: {
+        Args: {
+          p_envio: string
+          p_erro?: string
+          p_status: string
+          p_wa_id?: string
+        }
+        Returns: boolean
+      }
+      whatsapp_texto_reservar: {
+        Args: {
+          p_chave: string
+          p_conversa: string
+          p_texto: string
+          p_usuario?: string
+        }
+        Returns: {
+          envio_id: string
+          resultado: string
+          status_existente: string
+          wa_message_id: string
+        }[]
+      }
+      whatsapp_texto_veto: {
+        Args: { p_chave_telefone: string; p_envio: string }
+        Returns: string
       }
       whatsapp_tier_24h: {
         Args: {
