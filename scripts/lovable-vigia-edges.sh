@@ -98,8 +98,28 @@ negadas() {
     | "\($ids|length) \($neg|length)"' "$1/claude.jsonl" 2>/dev/null || echo "0 0"
 }
 completo() { jq -e 'select(.type=="result")' "$1/claude.jsonl" >/dev/null 2>&1; }
-# resultado_json <dir> <ferramenta> → o 1º resultado como JSON compacto (prefixo antes do `{` descartado)
-resultado_json() { _resultados "$1" "$2" '(.[0] // "") | sub("^[^{]*"; "") | (fromjson? // empty) | tojson'; }
+# arquivo_salvo <dir> <ferramenta> — resultado acima do limite de tokens do MCP: o claude grava o texto INTEIRO no
+# store e devolve só um aviso (sem is_error). Medido de 05/12 a 01/01: 101 de 101 leituras do list_messages vieram
+# assim e viraram "ilegível" — nenhum deploy automático saiu. Imprime o caminho gravado, e só se for desta execução.
+arquivo_salvo() {
+  local arq sid
+  arq=$(_resultados "$1" "$2" '(.[0] // "") | capture("^Error: result \\([0-9,]+ characters\\) exceeds maximum allowed tokens\\. Output has been saved to (?<p>/[^\\n]+\\.txt)\\.\\n") | .p')
+  [ -n "$arq" ] || return 0
+  # o aviso vem no stream, como qualquer resultado: só vale o arquivo DESTA sessão, DESTA ferramenta, sem link
+  sid=$(jq -r 'select(.type=="system" and .subtype=="init") | .session_id // empty' "$1/claude.jsonl" 2>/dev/null | head -1)
+  if [[ "$sid" =~ ^[0-9a-f-]{36}$ ]] && [[ "$arq" != *..* ]] \
+     && [[ "$arq" == "$CFG_DIR/projects/"*"/$sid/tool-results/"* ]] \
+     && [[ "${arq##*/}" =~ ^mcp-lovable-$2-[0-9]+\.txt$ ]] && [ -f "$arq" ] && [ ! -L "$arq" ]; then printf '%s\n' "$arq"
+  else log "$2: resposta grande salva fora desta sessão — não leio"; fi
+}
+# resultado_json <dir> <ferramenta> → o 1º resultado como JSON compacto (prefixo antes do `{` descartado). Arquivo
+# cortado não parseia → vazio → quem chama recusa, como antes
+resultado_json() {
+  local arq filtro='sub("^[^{]*"; "") | (fromjson? // empty) | tojson'
+  arq=$(arquivo_salvo "$1" "$2")
+  if [ -n "$arq" ]; then jq -Rrs "$filtro" "$arq" 2>/dev/null
+  else _resultados "$1" "$2" "(.[0] // \"\") | $filtro"; fi
+}
 # violacao <dir> — ferramenta fora da fase no stream, ou resultado SEM recibo ALLOW do gate (algo liberou a
 # chamada sem passar pelo hook) → "VIOLACAO <motivo>"; vazio = no roteiro
 violacao() {

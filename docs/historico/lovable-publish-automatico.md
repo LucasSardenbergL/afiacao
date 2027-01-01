@@ -876,3 +876,24 @@ dano; FALTA num estado certo, por normalização imperfeita, é falso vermelho a
 - **Por que o `git` falha no builder: AINDA NÃO SABEMOS.** O `catch` do `vite.config.ts` jogava o erro fora. Agora o
   build `dev` leva `<meta name="app-commit-falha" content="<motivo>/<estado do .git>">` (só categoria: o HTML é
   público), e o vigia copia para o log como `git: …`. Para ler: `grep 'git: ' vigia.log`.
+
+## 01/01 — o deploy automático de edge nunca saiu: a resposta do `list_messages` não cabia
+
+**Incidente:** em 01/01 o Publish ficou RETIDO com 6 edges pendentes e o vigia logou `DEPLOY_EDGE não enviado:
+list_messages: ilegível` (13:52); uma sessão fez o deploy no lugar dele, e o episódio de 43 min só acabou às 14:34.
+
+**Medição (05/12 → 01/01):** 101 de 101 respostas do `list_messages` passaram do limite de tokens do MCP
+(78.563 a 245.901 bytes), e o `vigia.log` tem **zero** `DEPLOY_EDGE ENVIADO`. O Lovable devolve cada mensagem duas
+vezes (`data` e `messages`), e as do agente trazem o passo a passo inteiro.
+
+**Causa:** acima do limite, o `claude` grava o resultado inteiro em
+`<store>/projects/…/<sessão>/tool-results/mcp-lovable-list_messages-<n>.txt` e devolve só um aviso, **sem**
+`is_error`. O `resultado_json` procurava JSON no aviso, não achava, e a triagem recusava. Fail-closed funcionou; o
+motivo "ilegível" é que não dizia que era sempre. O teste só tinha respostas pequenas.
+
+**Conserto:** `arquivo_salvo` lê o arquivo que o aviso aponta, só se for da sessão do stream, da mesma ferramenta e
+não for link; arquivo cortado não parseia e segue recusado. Vale para o deploy e para o sensor. As regras da triagem
+não mudaram: sobre os 101 arquivos, com as 4 edges do PR 4938 como alvo, 88 dariam OK, 8 janela não coberta e 5
+agente ocupado.
+
+**Em aberto:** 25 recusas `gate não ativo (sem recibo do list_messages)`, causa não investigada.

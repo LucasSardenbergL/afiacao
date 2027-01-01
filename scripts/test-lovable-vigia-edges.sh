@@ -58,7 +58,20 @@ echo "$*" > "$LVT/claude-args-ultimo"; echo x >> "$LVT/chamadas"
 HOOK=$(jq -r '.hooks.PreToolUse[0].hooks[0].command // empty' "$SET" 2>/dev/null)
 [ "${LVT_SEM_HOOK:-0}" = 1 ] && HOOK=""
 case "$P" in *INICIO_COLAGEM*) [ "${LVT_SEM_HOOK_ESCRITA:-0}" = 1 ] && HOOK="" ;; esac   # hook falha SÓ na escrita
-n=0
+n=0; SID=06b768a1-557c-47ba-9b06-1034427dc71c; OUTRA=11111111-2222-4333-8444-555555555555
+# grande — resultado acima do limite de tokens do MCP: o claude 2.1.283 grava o texto no store e devolve SÓ este
+# aviso (string, sem is_error), copiado do stream de 01/01/2027 14:19. LVT_GRANDE=ok|fora|link|truncada
+grande() {  # <id> <ferramenta> <resultado-texto>
+  local dir="$CLAUDE_CONFIG_DIR/projects/-fase/$SID/tool-results" arq
+  [ "$LVT_GRANDE" = fora ] && dir="$CLAUDE_CONFIG_DIR/projects/-fase/$OUTRA/tool-results"
+  mkdir -p "$dir"; arq="$dir/mcp-lovable-$2-1798823982107.txt"; rm -f "$arq"
+  case "$LVT_GRANDE" in
+    link) printf '%s' "$3" > "$LVT/alvo-link.json"; ln -s "$LVT/alvo-link.json" "$arq" ;;
+    truncada) printf '%s' "${3:0:$(( ${#3} - 5 ))}" > "$arq" ;;
+    *) printf '%s' "$3" > "$arq" ;;
+  esac
+  jq -nc --arg id "$1" --arg a "$arq" '{type:"user",message:{content:[{type:"tool_result",tool_use_id:$id,content:("Error: result (148,762 characters) exceeds maximum allowed tokens. Output has been saved to " + $a + ".\nFormat: JSON with schema: {data: [{...}], pagination: {next_cursor: string, has_more: boolean}, thread_id: string, messages: [{...}], has_more: boolean}\nUse offset and limit parameters to read specific portions of the file.\n- You MUST read the content from the file at " + $a + " in sequential chunks.\n")}]}}'
+}
 chama() {  # <ferramenta> <input-json> <resultado-texto>
   n=$((n + 1)); local id="t$n" dec="" out hrc=0 negado="Claude requested permissions to use mcp__lovable__$1, but you haven't granted it yet."
   printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"%s","name":"mcp__lovable__%s","input":%s}]}}\n' "$id" "$1" "$2"
@@ -74,12 +87,13 @@ chama() {  # <ferramenta> <input-json> <resultado-texto>
     jq -nc --arg id "$id" '{type:"user",message:{content:[{type:"tool_result",tool_use_id:$id,is_error:true,content:"MCP error -32001: Request timed out"}]}}'
   elif [ "$dec" = allow ] || [ "${LVT_APROVA_TUDO:-0}" = 1 ]; then
     [ "$1" = send_message ] && printf '%s\n' "$2" >> "$LVT/escritas"
+    if [ -n "${LVT_GRANDE:-}" ] && [ "$1" = list_messages ]; then grande "$id" "$1" "$3"; return; fi
     jq -nc --arg id "$id" --arg c "$3" '{type:"user",message:{content:[{type:"tool_result",tool_use_id:$id,content:[{type:"text",text:$c}]}]}}'
   else
     jq -nc --arg id "$id" --arg c "$negado" '{type:"user",message:{content:[{type:"tool_result",tool_use_id:$id,is_error:true,content:$c}]}}'
   fi
 }
-printf '{"type":"system","subtype":"init","mcp_servers":[{"name":"lovable","status":"connected"}]}\n'
+printf '{"type":"system","subtype":"init","session_id":"'"$SID"'","mcp_servers":[{"name":"lovable","status":"connected"}]}\n'
 GP="{\"project_id\":\"$LVT_PROJ\"}"
 case "$P" in
   *INICIO_COLAGEM*)
@@ -224,10 +238,26 @@ r_sensor_editou() {
   grep -q '^estado=EDITOU' "$TMP/est/edge-envio" && [ -f "$TMP/est/sem-deploy-edge" ] && tem "EDITOU depois do deploy automático"
 }
 r_sensor_rodando() { reset; roda deploy; envelhece; lm_sensor running; roda sensor; grep -q '^estado=ENVIADO' "$TMP/est/edge-envio" && tem "agente ainda em running" && [ ! -f "$TMP/sensor-entrada" ]; }
+# resposta grande (incidente 05/12–01/01: 101 de 101 leituras do list_messages estouraram e viraram "ilegível")
+r_grande_dispara() { reset; LVT_GRANDE=ok roda deploy; [ "$ESCRITAS" = 1 ] && tem "DEPLOY_EDGE ENVIADO edges=edge-a edge-b"; }
+r_grande_duplicata() {  # a triagem julga o CONTEÚDO do arquivo, não só a existência dele
+  reset
+  jq --arg u "$(iso $((AGORA - 3600)))" '.data |= (.[0:1] + [{role:"user",status:"accepted",created_at:$u,content:"redeploy edge-b please"}] + .[1:])' "$TMP/lm.json" > "$TMP/lm2" && mv "$TMP/lm2" "$TMP/lm.json"
+  LVT_GRANDE=ok roda deploy; [ "$ESCRITAS" = 0 ] && tem "pedido recente das mesmas edges no Lovable: edge-b"
+}
+r_grande_fora() { reset; LVT_GRANDE=fora roda deploy; [ "$ESCRITAS" = 0 ] && tem "fora desta sessão" && tem "list_messages: ilegível"; }
+r_grande_link() { reset; LVT_GRANDE="link" roda deploy; [ "$ESCRITAS" = 0 ] && tem "list_messages: ilegível"; }
+r_grande_truncada() { reset; LVT_GRANDE=truncada roda deploy; [ "$ESCRITAS" = 0 ] && tem "list_messages: ilegível"; }
+r_grande_sensor() {
+  reset; roda deploy; [ "$ESCRITAS" = 1 ] || return 1
+  envelhece; lm_sensor completed; LVT_GRANDE=ok roda sensor
+  [ ! -f "$TMP/est/edge-envio" ] && tem "SENSOR_EDGE limpo" && grep -q 'Deployed.' "$TMP/sensor-entrada"
+}
 
 for r in r_dispara r_onda_parcial r_duplicata r_agente_ocupado r_janela r_violacao r_aprova_tudo r_sem_hook r_copia_errada \
          r_dois_envios r_preta r_fora_do_cache r_uma_por_par r_sha_ledger r_sha_lovable r_ledger_mecanica r_seco r_kill r_timeout \
-         r_timeout_sem_hook r_sensor_limpo r_sensor_editou r_sensor_rodando r_sensor_sem_mid r_sem_hook_escrita r_canario_inconclusivo r_triagem_sem_campos; do
+         r_timeout_sem_hook r_sensor_limpo r_sensor_editou r_sensor_rodando r_sensor_sem_mid r_sem_hook_escrita r_canario_inconclusivo r_triagem_sem_campos \
+         r_grande_dispara r_grande_duplicata r_grande_fora r_grande_link r_grande_truncada r_grande_sensor; do
   if out=$("$r" 2>&1); then ok "$r"; else nok "$r ${out:+— $out} | log: $(tail -2 "$TMP/est/vigia.log" 2>/dev/null | cut -c21-260 | paste -sd'|' -)"; fi
 done
 
@@ -258,6 +288,11 @@ falsifica allowedtools edges 's/--tools "" --setting-sources ""/--tools "" --all
 falsifica canario_explicito edges 's/\[ "\$NEG_EXP" = "\$USOS" \] \&\& completo "\$F" \&\&/true \&\&/' r_canario_inconclusivo
 falsifica nao_enviado_prova edges 's/^elif \[ "\$NALLOW" = 0 \]; then RES=INDETERMINADO/elif [ "$NALLOW" = 0 ]; then RES=NAO_ENVIADO/' r_timeout_sem_hook
 falsifica gate_allow gate 's/"permissionDecision":"allow"/"permissionDecision":"ask"/' r_dispara
+# shellcheck disable=SC2016
+falsifica grande_leitura edges 's/^  if \[ -n "\$arq" \]; then/  if false; then/' r_grande_dispara
+# shellcheck disable=SC2016
+falsifica grande_sessao edges 's/"\$CFG_DIR\/projects\/"\*"\/\$sid\/tool-results\/"/"$CFG_DIR\/projects\/"*"\/tool-results\/"/' r_grande_fora
+falsifica grande_link edges 's/ \&\& \[ ! -L "\$arq" \]//' r_grande_link
 
 [ "$FALHAS" -eq 0 ] && { echo "TEST-LOVABLE-VIGIA-EDGES: OK ($OKS)"; exit 0; }
 echo "TEST-LOVABLE-VIGIA-EDGES: $FALHAS falha(s)"; exit 1
