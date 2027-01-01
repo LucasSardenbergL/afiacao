@@ -25,7 +25,7 @@ DO $pre$
 DECLARE v text;
 BEGIN
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.reposicao_falha_recomprada(bigint[])'));
-  IF v IS NULL OR v NOT IN ('311a63a66fb0e78da11ccbc6fc7ddb18', 'acc67b335cff15a178bc4da26b380b63') THEN
+  IF v IS NULL OR v NOT IN ('311a63a66fb0e78da11ccbc6fc7ddb18', 'c937f5a79b7ef073646f1a2941cd3bf6') THEN
     RAISE EXCEPTION 'PRE FALHOU: public.reposicao_falha_recomprada(bigint[]) viva (md5 %) não é a revisada nem esta — reconcilie antes de aplicar', v;
   END IF;
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.aprovar_pedido_sugerido(bigint, text, jsonb)'));
@@ -46,40 +46,36 @@ AS $function$
   LEFT JOIN LATERAL (
     SELECT array_agg(DISTINCT n.id ORDER BY n.id) AS novos, array_agg(DISTINCT fi.sku_codigo_omie ORDER BY fi.sku_codigo_omie) AS skus
     FROM public.pedido_compra_item fi
-    -- o código do item e, se ele foi substituído, o código novo: é por ele que o motor compra a demanda dos dois
+    -- todos os códigos da mesma demanda: substituição nos dois sentidos e embalagens do grupo, em cadeia. As mesmas ligações
+    -- de reposicao_skus_em_envio. UNION (não ALL): cada código entra uma vez, então cadeia e ciclo terminam.
     CROSS JOIN LATERAL (
-      SELECT fi.sku_codigo_omie AS sku, false AS so_importado
-      UNION
-      SELECT s.sku_codigo_novo, false
-      FROM public.sku_substituicao s
-      WHERE s.empresa = f.empresa AND s.sku_codigo_antigo = fi.sku_codigo_omie
-        AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
-      UNION
-      -- o contrário (do item ou de outra embalagem dele) só na compra à mão: o motor não compra mais pelo código antigo,
-      -- mas o portal ainda o vende
-      SELECT s.sku_codigo_antigo, true
-      FROM public.sku_substituicao s
-      WHERE s.empresa = f.empresa
-        AND (s.sku_codigo_novo = fi.sku_codigo_omie
-             OR s.sku_codigo_novo IN (
-                  SELECT par.sku_codigo_omie
-                  FROM public.sku_embalagem_equivalencia meu
-                  JOIN public.sku_embalagem_equivalencia par ON par.empresa = meu.empresa AND par.grupo_id = meu.grupo_id AND par.ativo
-                  WHERE meu.empresa = lower(f.empresa) AND meu.ativo AND meu.sku_codigo_omie = fi.sku_codigo_omie))
-        AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
+      WITH RECURSIVE alcance(sku) AS (
+        SELECT btrim(fi.sku_codigo_omie::text)
+        UNION
+        SELECT v.para
+        FROM alcance a
+        JOIN (
+          SELECT btrim(s.sku_codigo_antigo) AS de, btrim(s.sku_codigo_novo) AS para
+          FROM public.sku_substituicao s
+          WHERE s.empresa = f.empresa AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
+          UNION ALL
+          SELECT btrim(s.sku_codigo_novo), btrim(s.sku_codigo_antigo)
+          FROM public.sku_substituicao s
+          WHERE s.empresa = f.empresa AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
+          UNION ALL
+          SELECT meu.sku_codigo_omie::text, par.sku_codigo_omie::text
+          FROM public.sku_embalagem_equivalencia meu
+          JOIN public.sku_embalagem_equivalencia par ON par.empresa = meu.empresa AND par.grupo_id = meu.grupo_id AND par.ativo
+          WHERE meu.empresa = lower(f.empresa) AND meu.ativo
+        ) v ON v.de = a.sku
+      )
+      SELECT alcance.sku FROM alcance WHERE alcance.sku IS NOT NULL
     ) c
-    JOIN public.pedido_compra_item ni
-      ON ni.sku_codigo_omie = c.sku
-      OR ni.sku_codigo_omie IN (
-           SELECT par.sku_codigo_omie
-           FROM public.sku_embalagem_equivalencia meu
-           JOIN public.sku_embalagem_equivalencia par ON par.empresa = meu.empresa AND par.grupo_id = meu.grupo_id AND par.ativo
-           WHERE meu.empresa = lower(f.empresa) AND meu.ativo AND meu.sku_codigo_omie = c.sku)
+    JOIN public.pedido_compra_item ni ON ni.sku_codigo_omie = c.sku
     JOIN public.pedido_compra_sugerido n ON n.id = ni.pedido_id
     LEFT JOIN public.pedido_compra_sugerido o ON o.id = n.split_parent_id
     WHERE fi.pedido_id = f.id
       AND n.empresa = f.empresa
-      AND (NOT c.so_importado OR n.importado_portal_em IS NOT NULL)
       AND n.status IN ('pendente_aprovacao', 'bloqueado_guardrail', 'aprovado_aguardando_disparo', 'falha_envio',
                        'disparado', 'disparado_simulado', 'concluido_recebido')
       AND (f.split_parent_id IS NULL OR n.split_parent_id IS DISTINCT FROM f.split_parent_id)
@@ -240,7 +236,7 @@ DO $pos$
 DECLARE v text;
 BEGIN
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = 'public.reposicao_falha_recomprada(bigint[])'::regprocedure);
-  IF v IS DISTINCT FROM 'acc67b335cff15a178bc4da26b380b63' THEN RAISE EXCEPTION 'POS-1 FALHOU: public.reposicao_falha_recomprada(bigint[]) ficou com md5 %', v; END IF;
+  IF v IS DISTINCT FROM 'c937f5a79b7ef073646f1a2941cd3bf6' THEN RAISE EXCEPTION 'POS-1 FALHOU: public.reposicao_falha_recomprada(bigint[]) ficou com md5 %', v; END IF;
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = 'public.aprovar_pedido_sugerido(bigint, text, jsonb)'::regprocedure);
   IF v IS DISTINCT FROM 'e3b9da3304ff006638ee330ce40bd99c' THEN RAISE EXCEPTION 'POS-2 FALHOU: public.aprovar_pedido_sugerido(bigint, text, jsonb) ficou com md5 %', v; END IF;
   IF NOT (SELECT p.prosecdef FROM pg_catalog.pg_proc p WHERE p.oid = 'public.aprovar_pedido_sugerido(bigint, text, jsonb)'::regprocedure) THEN

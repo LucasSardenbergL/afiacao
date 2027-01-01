@@ -1,2 +1,2 @@
 # Recompra importada do portal ou de pedido bloqueado: aprovação e disparo recusam. A brecha antes, corrida com o motor e sabotagens.
-db/test-recompra-importado-e-bloqueado.sh 66
+db/test-recompra-importado-e-bloqueado.sh 70
