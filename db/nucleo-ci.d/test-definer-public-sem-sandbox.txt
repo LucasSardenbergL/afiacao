@@ -1,0 +1,3 @@
+# Autorização: sandbox_exec* entrava por login, escolhia o uid de um master e gravava por funções SECURITY DEFINER de public.
+# Login real antes/depois, app preservado, a migration recusa 12 estados ruins e a reversão devolve o ACL inteiro.
+db/test-definer-public-sem-sandbox.sh 46 falsificar=11
