@@ -291,4 +291,27 @@ describe('WhatsappInbox: campo de resposta', () => {
     enviar('A'); enviar('B');
     await waitFor(() => expect(lerEnvios()).toMatchObject([{ texto: 'A', situacao: 'nao_enviado' }, { texto: 'B', situacao: 'nao_enviado' }]));
   });
+
+  const voltarDoNavegador = () => act(() => { window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })); });
+
+  it('inbox restaurado pelo Voltar: o texto que ficou no campo não sai', async () => {
+    invoke.mockResolvedValueOnce(semRede).mockResolvedValue(ok);
+    abrir(C);
+    enviar('oi');
+    await screen.findByRole('button', { name: 'Conferir ou enviar' });
+    fireEvent.change(campo(), { target: { value: 'oi' } });
+    sessionStorage.clear(); // outra página da aba conferiu e enviou
+    voltarDoNavegador(); // o jsdom não recarrega: fica o instante antes da recarga
+    enviar();
+    await act(async () => { await Promise.resolve(); });
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('fora do inbox, voltar não bloqueia nem recarrega', async () => {
+    invoke.mockResolvedValue(ok);
+    abrir(C).unmount();
+    voltarDoNavegador();
+    await montar()('oi');
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
 });

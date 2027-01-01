@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { MessageCircle } from 'lucide-react';
 import { useWhatsappConversa, useWhatsappConversations, useWhatsappThread, useLoadOlderWhatsappMessages } from '@/queries/useWhatsappInbox';
 import { useWhatsappSla } from '@/queries/useWhatsappSla';
@@ -6,7 +6,7 @@ import { SlaBadge } from '@/components/whatsapp/SlaBadge';
 import { ClienteDaConversa } from '@/components/whatsapp/ClienteDaConversa';
 import { EnviosSemConfirmacao } from '@/components/whatsapp/EnviosSemConfirmacao';
 import { useSendWhatsapp } from '@/hooks/useSendWhatsapp';
-import { estaEnviando, idCanonico } from '@/lib/whatsapp/envio-pendente';
+import { estaEnviando, idCanonico, recarregarAoRestaurar } from '@/lib/whatsapp/envio-pendente';
 import { useAuth } from '@/contexts/AuthContext';
 import { toast } from 'sonner';
 import { isOptimisticMessage, THREAD_LIMIT } from '@/lib/whatsapp/thread-cache';
@@ -92,6 +92,7 @@ const ConversationsSkeleton = () => (
 );
 
 export default function WhatsappInbox() {
+  useEffect(() => recarregarAoRestaurar(), []);
   const conversationsQuery = useWhatsappConversations();
   const conversations = conversationsQuery.data ?? [];
   // `useWhatsappSla` LANÇA (fetchWhatsappSla faz `throw new Error(res.error.message)`) —

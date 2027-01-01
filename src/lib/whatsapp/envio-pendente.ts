@@ -50,12 +50,16 @@ const ouvintes = new Set<() => void>();
 /** Chaves cuja última mudança não coube no storage: só nelas a memória vale mais que o guardado. */
 const naoGravados = new Set<string>();
 
+/** Página antiga devolvida pelo botão Voltar, à espera da recarga: não lê, não grava e não envia nada. */
+let obsoleta = false;
+
 /**
  * O storage manda; a memória é cópia. Roda antes de toda decisão e de toda gravação, porque a cópia pode estar velha:
  * o botão Voltar restaura a página inteira como estava, e outra página da aba pode ter enviado, ou resolvido, no meio.
  * `false` = o navegador não deixou ler. Isso não é lista vazia: pode haver envio sem desfecho ali.
  */
 function sincronizar(): boolean {
+  if (obsoleta) return false;
   let bruto: string | null;
   try {
     bruto = sessionStorage.getItem(CHAVE_STORAGE);
@@ -102,7 +106,26 @@ function publicar(proximos: EnvioPendente[]) {
 }
 
 sincronizar();
-window.addEventListener('pageshow', () => { sincronizar(); });
+window.addEventListener('pageshow', (e) => {
+  // página restaurada: o que só existia na memória dela pode ter sido resolvido por outra página da aba
+  if (e.persisted) naoGravados.clear();
+  sincronizar();
+});
+
+/**
+ * O Voltar do navegador pode devolver o inbox exatamente como foi deixado, com avisos e texto no campo que outra
+ * página da aba já enviou. Conferir peça por peça deixou passar casos; recarregar descarta tudo de uma vez, ao preço
+ * do texto não enviado. Até a recarga acontecer, nada sai desta página. Devolve a função que desliga.
+ */
+export function recarregarAoRestaurar(recarregar: () => void = () => window.location.reload()): () => void {
+  const aoVoltar = (e: PageTransitionEvent) => {
+    if (!e.persisted) return;
+    obsoleta = true;
+    recarregar();
+  };
+  window.addEventListener('pageshow', aoVoltar);
+  return () => { window.removeEventListener('pageshow', aoVoltar); };
+}
 
 export function assinarEnvios(f: () => void): () => void {
   ouvintes.add(f);
@@ -160,6 +183,7 @@ export function removerEnvio(chave: string): void {
 
 /** Só para testes: relê o storage como uma página recém-aberta. */
 export function recarregarEnvios(): void {
+  obsoleta = false;
   naoGravados.clear();
   publicar([]);
   sincronizar();
