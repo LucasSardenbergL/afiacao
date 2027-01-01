@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   avaliarCotacaoProposta,
   montarParamsProposta,
+  nomeParaSaudacao,
   formatarPrazoEntrega,
   MAX_BODY_TEMPLATE_META,
   lerCotacao,
@@ -266,6 +267,34 @@ describe('formatarPrazoEntrega — determinístico, fail-closed (nunca fabrica p
   it('routeDate ≠ amanhã (defensivo) → só a data, sem "amanhã"', () => {
     expect(formatarPrazoEntrega('2026-07-13', '2026-07-16', false))
       .toEqual({ iso: '2026-07-16', label: '16/07' });
+  });
+});
+
+describe('nomeParaSaudacao — como a mensagem chama o cliente', () => {
+  it.each([
+    ['OFICINA EXEMPLO', 'Oficina Exemplo'],
+    ['X. Y. Z. INDUSTRIA E COMERCIO LTDA', 'X. Y. Z. Industria e Comercio'],
+    ['LOJA E OFICINA N. SRA. DO TESTE', 'Loja e Oficina N. Sra. do Teste'],
+    ['XPTGH FICTICIA LTDA', 'XPTGH Ficticia'],
+    ['XY MOVEIS', 'XY Moveis'],
+    ['Z99 MOVEIS FICTICIOS LTDA - ME', 'Z99 Moveis Ficticios'],
+    ['VIDRACARIA X.Y.', 'Vidracaria X.Y.'],
+    ['FICTICIA INDUSTRIA DE MOVEIS LTDA.', 'Ficticia Industria de Moveis'],
+    ['EXEMPLO INDUSTRIA &amp; COMERCIO LTDA', 'Exemplo Industria & Comercio'],
+    ['Marcenaria do Exemplo', 'Marcenaria do Exemplo'], // já escrito direito: não mexe
+    ['VIDRAÇARIA ÂMBAR', 'Vidraçaria Âmbar'],
+  ])('%s → %s', (cadastro, esperado) => expect(nomeParaSaudacao(cadastro)).toBe(esperado));
+
+  it.each([
+    ['54.000.000 FULANO APARECIDO DA SILVA', 'Fulano Aparecido da Silva'],
+    ['FULANO FERREIRA ***000000** ', 'Fulano Ferreira'],
+    ['FULANO DOS SANTOS- CPF:***000000**', 'Fulano dos Santos'],
+    ['FULANO DE TAL 00000000000', 'Fulano de Tal'],
+    ['FULANO DE TAL 000.000.000-00', 'Fulano de Tal'],
+  ])('documento nunca vai na mensagem: %s', (cadastro, esperado) => expect(nomeParaSaudacao(cadastro)).toBe(esperado));
+
+  it.each([null, undefined, '', '   ', '54.000.000', '***'])('sem nome (%s) → null, e a proposta trava', (v) => {
+    expect(nomeParaSaudacao(v)).toBeNull();
   });
 });
 

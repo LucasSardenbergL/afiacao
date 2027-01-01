@@ -206,6 +206,36 @@ export function avaliarCotacaoProposta(input: {
   return { linhas, crossSellOk, crossSellRemovidos, travasGerais, travada, total, render };
 }
 
+/** Forma jurídica no fim do nome ("LTDA", "- ME", "EIRELI EPP", "S/A"): ninguém cumprimenta por ela. */
+const FORMA_JURIDICA = /[\s,.-]+(?:ltda|me|mei|epp|eireli|s\/a|s\.a)\.?$/i;
+const LIGACAO = new Set(['de', 'da', 'do', 'das', 'dos', 'e']);
+
+function palavraLegivel(p: string, i: number): string {
+  const min = p.toLowerCase();
+  if (LIGACAO.has(min)) return i === 0 ? min[0].toUpperCase() + min.slice(1) : min;
+  // sigla (XY, XPTGH, Z99, X.Y., III): fica como está no cadastro
+  if (p.length <= 2 || /\d|^(?:\p{L}\.)+\p{L}?$/u.test(p) || !/[aeiouyà-ü]/i.test(p) || /^[IVX]+$/.test(p)) return p;
+  return min.replace(/(^|[^\p{L}])(\p{L})/gu, (_, antes: string, letra: string) => antes + letra.toUpperCase());
+}
+
+/**
+ * Como a mensagem chama o cliente: o nome do cadastro INTEIRO, sem o que não se diz a ninguém (CNPJ do MEI, CPF, forma
+ * jurídica). Não corta na 1ª palavra: o cadastro não diz se o nome é de pessoa ou de empresa, e "Olá, MARCENARIA!" ou
+ * "Olá, S.!" é pior que um nome completo. null = não sobrou nome (trava sem_nome).
+ */
+export function nomeParaSaudacao(cadastro: string | null | undefined): string | null {
+  let nome = (cadastro ?? '')
+    .replace(/&amp;/gi, '&')
+    .replace(/[\s-]*\bCPF\b.*$/i, '')                 // "FULANO - CPF:***000000**"
+    .replace(/\*+[\d.-]*\**/g, ' ')                   // "FULANO ***000000**"
+    .replace(/\d{2}\.\d{3}\.\d{3}(?:\/\d{4}-\d{2})?|\d{3}\.\d{3}\.\d{3}-\d{2}|\b\d{8,14}\b/g, ' ')
+    .replace(/\s+/g, ' ').replace(/^[\s.,-]+|[\s,-]+$/g, '');
+  while (FORMA_JURIDICA.test(nome)) nome = nome.replace(FORMA_JURIDICA, '');
+  if (!/\p{L}/u.test(nome)) return null;
+  const gritado = nome === nome.toUpperCase() || nome === nome.toLowerCase();
+  return gritado ? nome.split(' ').map(palavraLegivel).join(' ') : nome;
+}
+
 /** Params do template colacor_proposta_recompra: {{1}} nome · {{2}} prazo · {{3}} cesta compacta.
  * O {{3}} é COMPACTO (a edge achataria \n em ", " de qualquer forma) e NÃO repete a saudação
  * (o corpo do template já tem "Olá, {{1}}!"). */
