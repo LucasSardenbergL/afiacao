@@ -520,18 +520,26 @@ async function aguardarPortalTerminar(
  * Só atua em pedidos Sayerlack/OBEN, e nunca em pedidos que já são filhos de um split anterior.
  *
  * Retorna a lista expandida: pedidos não-Sayerlack ou pequenos passam direto;
- * pedidos grandes são substituídos pelos seus filhos. Se a RPC falhar, deixa
- * o pedido original na lista (vai bater o teto do Browserless e ser tratado
- * pelo PR2/PR3 — degradação suave).
+ * pedidos grandes são substituídos pelos seus filhos.
+ * v1.30: divisão que falha NÃO deixa o pai seguir inteiro: ele pode já ter PO no Omie (os filhos usam outros códigos AFI-<id>) e
+ * enviá-lo de novo à fábrica seria a segunda compra. Sai em `barrados`. Disparo anterior sem desfecho (SA011) vira consulta ao Omie.
  */
 async function dividirPedidosGrandesSayerlack(
   db: SupabaseClient,
   aprovados: PedidoRow[],
   modo: "dry_run" | "producao",
-): Promise<PedidoRow[]> {
-  if (modo !== "producao") return aprovados;
+): Promise<{ pedidos: PedidoRow[]; barrados: ProcessResult[] }> {
+  if (modo !== "producao") return { pedidos: aprovados, barrados: [] };
 
   const expandido: PedidoRow[] = [];
+  const barrados: ProcessResult[] = [];
+  const barrar = (p: PedidoRow, motivo: string) => {
+    console.error(`[disparar-pedidos] Pedido ${p.id} não dividido e não enviado: ${motivo}`);
+    barrados.push({
+      pedido_id: p.id, fornecedor: p.fornecedor_nome, status_final: "nao_disparado", valor: p.valor_total,
+      canal: p.canal_pedido ?? "—", erro: `Pedido #${p.id} não enviado: ${motivo}`,
+    });
+  };
   for (const pedido of aprovados) {
     if (pedido.split_parent_id) {
       // Já é filho — não redivide.
@@ -550,17 +558,22 @@ async function dividirPedidosGrandesSayerlack(
       continue;
     }
 
+    // O split só aceita aprovado; o re-disparo de falha_envio sempre foi inteiro, com a trava da recompra antes.
+    if (pedido.status !== "aprovado_aguardando_disparo") {
+      expandido.push(pedido);
+      continue;
+    }
+
     const { count: itensCount, error: countErr } = await db
       .from("pedido_compra_item")
       .select("id", { count: "exact", head: true })
       .eq("pedido_id", pedido.id);
 
-    if (countErr) {
-      console.error(`[disparar-pedidos] Falha ao contar itens do pedido ${pedido.id}: ${countErr.message}`);
-      expandido.push(pedido);
+    if (countErr || itensCount == null) {
+      barrar(pedido, `não consegui contar os itens (${countErr?.message || "sem contagem"}). Dispare de novo em alguns minutos.`);
       continue;
     }
-    if (!itensCount || itensCount <= SPLIT_CHUNK_SIZE) {
+    if (itensCount <= SPLIT_CHUNK_SIZE) {
       expandido.push(pedido);
       continue;
     }
@@ -573,16 +586,29 @@ async function dividirPedidosGrandesSayerlack(
     });
 
     if (splitErr) {
-      console.error(`[disparar-pedidos] Falha no RPC pedido_compra_split para ${pedido.id}: ${splitErr.message}`);
-      // RPC é atômica: se falhou, o pai está intocado. Cai no fallback.
-      expandido.push(pedido);
+      if (splitErr.code === "SA009") {
+        // O portal já foi tocado: `iniciarEnvioPortalSayerlack` relê o estado e decide (em voo, conciliação, retentativa).
+        console.warn(`[disparar-pedidos] Pedido ${pedido.id} não dividido (portal já tocado): ${splitErr.message}`);
+        expandido.push(pedido);
+      } else if (splitErr.code === "SA011") {
+        barrados.push(await conferirAntesDeDividir(db, pedido, modo));
+      } else if (splitErr.code === "SA012") {
+        barrar(pedido, "ele já tem pedido no Omie ou protocolo da fábrica. Atualize a tela e confira antes de disparar de novo.");
+      } else if (splitErr.code === "SA013") {
+        // A mesma pergunta que o banco acabou de fazer, para a resposta levar o número do pedido mais novo.
+        const recomprado = await barrarRecomprado(db, pedido, modo);
+        if (recomprado) barrados.push(recomprado);
+        else barrar(pedido, "os itens estavam em pedido mais novo e isso mudou agora. Dispare de novo em alguns minutos.");
+      } else {
+        barrar(pedido, `a divisão em lotes falhou (${splitErr.message}).`);
+      }
       continue;
     }
 
     const filhoIds = ((filhos ?? []) as Array<{ filho_id: number }>).map((f) => Number(f.filho_id));
+    const total = Number(((filhos ?? []) as Array<{ total?: number }>)[0]?.total);
     if (filhoIds.length === 0) {
-      console.warn(`[disparar-pedidos] RPC retornou 0 filhos para ${pedido.id} (count=${itensCount}) — processando original`);
-      expandido.push(pedido);
+      barrar(pedido, "a divisão em lotes não devolveu nenhum lote. Atualize a tela e confira antes de disparar de novo.");
       continue;
     }
 
@@ -592,10 +618,9 @@ async function dividirPedidosGrandesSayerlack(
       .in("id", filhoIds)
       .order("split_lote", { ascending: true });
 
-    if (fetchErr || !filhoRows) {
-      console.error(`[disparar-pedidos] Falha ao carregar filhos do split do pedido ${pedido.id}: ${fetchErr?.message ?? "sem dados"}`);
-      // Filhos existem no banco mas não conseguimos carregar agora — vão ser
-      // pegos no próximo run normal do cron (ficaram aprovado_aguardando_disparo).
+    // Lote que não veio na leitura não pode sumir calado: ou todos seguem, ou nenhum.
+    if (fetchErr || filhoIds.length !== total || (filhoRows?.length ?? 0) !== total) {
+      barrar(pedido, `foi dividido em lotes, mas não consegui carregá-los (${fetchErr?.message ?? `vieram ${filhoRows?.length ?? 0} de ${total}`}). Atualize a tela e dispare os lotes.`);
       continue;
     }
 
@@ -620,7 +645,7 @@ async function dividirPedidosGrandesSayerlack(
     console.log(`[disparar-pedidos] Pedido ${pedido.id} → ${filhoIds.length} filhos: [${filhoIds.join(", ")}]`);
     expandido.push(...(filhoRows as PedidoRow[]));
   }
-  return expandido;
+  return { pedidos: expandido, barrados };
 }
 
 /**
@@ -997,6 +1022,8 @@ async function reivindicarDisparo(
  * v1.23: só no recomprado, se o Omie NEGA este AFI-<id>, a RPC `reposicao_encerrar_disparo_sem_po` fecha a pendência (é ela que
  * exige que nenhuma execução possa estar em voo) e o cancelamento passa a ser aceito. Consulta sem veredito continua sem mudar nada.
  * v1.29: idem para a falha sem desfecho que NÃO foi recomprada ("Conferir no Omie"): o banco segura a compra do item até aqui.
+ * v1.30: `a_dividir` = pedido grande que o banco recusou dividir (SA011). Negou ⇒ encerra, e o próximo disparo divide. Achou o PO ⇒ NÃO
+ * marca `disparado`: sem protocolo no app, não há prova de que a fábrica recebeu, e marcar esconderia uma compra que não chegou.
  */
 async function conciliarCanceladoNoPortalPorConsulta(
   db: SupabaseClient,
@@ -1006,11 +1033,12 @@ async function conciliarCanceladoNoPortalPorConsulta(
   result: ProcessResult,
   overrideTag: Record<string, unknown>,
   pendenteDesde: string | null,
-  causa: "cancelado_no_portal" | "alterado_no_portal" | "recomprado" | "sem_desfecho" = "cancelado_no_portal",
+  causa: "cancelado_no_portal" | "alterado_no_portal" | "recomprado" | "sem_desfecho" | "a_dividir" = "cancelado_no_portal",
 ): Promise<ProcessResult> {
   const oQue = causa === "recomprado"
     ? `já recomprado (${listarPedidos(result.pedidos_novos ?? [])})`
     : causa === "sem_desfecho" ? "em falha"
+    : causa === "a_dividir" ? "grande, que sairia em lotes,"
     : causa === "alterado_no_portal" ? "alterado no portal Sayerlack (divergência com o app)" : "cancelado no portal Sayerlack";
   const base = `pedido ${oQue} com pendência de disparo aberta desde ${pendenteDesde ?? "?"}`;
   if (modo !== "producao") {
@@ -1022,7 +1050,7 @@ async function conciliarCanceladoNoPortalPorConsulta(
   let consultaErro: string | null = null;
   let negativa: string | null = null;
   try {
-    if (causa === "recomprado" || causa === "sem_desfecho") {
+    if (causa === "recomprado" || causa === "sem_desfecho" || causa === "a_dividir") {
       const codigo = `AFI-${pedidoId}`;
       const c = classificarConsultaPo(
         await chamarOmie(
@@ -1053,6 +1081,13 @@ async function conciliarCanceladoNoPortalPorConsulta(
       result.aviso = `${base}: o Omie negou o PO (${negativa}) e a pendência foi encerrada. Nada foi criado; o item volta a poder ser comprado.`;
       return result;
     }
+    if (!encErr && encerrou === true && causa === "a_dividir") {
+      // `nao_disparado`, não `disparo_encerrado_sem_po`: no run automático só ele vai no e-mail, e este pedido ainda precisa sair.
+      result.status_final = "nao_disparado";
+      // Em `erro`, que é o campo que o e-mail mostra.
+      result.erro = `Pedido #${pedidoId}: o Omie confirmou que a tentativa anterior não criou o pedido. Nada foi enviado agora. Dispare de novo para enviar em lotes.`;
+      return result;
+    }
     if (!encErr && encerrou === true) {
       result.status_final = "recomprado_em_outro_pedido";
       result.recompra_com_disparo_pendente = false;
@@ -1065,13 +1100,19 @@ async function conciliarCanceladoNoPortalPorConsulta(
     result.status_final = "nao_disparado";
     result.erro = `${base}: o Omie negou o PO (${negativa}), mas a pendência não foi encerrada (${
       recusou ? "houve atividade nos últimos 15 minutos ou o pedido mudou" : mensagemDeErro(encErr) ?? "resposta sem veredito"
-    }). Confira de novo em 15 minutos.`;
+    }). ${causa === "a_dividir" ? "Dispare" : "Confira"} de novo em 15 minutos.`;
     return result;
   }
   if (!existente) {
     result.status_final = "nao_disparado";
     result.erro = `${base}: a consulta ao Omie não confirmou PO (${consultaErro ?? "não encontrado"}). ` +
       `Nenhum PO foi criado; a pendência continua aberta para conciliação.`;
+    return result;
+  }
+  if (causa === "a_dividir") {
+    result.status_final = "nao_disparado";
+    result.erro = `Pedido #${pedidoId}: o Omie já tem o pedido de compra ${existente.numero || existente.id} de uma tentativa anterior, sem protocolo ` +
+      `da fábrica aqui. Nada foi enviado. Confira na Sayerlack: se ela não recebeu, exclua esse pedido no Omie e dispare de novo.`;
     return result;
   }
   const desfecho = await persistirDesfechoDoOmie(
@@ -1198,6 +1239,23 @@ async function conferirSemDesfecho(db: SupabaseClient, p: PedidoRow, modo: "dry_
     p.override_minimo ? { override_minimo: true, override_minimo_por: p.override_minimo_por ?? null } : {},
     String(pend.disparo_claim_em), "sem_desfecho",
   );
+}
+
+/** v1.30: o banco recusou dividir o pedido porque há disparo anterior sem desfecho. Só consulta o Omie; nunca envia. */
+async function conferirAntesDeDividir(db: SupabaseClient, p: PedidoRow, modo: "dry_run" | "producao"): Promise<ProcessResult> {
+  const base: ProcessResult = {
+    pedido_id: p.id, fornecedor: p.fornecedor_nome, valor: p.valor_total, canal: p.canal_pedido ?? "—", status_final: "nao_disparado",
+  };
+  const { data: pend, error } = await db
+    .from("pedido_compra_sugerido").select("disparo_claim_em").eq("id", p.id).maybeSingle();
+  if (error || !pend?.disparo_claim_em) {
+    return { ...base, erro: `Pedido #${p.id} não enviado: há um disparo anterior sem resposta e não consegui relê-lo (${error?.message ?? "a pendência mudou"}). Dispare de novo em alguns minutos.` };
+  }
+  const r = await conciliarCanceladoNoPortalPorConsulta(
+    db, p.id, modo, getOmieCreds(p.empresa), base, {}, String(pend.disparo_claim_em), "a_dividir",
+  );
+  console.warn(`[disparar-pedidos] Pedido ${p.id}: ${r.aviso ?? r.erro}`);
+  return r;
 }
 
 /**
@@ -2453,7 +2511,8 @@ Deno.serve(async (req: Request) => {
     // PR5: divide pedidos Sayerlack/OBEN com >4 itens em filhos menores que
     // caibam na janela de 60s do Browserless. Cada filho vira um pedido
     // independente no banco e segue o caminho normal (portal → Omie).
-    aprovados = await dividirPedidosGrandesSayerlack(db, aprovados, modo);
+    const divisao = await dividirPedidosGrandesSayerlack(db, aprovados, modo);
+    aprovados = divisao.pedidos;
 
     // 3. Expirar OPORTUNIDADES não aprovadas (Codex P1.1 pós-intra-day).
     // Antes expirava TODOS os pendentes do dia — no mundo intra-day isso virou contraproducente:
@@ -2488,7 +2547,7 @@ Deno.serve(async (req: Request) => {
     // diagnóstico (nenhuma decisão a lê): responde "qual execução abriu esta pendência" quando um
     // claim aparecer preso. `windowStart` já é o instante de início do run.
     const origemRun = `${modo}@${windowStart}`;
-    const resultados: ProcessResult[] = [...barradosRecusa, ...barradosRecompra, ...barradosGate, ...barradosJanela];
+    const resultados: ProcessResult[] = [...barradosRecusa, ...barradosRecompra, ...barradosGate, ...barradosJanela, ...divisao.barrados];
     for (const p of aprovados) {
       const r = await processarPedido(db, p, modo, creds, origemRun);
 

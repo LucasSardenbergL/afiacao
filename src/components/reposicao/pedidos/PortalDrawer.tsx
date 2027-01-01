@@ -33,9 +33,10 @@ import { format, formatDistanceToNow } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { AlertTriangle, Ban, CheckCircle2, Loader2, RotateCw } from 'lucide-react';
 import { PedidoSugerido, StatusEnvioPortal } from './types';
-import { portalStatusMeta, decidirAcaoPortal, podeCancelarPorRecusaDefinitiva, mensagemOmieSemProva, conciliacaoOmieConfirmada } from './shared';
+import { portalStatusMeta, decidirAcaoPortal, podeCancelarPorRecusaDefinitiva, envioPreso, MINUTOS_ENVIO_PRESO, mensagemOmieSemProva, conciliacaoOmieConfirmada } from './shared';
 import { CancelarModal } from './CancelarModal';
 import { NaoRecebidoPortal } from './NaoRecebidoPortal';
+import { LiberarEnvioPreso } from './LiberarEnvioPreso';
 import { PortalScreenshot } from './PortalScreenshot';
 import { AVISO_DISPARO_PENDENTE, lerRecompradas, textoRecomprado } from './falha-recomprada';
 
@@ -167,9 +168,10 @@ export function PortalDrawer({
   // reenviar funciona — o pedido não congela o `sku_portal`. Não há coluna com o motivo da recusa
   // (o #2187 propõe `portal_recusa_motivo`), então a tela oferece as DUAS saídas em vez de adivinhar qual serve.
   const podeCancelar = podeEscrever && podeCancelarPorRecusaDefinitiva(pedido);
+  const preso = envioPreso(pedido);
   // Havia uma ação a oferecer neste estado e ela é do master → dizer isso, em vez de sumir com o botão em silêncio.
   const acaoSoDoMaster =
-    !podeEscrever && (acao.kind === 'conciliar' || acao.kind === 'reenviar' || podeCancelarPorRecusaDefinitiva(pedido));
+    !podeEscrever && (preso || acao.kind === 'conciliar' || acao.kind === 'reenviar' || podeCancelarPorRecusaDefinitiva(pedido));
   const protocoloValido = PROTOCOLO_RE.test(conciliarProtocolo.trim());
   const tentativas = pedido.portal_tentativas ?? 0;
   const tentativasColor =
@@ -243,6 +245,17 @@ export function PortalDrawer({
             </Alert>
           )}
 
+          {preso && (
+            <Alert>
+              <AlertTriangle className="h-4 w-4" />
+              <AlertTitle>Envio parado há mais de {MINUTOS_ENVIO_PRESO} minutos</AlertTitle>
+              <AlertDescription>
+                O robô parou no meio e não dá para saber se a fábrica recebeu. Liberar leva o pedido para conferência,
+                sem enviar de novo.
+              </AlertDescription>
+            </Alert>
+          )}
+
           <PortalScreenshot valor={pedido.portal_screenshot_url} ativo={open} />
 
           {pedido.portal_erro && (
@@ -278,6 +291,15 @@ export function PortalDrawer({
               <CheckCircle2 className="w-4 h-4 mr-1" />
               Conciliar manualmente
             </Button>
+          )}
+          {preso && podeEscrever && (
+            <LiberarEnvioPreso
+              pedidoId={pedido.id}
+              onLiberado={() => {
+                invalidate();
+                onOpenChange(false);
+              }}
+            />
           )}
           {/* Só no resultado incerto: se o portal aceitou o pedido, a fábrica recebeu, e cancelar compraria em dobro. */}
           {status === 'indeterminado_requer_conciliacao' && podeEscrever && (
