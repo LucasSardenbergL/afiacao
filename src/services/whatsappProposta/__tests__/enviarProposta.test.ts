@@ -234,6 +234,17 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
     expect(calls.padroes).toEqual(['%LIXA%A275%']); // acha também o que só difere nos espaços
   });
 
+  it('nome com vírgula: a busca alcança o homônimo com quebra de linha, que o envio transforma em vírgula', async () => {
+    const cotacao = cotacaoOk();
+    cotacao.linhas[0].nome = 'DISCO, AZUL';
+    const { sb, calls } = mkSb({ sendRow: { conversation_id: 'conv-9', body_params: ['João', 'x', '2× DISCO, AZUL'] },
+      produtos: [{ omie_codigo_produto: 1, descricao: 'DISCO, AZUL' }, { omie_codigo_produto: 2, descricao: 'DISCO\nAZUL' }] });
+    const r = await registrarJaEnviada({ ...baseParams(sb), cotacao });
+    expect(calls.padroes).toEqual(['%DISCO%AZUL%']);
+    expect(calls.inserts).toHaveLength(0);
+    expect(r.ok && r.orcamentoErro).toContain('não aponta um único produto');
+  });
+
   it('nome parecido, mas diferente, não atrapalha: só a igualdade conta', async () => {
     const { sb } = mkSb({ sendRow: { conversation_id: 'conv-9', body_params: ['João', 'x', '2× LIXA A275'] },
       produtos: [{ omie_codigo_produto: 1, descricao: 'LIXA A275' }, { omie_codigo_produto: 2, descricao: 'LIXA A275 GROSSA' }] });

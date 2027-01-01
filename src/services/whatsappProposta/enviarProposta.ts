@@ -275,9 +275,9 @@ function soItens(texto: string): string {
 
 const TETO_HOMONIMOS = 200; // bateu no teto = pode haver outro igual que não veio: não identifica
 
-/** O envio junta espaços repetidos: "Disco  Azul" e "Disco Azul" chegam iguais ao cliente. Busca larga; quem decide é a igualdade. */
+/** O envio junta espaços repetidos: "Disco  Azul" e "Disco Azul" chegam iguais ao cliente, e quebra de linha vira vírgula. Busca larga; quem decide é a igualdade. */
 function padraoDoNome(nome: string): string {
-  return `%${nome.trim().split(/\s+/).map(p => p.replace(/[\\%_]/g, '\\$&')).join('%')}%`;
+  return `%${nome.trim().split(/[\s,]+/).map(p => p.replace(/[\\%_]/g, '\\$&')).join('%')}%`;
 }
 
 /** A mensagem só guarda nomes: cada um tem de apontar UM produto da conta (inativos contam, o enviado pode ter saído de linha). */
