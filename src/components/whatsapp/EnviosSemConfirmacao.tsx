@@ -4,7 +4,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { assinarEnvios, lerEnvios, removerEnvio, type SituacaoEnvio } from '@/lib/whatsapp/envio-pendente';
 
 const AVISOS: Record<Exclude<SituacaoEnvio, 'enviando'>, string> = {
-  sem_resposta: 'Ainda não sabemos se esta mensagem saiu. Confira por aqui: se já saiu, ela não sai outra vez.',
+  sem_resposta: 'Ainda não sabemos se esta mensagem saiu. Ao conferir: se já saiu, não sai outra vez; se não saiu, é enviada agora.',
   incerto: 'Não há como saber se esta mensagem chegou. Confira com o cliente antes de escrever de novo; este mesmo texto não será reenviado.',
   sem_historico: 'Esta mensagem foi enviada, mas não ficou registrada na conversa. Não envie de novo.',
   nao_enviado: 'Esta mensagem não foi enviada.',
@@ -32,7 +32,7 @@ export function EnviosSemConfirmacao({ conversationId, onRepetir, onEditar, camp
           <div className="whitespace-pre-wrap break-words text-muted-foreground">{e.texto}</div>
           <div className="flex gap-2">
             {e.situacao === 'sem_resposta' && (
-              <Button type="button" variant="outline" size="sm" onClick={() => onRepetir(e.texto)}>Conferir envio</Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => onRepetir(e.texto)}>Conferir ou enviar</Button>
             )}
             {e.situacao === 'nao_enviado' && (
               <Button type="button" variant="outline" size="sm" disabled={!campoVazio}

@@ -112,6 +112,30 @@ describe('useSendWhatsapp: a chave é da intenção de envio', () => {
     expect(lerEnvios()).toMatchObject([{ texto: 'oi', situacao: 'nao_enviado' }]);
   });
 
+  it('pendências ilegíveis não são lista vazia: não envia até conseguir ler, e então usa a mesma chave', async () => {
+    invoke.mockResolvedValue(semRede);
+    await montar()('oi');
+    const real = sessionStorage;
+    vi.stubGlobal('sessionStorage', { getItem: () => { throw new DOMException('x', 'SecurityError'); }, setItem: (k: string, v: string) => real.setItem(k, v) });
+    try {
+      recarregarEnvios();
+      await montar()('oi');
+      expect(invoke).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllGlobals(); }
+    await montar()('oi');
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(new Set(chaves()).size).toBe(1);
+  });
+
+  it('sem onde guardar, a prova de que já saiu não vira "não enviada"', async () => {
+    invoke.mockResolvedValue({ data: { ok: true, persisted: false }, error: null });
+    await montar()('oi');
+    vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => { throw new DOMException('x', 'QuotaExceededError'); } });
+    try { await montar()('oi'); } finally { vi.unstubAllGlobals(); }
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(lerEnvios()).toMatchObject([{ texto: 'oi', situacao: 'sem_historico' }]);
+  });
+
   it('outro usuário na mesma aba não herda a intenção', async () => {
     invoke.mockResolvedValue(semRede);
     await montar()('oi');
@@ -132,7 +156,7 @@ describe('EnviosSemConfirmacao', () => {
     const onRepetir = vi.fn();
     aviso({ onRepetir });
     expect(screen.queryByText('alheia')).toBeNull();
-    expect(botoes()).toEqual(['Conferir envio']);
+    expect(botoes()).toEqual(['Conferir ou enviar']);
     fireEvent.click(screen.getByRole('button'));
     expect(onRepetir.mock.calls).toEqual([['primeira']]);
   });

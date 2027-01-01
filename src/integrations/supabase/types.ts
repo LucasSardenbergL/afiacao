@@ -28849,6 +28849,7 @@ export type Database = {
           solicitado_por: string | null
           status: string
           texto_sha256: string
+          vinculado_a: string | null
           wa_message_id: string | null
         }
         Insert: {
@@ -28861,6 +28862,7 @@ export type Database = {
           solicitado_por?: string | null
           status?: string
           texto_sha256: string
+          vinculado_a?: string | null
           wa_message_id?: string | null
         }
         Update: {
@@ -28873,6 +28875,7 @@ export type Database = {
           solicitado_por?: string | null
           status?: string
           texto_sha256?: string
+          vinculado_a?: string | null
           wa_message_id?: string | null
         }
         Relationships: [
@@ -28881,6 +28884,13 @@ export type Database = {
             columns: ["conversation_id"]
             isOneToOne: false
             referencedRelation: "whatsapp_conversations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "whatsapp_texto_envios_vinculado_a_fkey"
+            columns: ["vinculado_a"]
+            isOneToOne: false
+            referencedRelation: "whatsapp_texto_envios"
             referencedColumns: ["id"]
           },
         ]

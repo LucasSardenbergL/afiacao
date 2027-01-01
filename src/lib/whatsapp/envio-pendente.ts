@@ -33,21 +33,37 @@ function valido(e: unknown): e is EnvioPendente {
     typeof x.texto === 'string' && typeof x.situacao === 'string' && SITUACOES.includes(x.situacao);
 }
 
-function ler(): EnvioPendente[] {
+function interpretar(bruto: string | null): EnvioPendente[] {
   try {
-    const bruto: unknown = JSON.parse(sessionStorage.getItem(CHAVE_STORAGE) ?? '[]');
-    if (!Array.isArray(bruto)) return [];
+    const lista: unknown = JSON.parse(bruto ?? '[]');
+    if (!Array.isArray(lista)) return [];
     // 'enviando' lido do storage é de uma página que já morreu: ninguém vai receber a resposta
-    return bruto.filter(valido).map((e) => (e.situacao === 'enviando' ? { ...e, situacao: 'sem_resposta' } : e));
+    return lista.filter(valido).map((e) => (e.situacao === 'enviando' ? { ...e, situacao: 'sem_resposta' } : e));
   } catch {
     return [];
   }
 }
 
-let envios: EnvioPendente[] = ler();
+let envios: EnvioPendente[] = [];
+let lido = false;
 const ouvintes = new Set<() => void>();
 
+/** `false` = o navegador não deixou ler. Isso não é lista vazia: pode haver envio sem desfecho ali. */
+function carregar(): boolean {
+  if (lido) return true;
+  let bruto: string | null;
+  try {
+    bruto = sessionStorage.getItem(CHAVE_STORAGE);
+  } catch {
+    return false;
+  }
+  lido = true;
+  publicar([...interpretar(bruto), ...envios]);
+  return true;
+}
+
 function salvar(proximos: EnvioPendente[]): boolean {
+  if (!lido) return false; // gravar sem ter lido apagaria as pendências que não vimos
   try {
     sessionStorage.setItem(CHAVE_STORAGE, JSON.stringify(proximos));
     return true;
@@ -60,6 +76,8 @@ function publicar(proximos: EnvioPendente[]) {
   envios = proximos;
   ouvintes.forEach((f) => f());
 }
+
+carregar();
 
 export function assinarEnvios(f: () => void): () => void {
   ouvintes.add(f);
@@ -80,9 +98,11 @@ export function estaEnviando(usuarioId: string, conversationId: string, texto: s
 
 /**
  * Chave da intenção: a que já existe para este texto, ou uma nova se a anterior teve desfecho.
- * `null` = não deu para guardar a chave; sem ela um F5 duplicaria a mensagem, então não se envia.
+ * `null` = não deu para ler as pendências ou guardar a chave nova; um F5 duplicaria a mensagem, então não se envia.
+ * Retomar não exige regravar: a chave já está guardada desde a criação.
  */
 export function iniciarEnvio(usuarioId: string, conversationId: string, texto: string): string | null {
+  if (!carregar()) return null;
   const ja = achar(usuarioId, conversationId, texto);
   if (ja && ja.situacao !== 'nao_enviado' && ja.situacao !== 'sem_historico') {
     if (ja.situacao !== 'enviando') marcarEnvio(ja.chave, 'enviando');
@@ -96,11 +116,12 @@ export function iniciarEnvio(usuarioId: string, conversationId: string, texto: s
   return chave;
 }
 
-/** Guarda um texto que nem chegou a ser enviado (sem chave gravável). */
+/** Guarda um texto que nem chegou a ser enviado. Nunca por cima de um aviso que prova (ou não sabe) que ele já saiu. */
 export function guardarNaoEnviado(usuarioId: string, conversationId: string, texto: string): void {
-  const outros = envios.filter((e) => e !== achar(usuarioId, conversationId, texto));
+  const ja = achar(usuarioId, conversationId, texto);
+  if (ja && ja.situacao !== 'nao_enviado') return;
   const proximos: EnvioPendente[] = [
-    ...outros, { chave: crypto.randomUUID(), usuarioId, conversationId, texto, situacao: 'nao_enviado' },
+    ...envios.filter((e) => e !== ja), { chave: crypto.randomUUID(), usuarioId, conversationId, texto, situacao: 'nao_enviado' },
   ];
   salvar(proximos);
   publicar(proximos);
@@ -120,5 +141,7 @@ export function removerEnvio(chave: string): void {
 
 /** Só para testes: relê o storage como uma página recém-aberta. */
 export function recarregarEnvios(): void {
-  publicar(ler());
+  envios = [];
+  lido = false;
+  if (!carregar()) publicar([]);
 }
