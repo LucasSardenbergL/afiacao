@@ -285,6 +285,8 @@ describe('nomeParaSaudacao — como a mensagem chama o cliente', () => {
     ['VIDRAÇARIA ÂMBAR', 'Vidraçaria Âmbar'],
     ['OFICINA CPF INDUSTRIAL', 'Oficina CPF Industrial'], // rótulo sem documento faz parte do nome
     ['OFICINA 262', 'Oficina 262'],
+    ['MARCENARIA2026', 'MARCENARIA2026'], // 14 posições, mas não é documento
+    ['OFICINA INOX 24 HORAS', 'Oficina Inox 24 Horas'],
   ])('%s → %s', (cadastro, esperado) => expect(nomeParaSaudacao(cadastro)).toBe(esperado));
 
   it.each([
@@ -306,6 +308,13 @@ describe('nomeParaSaudacao — como a mensagem chama o cliente', () => {
     ['OFICINA 00.000.000/0001-00 EXEMPLO', 'Oficina Exemplo'],
     ['OFICINA 00.000.000 / 0001 - 00', 'Oficina'],
     ['OFICINA 000.000.000 - 00', 'Oficina'],
+    ['OFICINA CNPJ 12.ABC.345/01DE-35', 'Oficina'], // CNPJ alfanumérico: exemplo público da Receita
+    ['OFICINA 12.ABC.345/01DE-35 EXEMPLO', 'Oficina Exemplo'],
+    ['OFICINA CNPJ: 12ABC34501DE35', 'Oficina'],
+    ['OFICINA 12ABC34501DE35', 'Oficina'],
+    ['OFICINA CPF XXX.000.000-XX', 'Oficina'],
+    ['OFICINA 262 000.***.***-00', 'Oficina 262'],
+    ['OFICINA 262 XXX.000.000-XX', 'Oficina 262'],
     ['OFICINA 262 000.000.000-00', 'Oficina 262'], // o número do nome fica
     ['OFICINA 262 00000000000', 'Oficina 262'],
     ['OFICINA 262 00.000.000/0001-00', 'Oficina 262'],
