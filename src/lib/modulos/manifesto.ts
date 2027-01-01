@@ -997,6 +997,7 @@ export const MODULOS: ModuloApp[] = [
       "src/contexts/__tests__/WebRTCCallContext.fase43.test.tsx",
       "src/contexts/__tests__/WebRTCCallContext.fase5.test.tsx",
       "src/contexts/__tests__/WebRTCCallContext.turn.test.tsx",
+      "src/pages/__tests__/WhatsappInbox.conversa-fora-da-lista.test.tsx",
       "src/pages/__tests__/WhatsappInbox.sla-leitura-falhou.test.tsx",
       "src/contexts/__tests__/webrtc-context-split.test.ts",
       "src/contexts/__tests__/ConditionalWebRTCProvider.congelamento.test.tsx",

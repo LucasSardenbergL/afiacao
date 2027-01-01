@@ -35,6 +35,8 @@ rm -f "$T1" "$T2"
 MIGV="$REPO_ROOT/supabase/migrations/20261231220000_whatsapp_envio_veto.sql"
 MIGT="$REPO_ROOT/supabase/migrations/20270101180000_whatsapp_texto_reserva.sql"
 P -q -1 -f "$MIGV" > "$SAB/veto.log" 2>&1 || { bad "A0c a migration do veto não aplicou"; exit 1; }
+P -q -1 -f "$REPO_ROOT/supabase/migrations/20261224190000_whatsapp_linha_dividida.sql" > "$SAB/linha.log" 2>&1 \
+  || { bad "A0d a migration da conversa dividida não aplicou: $(grep -m3 -E 'ERROR|FALHOU' "$SAB/linha.log")"; exit 1; }
 RES="public.whatsapp_texto_reservar(uuid,uuid,text,uuid)"; FIN="public.whatsapp_texto_finalizar(uuid,text,text,text)"; VET="public.whatsapp_texto_veto(uuid,text)"
 corpos() { q "SELECT string_agg(md5(prosrc), ',' ORDER BY proname) FROM pg_proc WHERE proname LIKE 'whatsapp\_texto\_%'"; }
 UA=aaaaaaaa-0000-4000-8000-000000000001; UB=aaaaaaaa-0000-4000-8000-000000000002; UC=aaaaaaaa-0000-4000-8000-000000000003

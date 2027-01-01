@@ -11,6 +11,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
 
 vi.mock('@/queries/useWhatsappInbox', () => ({
   useWhatsappConversations: () => ({ data: [], isLoading: false, isError: false }),
+  useWhatsappConversa: () => ({ data: undefined, isLoading: false, isError: false }),
   useWhatsappThread: () => ({ data: [], isLoading: false, isError: false }),
   useLoadOlderWhatsappMessages: () => ({ loadOlder: vi.fn(), isLoadingOlder: false, exhausted: true }),
 }));
