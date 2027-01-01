@@ -16,7 +16,10 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 export const respostaSonda = criarRespostaSonda("whatsapp-send");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.1-parar-vale-texto-livre";
+// v1.2 (2026-12-31, revisão retroativa do Codex) — PARAR recebido e ainda não registrado (pendência do inbound) também
+// barra: whatsapp_envio_veto (migration 20261231220000) colado no POST ⇒ 409 parada_pendente; não conferido ⇒ 500.
+// Sem a migration, a edge não envia nada.
+export const VERSAO = "v1.2-parar-pendente-barra";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

@@ -1,7 +1,7 @@
 // Edge: whatsapp-send-template — envio de template HSM (fora da janela de 24h).
 // Regras: (1) só staff/service_role (cron 403 — o motor de rota entra via service_role e a reserva exige
 // a vaga dele: proposta sem autor humano só sai consumindo a vaga viva — migration 20261213120000);
-// (2) opt_out NUNCA recebe template (LGPD); (3) reserva ATÔMICA no banco ANTES do POST
+// (2) opt_out NUNCA recebe template (LGPD), conferido antes da reserva, nela e de novo colado no POST; (3) reserva ATÔMICA no banco ANTES do POST
 // (whatsapp_template_reservar): idempotência pela dedupe_key, retry só de recusa provada (4xx),
 // teto diário. Resultado incerto (rede, 5xx) nunca reenvia sozinho.
 // Espelhos de src/lib/whatsapp/template-payload.ts e inbound.ts (Deno não importa do src/).
@@ -12,6 +12,7 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 // A MESMA chave da conversa do inbound (espelho TS de public.whatsapp_chave_telefone; cópia byte a byte de
 // src/lib/whatsapp/inbound.ts, vigiada por whatsapp-nucleo.parity.test.ts).
 import { waCandidatosChave, waChaveTelefone } from "../_shared/wa-inbound.ts";
+import { conferirVetoParar, PRAZO_VETO_MS } from "../_shared/whatsapp-veto-parar.ts";
 import { clienteDoTelefone } from "./vinculo.ts";
 import { diaDaAutorizacao, viradaAntesDoPost } from "./virada.ts";
 
@@ -25,7 +26,8 @@ const json = (body: unknown, status = 200) =>
 
 // Falha nossa ANTES de chamar a reserva: 500 com `nada_reservado`, a PROVA de que nada foi reservado nem postado. Sem
 // a marca, o motor lê 5xx como "talvez saiu" (cliente fora da cadência por 14 dias) e o status-pedido desiste do aviso.
-// NUNCA use depois de chamar whatsapp_template_reservar: com a resposta perdida, a reserva pode ter sido gravada.
+// NUNCA use depois de chamar whatsapp_template_reservar (com a resposta perdida, a reserva pode ter sido gravada). A única
+// exceção é o veto não conferido, e só com a liberação DESTA tentativa confirmada no banco: a reserva não existe mais.
 const falhaAntesDaReserva = (error: string, detail?: string) =>
   json({ error, nada_reservado: true, ...(detail === undefined ? {} : { detail }) }, 500);
 
@@ -208,6 +210,19 @@ Deno.serve(async (req) => {
   // transação só, idempotência pela dedupe_key + retry só de recusa PROVADA (compare-and-set em
   // 'failed' com retry_seguro) + teto diário. Antes eram 3 idas separadas, e dois retries
   // concorrentes postavam o mesmo template pago DUAS vezes. Uma reserva autoriza UM POST.
+  // Sondagem do veto ANTES de reservar: com o banco sem responder a ele (ou a migration não aplicada), cada reserva seria
+  // desfeita gastando 1 unidade do teto diário. O opt_out recusa já aqui, porque a reserva olha o aceite primeiro e diria
+  // "falta de aceite"; os outros vetos ficam com ela, que tem o motivo certo.
+  const sondagem = await conferirVetoParar(
+    supabase.rpc("whatsapp_envio_veto", { p_conversa: conv.id }).abortSignal(AbortSignal.timeout(PRAZO_VETO_MS)),
+  );
+  if (sondagem.decisao === "nao_conferido") {
+    console.error("[whatsapp-send-template] PARAR não conferido, nada reservado", sondagem.erro);
+    return falhaAntesDaReserva("falha ao conferir PARAR");
+  }
+  if (sondagem.decisao === "vetado" && sondagem.motivo === "opt_out") {
+    return json({ error: "opt_out", detail: "cliente pediu PARAR" }, 409);
+  }
   // Dia de SP ANTES da reserva: se virar até o POST, a proposta de ontem não sai hoje (virada.ts).
   const diaAutorizado = diaDaAutorizacao(origem);
   const { data: resv, error: resvErr } = await supabase.rpc("whatsapp_template_reservar", {
@@ -265,28 +280,63 @@ Deno.serve(async (req) => {
 
   // As duas finalizações falharam, mas a 1ª pode ter GRAVADO e só a resposta se perdido: relê a linha antes de dizer
   // que ficou presa. Outro token = outra tentativa já a reivindicou, o que só acontece com linha liberada.
-  const jaLiberada = async (): Promise<boolean> => {
+  const jaLiberada = async (): Promise<"por_esta" | "por_outra" | null> => {
     const { data, error } = await supabase.from("whatsapp_template_sends")
       .select("status, retry_seguro, tentativa_id").eq("id", sendId).maybeSingle();
-    if (error || !data) return false;
+    if (error || !data) return null;
     const l = data as { status: string; retry_seguro: boolean | null; tentativa_id: string | null };
-    return (l.tentativa_id !== null && l.tentativa_id !== token) || (l.status === "failed" && l.retry_seguro === true);
+    if (l.tentativa_id !== null && l.tentativa_id !== token) return "por_outra";
+    return l.status === "failed" && l.retry_seguro === true ? "por_esta" : null;
   };
 
-  // A reserva reconferiu o dia DENTRO da transação, mas a resposta pode chegar depois da meia-noite de SP.
-  // Nada foi postado: recusa PROVADA (retry_seguro). O motor lê `vaga_recusada` como "nada saiu".
-  if (viradaAntesDoPost(diaAutorizado)) {
+  // Desistência entre a reserva e o POST. Nada foi postado: recusa PROVADA (retry_seguro). O motor lê `vaga_recusada`
+  // como "nada saiu".
+  const recusarSemPostar = async (motivo: string, causa: string, detail?: string): Promise<Response> => {
     // Linha que segue 'queued' não se solta sozinha: ESTA proposta (dedupe_key) fica em `duplicate/queued` até alguém
     // liberar, outras ao cliente são recusadas por 24h (proposta_incerta_em_voo) e o motor a conta na cadência. Tenta
     // liberar 2× (é compare-and-set, repetir não faz mal). Se não confirmar, continua recusa PROVADA — nada saiu —, mas quem
     // chama fica sabendo que a reserva pode ter ficado presa. A unidade do teto diário já foi gasta e não volta.
-    const naoEnviado = { status: "failed", retry_seguro: true, erro: "nao_enviado: virada do dia SP entre a reserva e o POST" };
-    const liberada = await finalizar(naoEnviado) || await finalizar(naoEnviado) || await jaLiberada();
-    if (!liberada) console.error("[whatsapp-send-template] reserva presa em 'queued' sem POST (virada do dia)", sendId);
-    return json({ error: "vaga_recusada", motivo: "data_divergente", reserva_liberada: liberada,
-      detail: liberada
-        ? "o dia virou durante o envio — nada foi enviado; recote para a rota de hoje"
-        : "o dia virou durante o envio — nada foi enviado, mas a reserva ficou presa: avise a gestão, porque esta proposta não pode ser reenviada até alguém liberar, e outras a este cliente são recusadas por pelo menos 24 h" }, 409);
+    const naoEnviado = { status: "failed", retry_seguro: true, erro: `nao_enviado: ${causa} entre a reserva e o POST` };
+    const soltou = await finalizar(naoEnviado) || await finalizar(naoEnviado) ? "por_esta" : await jaLiberada();
+    const liberada = soltou !== null;
+    if (!liberada) console.error(`[whatsapp-send-template] reserva presa em 'queued' sem POST (${causa})`, sendId);
+    // Respostas que os três chamadores (motor, aviso de pedido e tela) já tratam certo: não conferido = falha nossa,
+    // repetível, que para o motor se virar sequência; opt_out = o motivo próprio. Só com a reserva desfeita por ESTA
+    // tentativa: presa, ou tomada por outra (que pode ter enviado), segue como vaga_recusada.
+    if (soltou === "por_esta" && motivo === "parar_nao_conferido") return falhaAntesDaReserva("falha ao conferir PARAR");
+    if (soltou === "por_esta" && motivo === "opt_out") {
+      return json({ error: "opt_out", motivo, reserva_liberada: true, detail: "cliente pediu PARAR" }, 409);
+    }
+    const detalhe = liberada
+      ? detail
+      : `${causa} durante o envio — nada foi enviado, mas a reserva ficou presa: avise a gestão, porque esta mensagem não pode ser reenviada até alguém liberar, e outras propostas a este cliente são recusadas por pelo menos 24 h`;
+    return json({ error: "vaga_recusada", motivo, reserva_liberada: liberada,
+      ...(detalhe === undefined ? {} : { detail: detalhe }) }, 409);
+  };
+
+  // PARAR que chegou DEPOIS da reserva: o banco reaplica a esta linha os vetos da própria reserva (opt_out, pendência do
+  // inbound, aceite). Reduz a janela, não a zera: um PARAR confirmado depois da foto desta consulta ainda cruza com o POST.
+  const veto = await conferirVetoParar(
+    supabase.rpc("whatsapp_envio_veto", { p_conversa: conv.id, p_envio: sendId }).abortSignal(AbortSignal.timeout(PRAZO_VETO_MS)),
+  );
+  if (veto.decisao === "nao_conferido") {
+    console.error("[whatsapp-send-template] PARAR não conferido, nada enviado", sendId, veto.erro);
+    return await recusarSemPostar("parar_nao_conferido", "PARAR não conferido",
+      "não deu para conferir se o cliente pediu PARAR — nada foi enviado; tente de novo em instantes");
+  }
+  if (veto.decisao === "vetado") {
+    // A reserva tinha o aceite e ele deixou de valer agora: o texto da tela ("registre a autorização") mandaria registrar
+    // o aceite de quem pode ter acabado de pedir PARAR. Os outros motivos já têm o texto certo na tela.
+    return await recusarSemPostar(veto.motivo, veto.motivo, veto.motivo.startsWith("sem_consentimento")
+      ? "a autorização do cliente deixou de valer durante o envio — ele pode ter pedido PARAR; nada foi enviado. Confira com ele antes de registrar outra"
+      : undefined);
+  }
+
+  // A reserva reconferiu o dia DENTRO da transação, mas a resposta (dela ou do veto) pode chegar depois da meia-noite
+  // de SP. Conferência local, sem IO: fica por último.
+  if (viradaAntesDoPost(diaAutorizado)) {
+    return await recusarSemPostar("data_divergente", "virada do dia SP",
+      "o dia virou durante o envio — nada foi enviado; recote para a rota de hoje");
   }
   const to = conv.e164.replace(/\D/g, "");
   const payload = buildTemplatePayload({ to, templateName: t.nome, languageCode: t.idioma, bodyParams: paramsEnviados });

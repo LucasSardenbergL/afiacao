@@ -111,7 +111,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "visit-score-recalc-client": "8c418006f8e3b905c3f5c1bb3b59920d3aac95f86d458b37b6868e101c6391a2",
   "whatsapp-disparo-rota": "bec7fc14c386ef55ed41c765f2f0193c12a645b5e0620ecc671d820f0d255175",
   "whatsapp-inbound": "23d576952eb2c6381e9ae228b48499c66485f36d50e85e9d02443e79383927e7",
-  "whatsapp-send": "b2778616a9f2e44f4bc582d53fc3e554bf05c9d55cde6d3d61143f0c0821c161",
-  "whatsapp-send-template": "a888f400d1952e7d9ffafd364d62d834c8a01825d119e27a8cb895e318033ea3",
+  "whatsapp-send": "c3bd3d2615a4bd0cc13631d7d50e38a38b1477490984712b4074d7c8767ddaed",
+  "whatsapp-send-template": "12a903a4ac1c4f85ebef2bf3d76045f613ed1bb0a51d1eaf9035a4f6b9de6ffa",
   "whatsapp-status-pedido": "7369690681c93830ec14c2c5f07f089b4f85088ea0eca00a54496fd972e17a6f",
 };
