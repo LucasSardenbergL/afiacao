@@ -277,7 +277,17 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Registrar orçamento' })); });
     expect(registrarJaEnviada).toHaveBeenCalledTimes(1);
     expect(enviarProposta).toHaveBeenCalledTimes(1); // só o primeiro envio
-    expect((screen.getByRole('button', { name: 'Enviada' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('status').textContent).toContain('o orçamento dela está registrado');
+    expect(screen.queryByText(/Entrega de amanhã \(22\/12\)/)).toBeNull();
+  });
+
+  it('já havia sido enviada e registrada por outra aba ⇒ esta cotação sai da tela', async () => {
+    enviarProposta.mockResolvedValue({ ok: true, conversationId: 'cv', jaEnviada: true, orcamentoId: 'de-outra-aba', orcamentoErro: null });
+    const botao = await cotarNaVespera();
+    await act(async () => { fireEvent.click(botao); });
+    expect(screen.getByRole('status').textContent).toContain('já foi enviada');
+    expect(screen.queryByText(/Entrega de amanhã \(22\/12\)/)).toBeNull();
+    expect((screen.getByRole('button', COTAR) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('já havia sido enviada por outra aba, com outra lista ⇒ não diz "registro conferido"', async () => {

@@ -273,13 +273,21 @@ function soItens(texto: string): string {
   return sanitizeTemplateParam(texto).replace(/; sugest(?:ão|ões): .*$/, '');
 }
 
+const TETO_HOMONIMOS = 200; // bateu no teto = pode haver outro igual que não veio: não identifica
+
+/** O envio junta espaços repetidos: "Disco  Azul" e "Disco Azul" chegam iguais ao cliente. Busca larga; quem decide é a igualdade. */
+function padraoDoNome(nome: string): string {
+  return `%${nome.trim().split(/\s+/).map(p => p.replace(/[\\%_]/g, '\\$&')).join('%')}%`;
+}
+
 /** A mensagem só guarda nomes: cada um tem de apontar UM produto da conta (inativos contam, o enviado pode ter saído de linha). */
 async function nomesIdentificam({ supabase, account, cotacao }: EnviarPropostaParams): Promise<boolean> {
   const achados = await Promise.all(cotacao.linhas.map(async (l) => {
     const { data, error } = await supabase.from('omie_products')
-      .select('omie_codigo_produto').eq('account', account).eq('descricao', l.nome).limit(2);
+      .select('omie_codigo_produto, descricao').eq('account', account).ilike('descricao', padraoDoNome(l.nome)).limit(TETO_HOMONIMOS);
     if (error) throw new Error(error.message);
-    return data.length === 1 && data[0].omie_codigo_produto === l.omie_codigo_produto;
+    const iguais = data.filter(p => sanitizeTemplateParam(p.descricao) === sanitizeTemplateParam(l.nome));
+    return data.length < TETO_HOMONIMOS && iguais.length === 1 && iguais[0].omie_codigo_produto === l.omie_codigo_produto;
   }));
   return achados.every(Boolean);
 }
@@ -306,17 +314,17 @@ export async function registrarJaEnviada(params: EnviarPropostaParams): Promise<
     if (!send || !conversationId) return { id: null, erro: null };
     const existente = await orcamentoDaProposta(params.supabase, dedupeKey);
     if (existente) return { id: existente, erro: null };
-    // o telefone pode ter mudado de dono, ou o cliente de telefone, depois do envio: o elo não pode ligar A à conversa de B
-    const { data: conv, error: convErro } = await params.supabase.from('whatsapp_conversations')
-      .select('customer_user_id').eq('id', conversationId).maybeSingle();
-    if (convErro) throw new Error(convErro.message);
-    if (conv?.customer_user_id !== params.customerUserId || waChaveTelefone(send.phone_e164) !== waChaveTelefone(params.phoneE164)) {
-      return { id: null, erro: 'a conversa ou o telefone deste cliente mudou depois do envio — avise a gestão para registrar o orçamento' };
-    }
     const recebidos = Array.isArray(send.body_params) ? send.body_params[ITENS] : null;
     if (typeof recebidos === 'string' && soItens(recebidos) === soItens(itensDesta)) {
       if (!await nomesIdentificam(params)) {
-        return { id: null, erro: 'há mais de um produto com o mesmo nome na lista — registre o orçamento à mão' };
+        return { id: null, erro: 'o nome enviado não aponta um único produto do catálogo de hoje — registre o orçamento à mão' };
+      }
+      // o telefone pode ter mudado de dono, ou o cliente de telefone, depois do envio: o elo não pode ligar A à conversa de B
+      const { data: conv, error: convErro } = await params.supabase.from('whatsapp_conversations')
+        .select('customer_user_id').eq('id', conversationId).maybeSingle();
+      if (convErro) throw new Error(convErro.message);
+      if (conv?.customer_user_id !== params.customerUserId || waChaveTelefone(send.phone_e164) !== waChaveTelefone(params.phoneE164)) {
+        return { id: null, erro: 'a conversa ou o telefone deste cliente mudou depois do envio — avise a gestão para registrar o orçamento' };
       }
       return garantirOrcamento(params, conversationId, dedupeKey, { posRetry: true });
     }

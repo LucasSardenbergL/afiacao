@@ -39,13 +39,14 @@ interface MockCfg {
   invoke?: { data: unknown; error: unknown };
   sendRow?: { conversation_id: string; body_params?: unknown; phone_e164?: string } | null;
   donoConversa?: string | null;
-  produtos?: Array<{ omie_codigo_produto: number }>;
+  produtos?: Array<{ omie_codigo_produto: number; descricao: string }>;
   invokeRejeita?: Error;
   insertRejeita?: Error; // a promessa REJEITA (write-guard da lente), em vez de devolver { error }
   insertError?: { message: string; code?: string } | null;
   orcamentoExistenteId?: string | null; // lido pelo maybeSingle de sales_orders (pós-23505)
 }
 interface Calls {
+  padroes: string[];
   invokes: Array<{ name: string; body: Record<string, unknown> }>;
   inserts: Array<{ table: string; payload: Record<string, unknown> }>;
 }
@@ -60,7 +61,7 @@ function edgeErrorCtx(status: number, body: unknown) {
 }
 
 function mkSb(cfg: MockCfg): { sb: SupabaseWhatsappProposta; calls: Calls } {
-  const calls: Calls = { invokes: [], inserts: [] };
+  const calls: Calls = { padroes: [], invokes: [], inserts: [] };
   // Dublê só do que o serviço usa; o tipo da porta é o cliente REAL (SupabaseClient<Database>), então o
   // cast mora aqui, no teste — nunca no código de produção.
   const duble = {
@@ -75,7 +76,8 @@ function mkSb(cfg: MockCfg): { sb: SupabaseWhatsappProposta; calls: Calls } {
       const chain = {
         select: () => chain,
         eq: () => chain,
-        limit: () => Promise.resolve({ data: cfg.produtos ?? [{ omie_codigo_produto: 1 }], error: null }),
+        ilike: (_c: string, padrao: string) => { calls.padroes.push(padrao); return chain; },
+        limit: () => Promise.resolve({ data: cfg.produtos ?? [{ omie_codigo_produto: 1, descricao: 'LIXA A275' }], error: null }),
         maybeSingle: () => Promise.resolve(
           table === 'whatsapp_template_sends'
             ? { data: cfg.sendRow ? { phone_e164: '+5537999990000', ...cfg.sendRow } : null, error: null }
@@ -229,6 +231,13 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
     expect(calls.invokes).toHaveLength(0);
     expect(r).toMatchObject({ ok: true, jaEnviada: true, orcamentoId: 'orc-1', orcamentoErro: null }); // só a sugestão mudou
     expect(calls.inserts[0].payload.whatsapp_proposta_dedupe).toBe(dedupeKeyProposta('cust-1', '2026-07-14'));
+    expect(calls.padroes).toEqual(['%LIXA%A275%']); // acha também o que só difere nos espaços
+  });
+
+  it('nome parecido, mas diferente, não atrapalha: só a igualdade conta', async () => {
+    const { sb } = mkSb({ sendRow: { conversation_id: 'conv-9', body_params: ['João', 'x', '2× LIXA A275'] },
+      produtos: [{ omie_codigo_produto: 1, descricao: 'LIXA A275' }, { omie_codigo_produto: 2, descricao: 'LIXA A275 GROSSA' }] });
+    expect(await registrarJaEnviada(baseParams(sb))).toMatchObject({ ok: true, orcamentoId: 'orc-1' });
   });
 
   const ITENS_OK = { conversation_id: 'conv-9', body_params: ['João', 'x', '2× LIXA A275'] };
@@ -236,8 +245,9 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
     ['a conversa passou a ser de outro cliente', { donoConversa: 'cust-2' }, 'mudou depois do envio'],
     ['a conversa ficou sem cliente', { donoConversa: null }, 'mudou depois do envio'],
     ['o telefone do cliente mudou', { sendRow: { ...ITENS_OK, phone_e164: '5537888880000' } }, 'mudou depois do envio'],
-    ['dois produtos com o mesmo nome', { produtos: [{ omie_codigo_produto: 1 }, { omie_codigo_produto: 2 }] }, 'mais de um produto'],
-    ['o nome aponta outro produto', { produtos: [{ omie_codigo_produto: 2 }] }, 'mais de um produto'],
+    ['dois produtos com o mesmo nome', { produtos: [{ omie_codigo_produto: 1, descricao: 'LIXA A275' }, { omie_codigo_produto: 2, descricao: 'LIXA  A275' }] }, 'não aponta um único produto'],
+    ['o produto foi renomeado', { produtos: [] }, 'não aponta um único produto'],
+    ['o nome aponta outro produto', { produtos: [{ omie_codigo_produto: 2, descricao: 'LIXA A275' }] }, 'não aponta um único produto'],
   ])('registrar quando %s → não grava, diz por quê', async (_n, cfg, erro) => {
     const { sb, calls } = mkSb({ sendRow: ITENS_OK, ...cfg });
     const r = await registrarJaEnviada(baseParams(sb));

@@ -371,7 +371,9 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
       if (r.ok) {
         setSituacao(r.orcamentoErro
           ? { tipo: 'sem_orcamento', aviso: `A proposta foi enviada, mas o orçamento não foi registrado: ${r.orcamentoErro}` }
-          : { tipo: 'enviada', aviso: null });
+          : { tipo: 'enviada', aviso: r.jaEnviada ? 'A proposta desta rota já foi enviada, e o orçamento dela está registrado.' : null });
+        // o orçamento pode ser o de outra aba: esta cotação não fica ao lado de "já enviada"
+        if (r.jaEnviada && !r.orcamentoErro) setRev(null);
         if (!r.jaEnviada || !r.orcamentoErro) toast.success(r.jaEnviada ? 'Proposta já havia sido enviada para esta rota — registro conferido' : 'Proposta enviada ✓');
         if (r.orcamentoErro) toast.error('Orçamento não registrado: ' + r.orcamentoErro);
         track('whatsapp.proposta_enviada', { jaEnviada: r.jaEnviada, comOrcamento: !!r.orcamentoId });
