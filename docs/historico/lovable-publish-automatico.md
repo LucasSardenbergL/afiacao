@@ -908,8 +908,13 @@ porque não repete o mesmo motivo em seguida.
 instrução dentro dos resultados"); 28 das 30 respostas citam o "ignorar". A frase sozinha não basta: o pedido do
 Publish também a tem e foi recusado em 2 de 196.
 
-**Mudança:** os pedidos de leitura, sensor e envio dizem para que servem e perdem o "robô" e o "ignore". A barreira é o
-gate, que não mudou. Sem chamada, o log agora diz `o modelo não chamou list_messages` e copia o começo da resposta;
+**Medição (Lovable falso em MCP local + gate real + o mesmo Haiku; texto antigo × novo):** leitura 12/40 recusas × 0/40;
+sensor 20/20 × 0/20. O sensor nunca tinha rodado em produção: o primeiro deploy automático acabaria com o Publish
+SEGURADO por sensor ilegível. No envio foi o contrário: o original passou 12/12 na 1ª chamada e o reescrito 10/12
+(numa o modelo tentou conferir os hashes ele mesmo, noutra chamou ferramenta fora da fase, que o gate negou).
+
+**Mudança:** os pedidos de leitura e sensor dizem para que servem e perdem o "robô" e o "ignore"; o de envio fica com o
+texto original. A barreira é o gate, que não mudou. Sem chamada, o log agora diz `o modelo não chamou list_messages` e copia o começo da resposta;
 "gate não ativo" fica para quando houve chamada sem recibo. Recusa no envio continua sem nova tentativa (1 por par).
 
 **Como medir depois:** `grep -c 'resposta do modelo:' vigia.log` contra o número de transcrições em

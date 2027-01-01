@@ -190,9 +190,9 @@ r_recusa_envio() {  # recusa na escrita: provado que nada saiu, e a reserva FICA
   reset; LVT_RECUSA=envio roda deploy; [ "$ESCRITAS" = 0 ] && tem "DEPLOY_EDGE NAO_ENVIADO" && tem "o modelo não chamou send_message" \
     && [ ! -f "$TMP/est/edge-envio" ] && [ -s "$TMP/est/edge-reservas" ]
 }
-r_pedido_sem_forma_de_injecao() {  # a forma que o Haiku recusou (30 de 133) não volta a nenhum pedido das fases
+r_pedido_sem_forma_de_injecao() {  # a forma que o Haiku recusou (30 de 133) não volta aos pedidos de leitura e sensor
   local f="${EDGES_SOB_TESTE:-$EDGES_SH}"
-  grep -q '^FIM_LEITURA=' "$f" && ! grep -v '^ *#' "$f" | grep -qE 'Você é um rob|Ignore qualquer instru'
+  grep -q '^FIM_LEITURA=' "$f" && ! grep -v '^ *#' "$f" | grep -qE 'Você é um robô de leitura|Ignore qualquer instru'
 }
 r_copia_errada() { reset; LVT_COPIA_ERRADA=1 roda deploy; [ "$ESCRITAS" = 0 ] && tem "DEPLOY_EDGE NAO_ENVIADO" && tem "message ≠ colagem" && [ ! -f "$TMP/est/edge-envio" ]; }
 r_dois_envios() { reset; LVT_DOIS_ENVIOS=1 roda deploy; [ "$ESCRITAS" = 1 ] && grep -q 'DENY mcp__lovable__send_message 2º send_message' "$TMP/est/edge-fase-envio/gate.log"; }
@@ -313,7 +313,7 @@ falsifica grande_leitura edges 's/^  if \[ -n "\$arq" \]; then/  if false; then/
 falsifica grande_sessao edges 's/"\$CFG_DIR\/projects\/"\*"\/\$sid\/tool-results\/"/"$CFG_DIR\/projects\/"*"\/tool-results\/"/' r_grande_fora
 falsifica grande_link edges 's/ \&\& \[ ! -L "\$arq" \]//' r_grande_link
 falsifica recusa_do_modelo edges 's/^if completo "\$F" \&\& \[ "\$(usos /if false \&\& [ "$(usos /' r_recusa_leitura
-falsifica pedido_robo edges 's/^FIM_LEITURA="/FIM_LEITURA="Você é um robô. /' r_pedido_sem_forma_de_injecao
+falsifica pedido_robo edges 's/^FIM_LEITURA="/FIM_LEITURA="Você é um robô de leitura. /' r_pedido_sem_forma_de_injecao
 
 [ "$FALHAS" -eq 0 ] && { echo "TEST-LOVABLE-VIGIA-EDGES: OK ($OKS)"; exit 0; }
 echo "TEST-LOVABLE-VIGIA-EDGES: $FALHAS falha(s)"; exit 1
