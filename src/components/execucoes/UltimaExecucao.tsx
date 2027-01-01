@@ -25,11 +25,12 @@ export function UltimaExecucao({
   /** Nome do carimbo no lugar de "Última execução" (ex.: "Última sincronização manual"), quando a tela tem vários. */
   titulo?: string;
 }) {
-  const { data: execucao, isLoading, isError } = useUltimaExecucao(acao);
+  const { data: execucao, isLoading } = useUltimaExecucao(acao);
   if (isLoading) return null;
 
-  // Com título, a leitura que falhou diz "sem leitura" — "nunca" afirmaria uma ausência que ninguém leu.
-  const { texto, tom } = titulo && isError && execucao === undefined
+  // `undefined` = ninguém leu (falhou, ou a busca está pausada sem rede, que não é isLoading nem isError); `null` = leu
+  // e não há. Com título, o primeiro diz "sem leitura": "nunca" afirmaria uma ausência que ninguém leu.
+  const { texto, tom } = titulo && execucao === undefined
     ? { texto: `${titulo}: sem leitura`, tom: 'erro' as const }
     : rotuloUltimaExecucao(execucao ?? null, new Date(), titulo);
   const conteudo = (

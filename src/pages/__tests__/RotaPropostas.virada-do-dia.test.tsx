@@ -14,13 +14,19 @@ const VESPERA = new Date('2026-12-22T02:58:00Z'); // 21/12 23:58 em SP
 const VIROU = new Date('2026-12-22T03:02:00Z'); // 22/12 00:02 em SP
 
 const enviarProposta = vi.hoisted(() => vi.fn());
+const registrarJaEnviada = vi.hoisted(() => vi.fn());
+const lente = vi.hoisted(() => ({ ativa: false }));
 const diasPedidos = vi.hoisted(() => [] as string[]);
 const warning = vi.hoisted(() => vi.fn());
 const erro = vi.hoisted(() => vi.fn());
+const sucesso = vi.hoisted(() => vi.fn());
 
 const envios = vi.hoisted(() => ({ data: [] as unknown[] | null, error: null as unknown }));
 
 const agenda = vi.hoisted(() => ({ semEntregaAmanha: false }));
+const orcamento = vi.hoisted(() => ({ data: null as unknown, error: null as unknown }));
+const compra = vi.hoisted(() => ({ quantity: 2 }));
+const cotacaoRpc = vi.hoisted(() => ({ preco: 10, espera: null as Promise<void> | null, erro: null as unknown }));
 const feriado = vi.hoisted(() => ({ data: null as unknown, error: null as unknown }));
 
 const CORPO = 'Olá, {{1}}! Entrega de {{2}}: {{3}}.';
@@ -38,7 +44,7 @@ function resposta(table: string): unknown {
   }
   if (table === 'order_items') {
     return {
-      data: ['p1', 'p2'].map((pedido) => ({ omie_codigo_produto: 111, quantity: 2, unit_price: 10, sales_order_id: pedido })),
+      data: ['p1', 'p2'].map((pedido) => ({ omie_codigo_produto: 111, quantity: compra.quantity, unit_price: 10, sales_order_id: pedido })),
       error: null,
     };
   }
@@ -50,6 +56,7 @@ function resposta(table: string): unknown {
 function unica(table: string): unknown {
   if (table === 'whatsapp_templates') return { data: { corpo_referencia: CORPO, ativo: true }, error: null };
   if (table === 'route_calendar_override') return feriado;
+  if (table === 'sales_orders') return orcamento;
   if (table === 'profiles') return { data: { user_id: 'c1', name: 'Cliente Um' }, error: null };
   return { data: null, error: null };
 }
@@ -64,9 +71,9 @@ function chain(table: string): unknown {
 
 function rpc(nome: string, a: { p_objeto_ids?: string[] }) {
   if (nome === 'get_whatsapp_proposta_cotacao') {
-    return Promise.resolve({
+    return (cotacaoRpc.espera ?? Promise.resolve()).then(() => cotacaoRpc.erro ? { data: null, error: cotacaoRpc.erro } : {
       data: [{ omie_codigo_produto: 111, product_id: 'prod-1', codigo: 'LX120', descricao: 'Lixa 120', unidade: 'UN', ativo: true,
-        estoque: 100, preco: 10, fonte_preco: 'praticado' }],
+        estoque: 100, preco: cotacaoRpc.preco, fonte_preco: 'praticado' }],
       error: null,
     });
   }
@@ -78,9 +85,7 @@ function rpc(nome: string, a: { p_objeto_ids?: string[] }) {
 }
 
 vi.mock('@/integrations/supabase/client', () => ({ supabase: { from: (t: string) => chain(t), rpc } }));
-vi.mock('@/services/whatsappProposta', () => ({
-  enviarProposta, TEMPLATE_PROPOSTA: 'colacor_proposta_recompra', dedupeKeyProposta: (c: string, d: string) => `proposta:${c}:${d}`,
-}));
+vi.mock('@/services/whatsappProposta', async (real) => ({ ...(await real<typeof import('@/services/whatsappProposta')>()), enviarProposta, registrarJaEnviada }));
 vi.mock('@/queries/useRouteContactList', () => ({
   useRouteContactList: (dia: string) => {
     diasPedidos.push(dia);
@@ -89,14 +94,14 @@ vi.mock('@/queries/useRouteContactList', () => ({
         whatsappQueue: [{ customerUserId: 'c1', name: 'Cliente Um', phone: '+5537999990000', cityKey: { city: 'Divinópolis' }, valorDaLigacao: 1000 }],
         callQueue: [], resolvidosQueue: [], excluidos: [], routeDate: null, cidades: [], dailyOnly: true, ...agenda,
       },
-      isLoading: false,
+      status: 'success', fetchStatus: 'idle', isFetching: false, refetch: vi.fn(),
     };
   },
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));
-vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: false }) }));
+vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: lente.ativa }) }));
 vi.mock('@/lib/analytics', () => ({ track: vi.fn(), captureException: vi.fn() }));
-vi.mock('sonner', () => ({ toast: { error: erro, success: vi.fn(), warning, message: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: erro, success: sucesso, warning, message: vi.fn() } }));
 
 import RotaPropostas from '../RotaPropostas';
 
@@ -124,6 +129,11 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     diasPedidos.length = 0;
     agenda.semEntregaAmanha = false;
     Object.assign(feriado, { data: null, error: null });
+    Object.assign(orcamento, { data: null, error: null });
+    Object.assign(cotacaoRpc, { preco: 10, espera: null, erro: null });
+    compra.quantity = 2;
+    lente.ativa = false;
+    registrarJaEnviada.mockReset().mockResolvedValue({ ok: true, conversationId: 'cv', jaEnviada: true, orcamentoId: 'o', orcamentoErro: null });
   });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -191,18 +201,123 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
   });
 
   it.each([
-    ['failed', false, true],
-    ['failed', true, false],
-    ['sent', false, false],
-  ])('depois de recarregar: envio desta rota %s (retry_seguro %s) ⇒ bloqueado: %s', async (status, retry_seguro, bloqueado) => {
+    ['failed', false, false, 'Sem confirmação', true, 'pode ter saído'],
+    ['failed', true, false, 'Enviar via WhatsApp', false, null],
+    ['queued', null, false, 'Em andamento', true, 'está em andamento'],
+    ['status_novo', null, false, 'Sem confirmação', true, 'pode ter saído'],
+    ['sent', false, true, 'Enviada', true, 'já foi enviada em 21/12'],
+    ['read', null, true, 'Enviada', true, 'já foi enviada em 21/12'],
+    ['delivered', null, false, 'Registrar orçamento', false, 'não encontrei o orçamento'],
+  ])('depois de recarregar: envio desta rota %s (retry_seguro %s, orçamento %s) ⇒ botão "%s", bloqueado %s', async (status, retry_seguro, temOrcamento, rotulo, bloqueado, aviso) => {
+    orcamento.data = temOrcamento ? { id: 'o1' } : null;
     envios.data = [{ dedupe_key: 'proposta:c1:2026-12-22', status, retry_seguro, created_at: '2026-12-22T02:00:00Z', reservado_em: null }] as never;
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={qc}><RotaPropostas /></QueryClientProvider>);
     fireEvent.click(screen.getByText('Cliente Um'));
     fireEvent.click(await screen.findByRole('button', COTAR));
+    if (temOrcamento) {
+      // a cotação de agora pode não ser a que o cliente recebeu: não aparece ao lado de "enviada"
+      expect((await screen.findByRole('status')).textContent).toContain(aviso);
+      expect(screen.queryByText(/Entrega de amanhã \(22\/12\)/)).toBeNull();
+      expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+      return;
+    }
     await screen.findByText(/Entrega de amanhã \(22\/12\)/);
-    expect(!!screen.queryByRole('button', { name: 'Sem confirmação' })).toBe(bloqueado);
-    expect(!!screen.queryByRole('button', ENVIAR)).toBe(!bloqueado);
+    expect((screen.getByRole('button', { name: rotulo }) as HTMLButtonElement).disabled).toBe(bloqueado);
+    expect(!!screen.queryByRole('button', ENVIAR)).toBe(rotulo === 'Enviar via WhatsApp');
+    if (aviso === null) expect(screen.queryByRole('status')).toBeNull();
+    else expect(screen.getByRole('status').textContent).toContain(aviso);
+  });
+
+  it('já enviada, mas a leitura do orçamento falhou ⇒ não cota calado nem oferece registrar', async () => {
+    envios.data = [{ dedupe_key: 'proposta:c1:2026-12-22', status: 'sent', retry_seguro: null, created_at: '2026-12-22T02:00:00Z', reservado_em: null }] as never;
+    orcamento.error = { message: 'timeout' };
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><RotaPropostas /></QueryClientProvider>);
+    fireEvent.click(screen.getByText('Cliente Um'));
+    const cotar = await screen.findByRole('button', COTAR);
+    await act(async () => { fireEvent.click(cotar); });
+    expect(erro.mock.calls[0]?.[0]).toContain('Recotação falhou: timeout');
+    expect(screen.queryByRole('button', { name: 'Registrar orçamento' })).toBeNull();
+  });
+
+  it('enquanto envia, não dá para recotar; depois de enviada também não (a tela terminaria em "Enviada" com outro preço)', async () => {
+    let terminar!: (v: unknown) => void;
+    enviarProposta.mockReturnValue(new Promise((ok) => { terminar = ok; }));
+    const botao = await cotarNaVespera();
+    await act(async () => { fireEvent.click(botao); });
+    const cotar = screen.getByRole('button', COTAR) as HTMLButtonElement;
+    expect(cotar.disabled).toBe(true);
+    await act(async () => { terminar({ ok: true, conversationId: 'cv', jaEnviada: false, orcamentoId: 'o', orcamentoErro: null }); });
+    expect(screen.getByRole('button', { name: 'Enviada' })).toBeTruthy();
+    expect(cotar.disabled).toBe(true);
+  });
+
+  it('enquanto recota, a revisão antiga não está à venda; se a recotação falha, ela não volta', async () => {
+    await cotarNaVespera();
+    let soltar!: () => void;
+    cotacaoRpc.espera = new Promise<void>((ok) => { soltar = ok; });
+    cotacaoRpc.erro = { message: 'timeout' };
+    await act(async () => { fireEvent.click(screen.getByRole('button', COTAR)); });
+    expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+    await act(async () => { soltar(); });
+    expect(erro.mock.calls[0]?.[0]).toContain('Recotação falhou: timeout');
+    expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+  });
+
+  it('enviada, mas o orçamento não foi gravado ⇒ o aviso fica na tela e só resta registrar o orçamento', async () => {
+    enviarProposta.mockResolvedValue({ ok: true, conversationId: 'cv', jaEnviada: false, orcamentoId: null, orcamentoErro: 'sem permissão' });
+    const botao = await cotarNaVespera();
+    await act(async () => { fireEvent.click(botao); });
+    expect(screen.getByRole('status').textContent).toContain('A proposta foi enviada, mas o orçamento não foi registrado: sem permissão');
+    expect(screen.queryByRole('button', ENVIAR)).toBeNull();
+    // a edge confirmou o envio mas não gravou o aceite: a linha segue queued, e recotar não pode apagar o que se sabe
+    envios.data = [{ dedupe_key: 'proposta:c1:2026-12-22', status: 'queued', retry_seguro: null, created_at: '2026-12-22T02:00:00Z', reservado_em: null }] as never;
+    await act(async () => { fireEvent.click(screen.getByRole('button', COTAR)); });
+    feriado.data = { cancela_rota: true }; // registrar não depende de haver entrega: a mensagem já saiu
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Registrar orçamento' })); });
+    expect(registrarJaEnviada).toHaveBeenCalledTimes(1);
+    expect(enviarProposta).toHaveBeenCalledTimes(1); // só o primeiro envio
+    expect(screen.getByRole('status').textContent).toContain('o orçamento dela está registrado');
+    expect(screen.queryByText(/Entrega de amanhã \(22\/12\)/)).toBeNull();
+  });
+
+  it('já havia sido enviada e registrada por outra aba ⇒ esta cotação sai da tela', async () => {
+    enviarProposta.mockResolvedValue({ ok: true, conversationId: 'cv', jaEnviada: true, orcamentoId: 'de-outra-aba', orcamentoErro: null });
+    const botao = await cotarNaVespera();
+    await act(async () => { fireEvent.click(botao); });
+    expect(screen.getByRole('status').textContent).toContain('já foi enviada');
+    expect(screen.queryByText(/Entrega de amanhã \(22\/12\)/)).toBeNull();
+    expect((screen.getByRole('button', COTAR) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('já havia sido enviada por outra aba, com outra lista ⇒ não diz "registro conferido"', async () => {
+    enviarProposta.mockResolvedValue({ ok: true, conversationId: 'cv', jaEnviada: true, orcamentoId: null, orcamentoErro: 'outra lista' });
+    sucesso.mockReset();
+    const botao = await cotarNaVespera();
+    await act(async () => { fireEvent.click(botao); });
+    expect(sucesso).not.toHaveBeenCalled();
+    expect(erro.mock.calls).toEqual([['Orçamento não registrado: outra lista']]);
+  });
+
+  it('"Ver como" ligado com a revisão aberta ⇒ o envio fica bloqueado', async () => {
+    await cotarNaVespera();
+    lente.ativa = true;
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    fireEvent.click(screen.getByText('Cliente Um')); // força a linha a redesenhar
+    fireEvent.click(screen.getByText('Cliente Um'));
+    const botao = screen.getByRole('button', ENVIAR) as HTMLButtonElement;
+    expect(botao.disabled).toBe(true);
+    fireEvent.click(botao);
+    expect(enviarProposta).not.toHaveBeenCalled();
+  });
+
+  it('quantidade que a mensagem arredondaria ⇒ proposta travada, com a quantidade real na linha', async () => {
+    compra.quantity = 2.25;
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><RotaPropostas /></QueryClientProvider>);
+    fireEvent.click(screen.getByText('Cliente Um'));
+    fireEvent.click(await screen.findByRole('button', COTAR));
+    expect((await screen.findByRole('button', { name: 'Travada' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('quantidade 2,25 não cabe na mensagem')).toBeTruthy();
   });
 
   it('controle: sem proposta recente ⇒ nenhum aviso', async () => {

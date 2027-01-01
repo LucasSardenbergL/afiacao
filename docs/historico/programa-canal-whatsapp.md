@@ -245,3 +245,11 @@ varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
   - *Fora da série 7 a 9* (inclusive a 6): com e sem o 9 podem ser dois telefones. O motor barra por cautela; a tela diz `outro_numero` e manda conferir o cadastro, nunca igualar os clientes.
   - *Conversa fora das 200 da lista:* é buscada por id, com a mesma faixa.
   - Prova: `db/test-whatsapp-linha-dividida.sh`; 19 sabotagens, em C e pt_BR (`FATIA`/`FATIAS` divide em paralelo).
+
+**Tela de propostas sem troca de cesta nem falha muda (2027-01-01, revisão do Codex sobre a tela).** Sete defeitos do 1-toque, nenhum capaz de enviar em dobro. Latentes: 0 envios em produção e template inativo. Só frontend.
+- *Orçamento de outra cesta:* no `duplicate`/`sent`, a tela gravava a cotação DELA. Agora compara produtos e quantidades com o `body_params` da reserva (a sugestão não conta: não entra no orçamento). Diferente ou ilegível, não grava e diz o que o cliente recebeu. A mensagem guarda nome, não SKU: nome que não aponta um único produto da conta recusa. Recusa também se a conversa mudou de dono ou o cliente de telefone depois do envio.
+- *Depois do envio nada lança:* a rejeição da lente no INSERT virava "Envio não realizado". Agora é orçamento pendente, com botão **Registrar orçamento**, que nunca chama a edge (um PARAR posterior faria a edge recusar o registro).
+- *Recarregar:* a situação da rota vem do banco (`queued`, enviada com ou sem orçamento, sem confirmação). Status desconhecido é dúvida, não sucesso.
+- *Recotar × enviar:* recotar derruba a revisão anterior antes de ler; enviando ou enviada, não recota.
+- *Fila:* sem o registro das ligações, ou sem rede, a fila não aparece (aviso + "Tentar de novo"). Na tela de ligações a mesma falha segue só como aviso.
+- *Quantidade:* a que não cabe em 1 casa trava a proposta, como no motor (que ainda trava à toa em resíduo de ponto flutuante, como 1,2000000000000002; a tela tolera). O formato não mudou, porque o núcleo é espelhado na edge. Na medição, 69 de 6.531 itens de pedidos em 180 dias estão nesse caso.

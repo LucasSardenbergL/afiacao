@@ -62,4 +62,17 @@ describe("UltimaExecucao", () => {
     );
     expect(container.textContent).toBe("");
   });
+
+  it.each([
+    ["ninguém leu (sem rede: nem carregando nem erro)", undefined, "Motor: sem leitura"],
+    ["leu e não há", null, "Motor: nunca"],
+  ])("com título, %s", (_n, data, texto) => {
+    mockUseUltimaExecucao.mockReturnValue({ data, isLoading: false, isError: false });
+    render(
+      <TooltipProvider>
+        <UltimaExecucao acao="x.y" titulo="Motor" />
+      </TooltipProvider>,
+    );
+    expect(screen.getByText(texto)).toBeTruthy();
+  });
 });
