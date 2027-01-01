@@ -68,7 +68,7 @@ zera() { base; }
 # corrida <chave A> <chave B>: A reserva e segura a transação até VER alguém bloqueado por ela (pg_blocking_pids, não sleep).
 # Devolve: bloqueou? / resultado de A / resultado de B
 corrida() {
-  local c i; c="$(cid "$K1")"
+  local c; c="$(cid "$K1")"
   P -q -tA > "$SAB/ca.txt" 2>&1 <<SQL &
 SET ROLE service_role;
 BEGIN;
@@ -85,7 +85,7 @@ COMMIT;
 SELECT 'bloqueou=' || current_setting('t.bloqueou');
 SQL
   local pa=$!
-  for i in $(seq 1 200); do
+  for _ in $(seq 1 200); do
     [ "$(q "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 770101 AND granted")" = 1 ] && break; sleep 0.05; done
   local b; b="$(Pq -c "SET ROLE service_role;" -c "$(resql "$2" "$c" oi)" 2>&1 | tail -1)"
   wait "$pa" || true
