@@ -47,9 +47,12 @@ function interpretar(bruto: string | null): EnvioPendente[] {
 let envios: EnvioPendente[] = [];
 const ouvintes = new Set<() => void>();
 
+/** Chaves cuja última mudança não coube no storage: só nelas a memória vale mais que o guardado. */
+const naoGravados = new Set<string>();
+
 /**
- * Traz do storage o que esta página não conhece. Roda antes de toda decisão e de toda gravação, porque a memória pode
- * estar velha: o botão Voltar restaura a página inteira como estava, e outra página da aba pode ter enviado no meio.
+ * O storage manda; a memória é cópia. Roda antes de toda decisão e de toda gravação, porque a cópia pode estar velha:
+ * o botão Voltar restaura a página inteira como estava, e outra página da aba pode ter enviado, ou resolvido, no meio.
  * `false` = o navegador não deixou ler. Isso não é lista vazia: pode haver envio sem desfecho ali.
  */
 function sincronizar(): boolean {
@@ -59,19 +62,25 @@ function sincronizar(): boolean {
   } catch {
     return false;
   }
-  const novos = interpretar(bruto).filter((g) => !envios.some((e) => e.chave === g.chave));
-  if (novos.length > 0) {
-    // Mesmo texto com outra chave: vale a guardada. Dois registros seriam duas chaves para uma intenção só.
-    const mesmo = (a: EnvioPendente, b: EnvioPendente) =>
-      a.usuarioId === b.usuarioId && a.conversationId === b.conversationId && a.texto === b.texto;
-    publicar([...novos, ...envios.filter((e) => !novos.some((g) => mesmo(g, e)))]);
-  }
+  const guardados = interpretar(bruto).map((g) => {
+    const m = envios.find((e) => e.chave === g.chave);
+    // 'enviando' guardado é lido como sem resposta; se o pedido é desta página, ele ainda está no ar
+    const noAr = m?.situacao === 'enviando' && g.situacao === 'sem_resposta';
+    return m && (noAr || naoGravados.has(m.chave)) ? m : g;
+  });
+  // Mesmo texto com outra chave: vale a guardada. Dois registros seriam duas chaves para uma intenção só.
+  const mesmo = (a: EnvioPendente, b: EnvioPendente) => a.chave === b.chave ||
+    (a.usuarioId === b.usuarioId && a.conversationId === b.conversationId && a.texto === b.texto);
+  const locais = envios.filter((e) => naoGravados.has(e.chave) && !guardados.some((g) => mesmo(g, e)));
+  const proximos = [...guardados, ...locais];
+  if (JSON.stringify(proximos) !== JSON.stringify(envios)) publicar(proximos);
   return true;
 }
 
 function salvar(proximos: EnvioPendente[]): boolean {
   try {
     sessionStorage.setItem(CHAVE_STORAGE, JSON.stringify(proximos));
+    naoGravados.clear();
     return true;
   } catch {
     return false;
@@ -81,8 +90,9 @@ function salvar(proximos: EnvioPendente[]): boolean {
 /** Aplica a mudança sobre a lista atualizada. Sem conseguir ler, muda só a memória: gravar apagaria o que não vimos. */
 function mudar(f: (atuais: EnvioPendente[]) => EnvioPendente[]) {
   const leu = sincronizar();
-  const proximos = f(envios);
-  if (leu) salvar(proximos);
+  const antes = envios;
+  const proximos = f(antes);
+  if (!leu || !salvar(proximos)) proximos.filter((e) => !antes.includes(e)).forEach((e) => naoGravados.add(e.chave));
   publicar(proximos);
 }
 
@@ -150,6 +160,7 @@ export function removerEnvio(chave: string): void {
 
 /** Só para testes: relê o storage como uma página recém-aberta. */
 export function recarregarEnvios(): void {
+  naoGravados.clear();
   publicar([]);
   sincronizar();
 }

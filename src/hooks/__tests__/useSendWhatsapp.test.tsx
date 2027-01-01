@@ -174,7 +174,8 @@ describe('useSendWhatsapp: a chave é da intenção de envio', () => {
   it('sem onde guardar, a prova de que já saiu não vira "não enviada"', async () => {
     invoke.mockResolvedValue({ data: { ok: true, persisted: false }, error: null });
     await montar()('oi');
-    vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => { throw new DOMException('x', 'QuotaExceededError'); } });
+    const real = sessionStorage;
+    vi.stubGlobal('sessionStorage', { getItem: (k: string) => real.getItem(k), setItem: () => { throw new DOMException('x', 'QuotaExceededError'); } });
     try { await montar()('oi'); } finally { vi.unstubAllGlobals(); }
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(lerEnvios()).toMatchObject([{ texto: 'oi', situacao: 'sem_historico' }]);
