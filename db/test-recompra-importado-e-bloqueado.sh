@@ -19,7 +19,7 @@ MIG="$M/20270101170000_reposicao_recompra_importado_e_bloqueado.sql"
 MIG_ANTES="$M/20261231190000_reposicao_split_recusa_disparo_pendente.sql"
 MIG_SELO="$M/20260906170000_reposicao_selo_aprovacao_m1_expandir.sql"
 MIG_CLAIM="$M/20261229170000_reposicao_disparo_sem_desfecho_segura_compra.sql"
-TOTAL_ESPERADO=60
+TOTAL_ESPERADO=66
 
 # shellcheck disable=SC1091  # helper versionado ao lado
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -143,6 +143,20 @@ eq R10 "a função diz o pedido e o item" "$(P -qAt -c "SELECT bloqueado||'|'||p
 subst() { P -q -c "INSERT INTO public.sku_substituicao (empresa, sku_codigo_antigo, sku_codigo_novo, acao_parametros, data_substituicao, status) VALUES ('OBEN','840009','840001','consolidar_demanda','2026-12-01','aplicada')" >/dev/null; }
 cena "" "$IMP" 840009; subst
 eq R11 "pedido no código novo × importado pelo código antigo" "$(dispara)" "RECOMPRADO:#800"
+# 840001 e 840008 são embalagens do mesmo produto; 840009 foi substituído pelo 840008
+emb() {
+  P -q -c "DELETE FROM public.sku_embalagem_equivalencia" >/dev/null
+  [ "${1:-}" = limpa ] && return 0
+  P -q -c "INSERT INTO public.sku_substituicao (empresa, sku_codigo_antigo, sku_codigo_novo, acao_parametros, data_substituicao, status) VALUES ('OBEN','840009','840008','consolidar_demanda','2026-12-01','aplicada'); SET session_replication_role=replica; INSERT INTO public.sku_embalagem_equivalencia (empresa, grupo_id, sku_codigo_omie, fator_para_base, unidade_base, ativo) VALUES ('oben','00000000-0000-4000-8000-000000000001','840001',1,'L',true),('oben','00000000-0000-4000-8000-000000000001','840008',4,'L',true)" >/dev/null
+}
+cena "" "$IMP" 840009; emb
+eq R12 "importado pelo código antigo de OUTRA embalagem do item" "$(dispara)" "RECOMPRADO:#800"; emb limpa
+# #800 (12:00) comprou o item, #700 foi aprovado depois (12:30), e só então o #800 virou o lote #900 (13:00)
+dividido() {
+  cena "aprovado_em='2026-12-29 12:30+00'" "status='split_em_filhos'"
+  P -q -c "SET session_replication_role=replica; INSERT INTO public.pedido_compra_sugerido (id, empresa, fornecedor_nome, data_ciclo, status, tipo_ciclo, valor_total, num_skus, status_envio_portal, criado_em, split_parent_id) VALUES (900,'OBEN','RENNER SAYERLACK S/A','2026-12-29','disparado','normal',10,1,'nao_aplicavel','2026-12-29 13:00+00',800); UPDATE public.pedido_compra_item SET pedido_id=900 WHERE pedido_id=800" >/dev/null
+}
+dividido;                                        eq R13 "o mais novo dividido depois da aprovação" "$(dispara)" "RECOMPRADO:#900"
 
 echo "── P: o que não pode mudar"
 cena "" "";                                      eq P1 "mais novo do motor, nascido depois da aprovação: só o que faltava" "$(dispara)" DISPARA
@@ -205,7 +219,7 @@ sabota "$TMPD/fr.sql" "OR n.importado_portal_em IS NOT NULL
                     OR f" "OR f"
 cena "" "$IMP";                                  eq S1 "sem o importado, R1 dispara" "$(dispara)" DISPARA
 cena "$BLOQ" "";                                 eq S1c "controle: o bloqueado segue recusado" "$(aprova)" "DOBRO:#800"; volta
-sabota "$TMPD/fr.sql" "n.criado_em < f.aprovado_em)" "false)"
+sabota "$TMPD/fr.sql" "COALESCE(o.criado_em, n.criado_em) < f.aprovado_em)" "false)"
 cena "aprovado_em='2026-12-29 15:00+00'" "";     eq S2 "sem o horário da aprovação, R3 dispara" "$(dispara)" DISPARA
 cena "" "$IMP";                                  eq S2c "controle: o importado segue recusado" "$(dispara)" "RECOMPRADO:#800"; volta
 sabota "$TMPD/fr.sql" "OR f.status = 'bloqueado_guardrail'" ""
@@ -230,9 +244,15 @@ cena "status='falha_envio'" "" 840009; subst;    eq S9c "controle: como está, n
 sabota "$TMPD/fr.sql" "COALESCE(n.split_parent_id, n.id) >" "n.id >"
 cena "split_parent_id=650" "$FORA"; renumera 700 900; cena2_bloq
 eq S10 "sem a origem do mais novo, P15 é recusado à toa" "$(aprova)" "DOBRO:#900"; volta
-sabota "$TMPD/fr.sql" "f.data_ciclo < n.data_ciclo AND n.criado_em" "n.criado_em"
+sabota "$TMPD/fr.sql" "f.data_ciclo < n.data_ciclo AND COALESCE" "COALESCE"
 cena "data_ciclo='2026-12-29', aprovado_em='2026-12-29 12:01+00'" ""
 eq S11 "sem exigir outro ciclo, P16 é recusado à toa" "$(dispara)" "RECOMPRADO:#800"; volta
+sabota "$TMPD/fr.sql" "OR s.sku_codigo_novo IN (" "OR NULL::text IN ("
+cena "" "$IMP" 840009; emb;                      eq S12 "sem a embalagem, R12 dispara" "$(dispara)" DISPARA; emb limpa
+cena "" "$IMP" 840009; subst;                    eq S12c "controle: R11 segue recusado" "$(dispara)" "RECOMPRADO:#800"; volta
+sabota "$TMPD/fr.sql" "COALESCE(o.criado_em, n.criado_em)" "n.criado_em"
+dividido;                                        eq S13 "pelo horário do lote, R13 dispara" "$(dispara)" DISPARA
+cena "aprovado_em='2026-12-29 15:00+00'" "";     eq S13c "controle: R3 segue recusado" "$(dispara)" "RECOMPRADO:#800"; volta
 cena "" "$IMP";                                  eq S7 "restaurada, recusa de novo" "$(dispara)" "RECOMPRADO:#800"
 
 echo "── G: a migration recusa o que não conhece"

@@ -25,7 +25,7 @@ DO $pre$
 DECLARE v text;
 BEGIN
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.reposicao_falha_recomprada(bigint[])'));
-  IF v IS NULL OR v NOT IN ('311a63a66fb0e78da11ccbc6fc7ddb18', 'e33d9b5772fbc0ebd675bb54442e6e48') THEN
+  IF v IS NULL OR v NOT IN ('311a63a66fb0e78da11ccbc6fc7ddb18', 'acc67b335cff15a178bc4da26b380b63') THEN
     RAISE EXCEPTION 'PRE FALHOU: public.reposicao_falha_recomprada(bigint[]) viva (md5 %) não é a revisada nem esta — reconcilie antes de aplicar', v;
   END IF;
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.aprovar_pedido_sugerido(bigint, text, jsonb)'));
@@ -55,10 +55,17 @@ AS $function$
       WHERE s.empresa = f.empresa AND s.sku_codigo_antigo = fi.sku_codigo_omie
         AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
       UNION
-      -- o contrário só na compra à mão: o motor não compra mais pelo código antigo, mas o portal ainda o vende
+      -- o contrário (do item ou de outra embalagem dele) só na compra à mão: o motor não compra mais pelo código antigo,
+      -- mas o portal ainda o vende
       SELECT s.sku_codigo_antigo, true
       FROM public.sku_substituicao s
-      WHERE s.empresa = f.empresa AND s.sku_codigo_novo = fi.sku_codigo_omie
+      WHERE s.empresa = f.empresa
+        AND (s.sku_codigo_novo = fi.sku_codigo_omie
+             OR s.sku_codigo_novo IN (
+                  SELECT par.sku_codigo_omie
+                  FROM public.sku_embalagem_equivalencia meu
+                  JOIN public.sku_embalagem_equivalencia par ON par.empresa = meu.empresa AND par.grupo_id = meu.grupo_id AND par.ativo
+                  WHERE meu.empresa = lower(f.empresa) AND meu.ativo AND meu.sku_codigo_omie = fi.sku_codigo_omie))
         AND s.status = 'aplicada' AND s.acao_parametros = 'consolidar_demanda'
     ) c
     JOIN public.pedido_compra_item ni
@@ -69,6 +76,7 @@ AS $function$
            JOIN public.sku_embalagem_equivalencia par ON par.empresa = meu.empresa AND par.grupo_id = meu.grupo_id AND par.ativo
            WHERE meu.empresa = lower(f.empresa) AND meu.ativo AND meu.sku_codigo_omie = c.sku)
     JOIN public.pedido_compra_sugerido n ON n.id = ni.pedido_id
+    LEFT JOIN public.pedido_compra_sugerido o ON o.id = n.split_parent_id
     WHERE fi.pedido_id = f.id
       AND n.empresa = f.empresa
       AND (NOT c.so_importado OR n.importado_portal_em IS NOT NULL)
@@ -84,13 +92,14 @@ AS $function$
       --   bloqueado: o motor nunca o conta, então qualquer pedido mais novo com o item já o recomprou.
       --   criado_em < aprovado_em: o motor só conta o aprovado, e este foi aprovado depois de o mais novo nascer. Só entre
       --   ciclos: no mesmo dia o motor refaz a sugestão, e o horário da rodada é o do começo dela.
-      -- Aqui os dois lados são comparados pelo pedido de origem: lote de pedido mais velho não é recompra.
+      -- Aqui os dois lados são comparados pelo pedido de origem: lote de pedido mais velho não é recompra,
+      -- e o lote de um mais novo nasceu quando o pedido dele nasceu.
       AND ((n.id > f.id AND (f.status = 'falha_envio' OR f.status_envio_portal = 'erro_nao_retentavel'))
            OR (COALESCE(n.split_parent_id, n.id) > COALESCE(f.split_parent_id, f.id)
                AND (f.data_ciclo < n.data_ciclo - 7
                     OR n.importado_portal_em IS NOT NULL
                     OR f.status = 'bloqueado_guardrail'
-                    OR (f.data_ciclo < n.data_ciclo AND n.criado_em < f.aprovado_em))))
+                    OR (f.data_ciclo < n.data_ciclo AND COALESCE(o.criado_em, n.criado_em) < f.aprovado_em))))
   ) r ON (f.status = 'falha_envio'
           -- aprovado: recusado em definitivo pelo portal, ou fora da janela em que o motor o contava (condição acima)
           OR f.status = 'aprovado_aguardando_disparo'
@@ -231,7 +240,7 @@ DO $pos$
 DECLARE v text;
 BEGIN
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = 'public.reposicao_falha_recomprada(bigint[])'::regprocedure);
-  IF v IS DISTINCT FROM 'e33d9b5772fbc0ebd675bb54442e6e48' THEN RAISE EXCEPTION 'POS-1 FALHOU: public.reposicao_falha_recomprada(bigint[]) ficou com md5 %', v; END IF;
+  IF v IS DISTINCT FROM 'acc67b335cff15a178bc4da26b380b63' THEN RAISE EXCEPTION 'POS-1 FALHOU: public.reposicao_falha_recomprada(bigint[]) ficou com md5 %', v; END IF;
   v := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = 'public.aprovar_pedido_sugerido(bigint, text, jsonb)'::regprocedure);
   IF v IS DISTINCT FROM 'e3b9da3304ff006638ee330ce40bd99c' THEN RAISE EXCEPTION 'POS-2 FALHOU: public.aprovar_pedido_sugerido(bigint, text, jsonb) ficou com md5 %', v; END IF;
   IF NOT (SELECT p.prosecdef FROM pg_catalog.pg_proc p WHERE p.oid = 'public.aprovar_pedido_sugerido(bigint, text, jsonb)'::regprocedure) THEN
