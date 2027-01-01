@@ -217,10 +217,10 @@ const ROTULO_DOC = String.raw`(?:\b(?:CPF|CNPJ)[^\p{L}\d*]*)?`;
 const SEP = String.raw`[\s.\-/]*`;
 const DOCUMENTOS = [
   String.raw`(?<!\d)\d{2}${SEP}\d{3}${SEP}\d{3}${SEP}\d{4}${SEP}\d{2}(?!\d)`,
-  // CNPJ alfanumérico (Receita, 2026): pontuado, com o rótulo, ou corrido com letra depois de dígito
-  String.raw`(?<![\p{L}\d])[A-Z\d]{2}\s*\.\s*[A-Z\d]{3}\s*\.\s*[A-Z\d]{3}\s*/\s*[A-Z\d]{4}\s*-\s*\d{2}(?!\d)`,
+  // CNPJ alfanumérico (Receita, 2026): pontuado, com o rótulo, ou corrido (letra depois de dígito, ou final de 6 dígitos)
+  String.raw`(?<![\p{L}\d])[A-Z\d]{2}\s*\.?\s*[A-Z\d]{3}\s*\.?\s*[A-Z\d]{3}\s*/\s*[A-Z\d]{4}\s*-?\s*\d{2}(?![\p{L}\d])`,
   String.raw`\bCNPJ[^\p{L}\d]*[A-Z\d]{2}${SEP}[A-Z\d]{3}${SEP}[A-Z\d]{3}${SEP}[A-Z\d]{4}${SEP}\d{2}(?![\p{L}\d])`,
-  String.raw`(?<![\p{L}\d])(?=[A-Z\d]*\d[A-Z])[A-Z\d]{12}\d{2}(?![\p{L}\d])`,
+  String.raw`(?<![\p{L}\d])(?=[A-Z\d]*\d[A-Z]|[A-Z\d]{8}\d{6})[A-Z\d]{12}\d{2}(?![\p{L}\d])`,
   // CPF aberto ou mascarado em qualquer posição, com * ou X
   String.raw`(?<![\dX*])[\dX*]{3}${SEP}[\dX*]{3}${SEP}[\dX*]{3}${SEP}[\dX*]{2}(?![\dX*])`,
   String.raw`(?<!\d${SEP})\d{2}\.\d{3}\.\d{3}(?!${SEP}\d)`,
