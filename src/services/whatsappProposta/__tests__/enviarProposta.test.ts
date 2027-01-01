@@ -39,7 +39,9 @@ interface MockCfg {
   invoke?: { data: unknown; error: unknown };
   sendRow?: { conversation_id: string; body_params?: unknown; phone_e164?: string } | null;
   donoConversa?: string | null;
-  produtos?: Array<{ omie_codigo_produto: number; descricao: string }>;
+  produtos?: Array<{ omie_codigo_produto: number; descricao: string; account?: string }>; // sem conta = oben
+  contasComPedido?: string[];
+  erroLeitura?: { orcamento?: string; pedidos?: string; outraConta?: string };
   invokeRejeita?: Error;
   insertRejeita?: Error; // a promessa REJEITA (write-guard da lente), em vez de devolver { error }
   insertError?: { message: string; code?: string } | null;
@@ -73,16 +75,35 @@ function mkSb(cfg: MockCfg): { sb: SupabaseWhatsappProposta; calls: Calls } {
       },
     },
     from(table: string) {
+      // conta, padrão e teto são APLICADOS: dublê que os ignora aprovaria uma busca errada
+      let naConta = (_conta: string) => true;
+      let fora = false;
+      let casa = (_nome: string) => true;
       const chain = {
         select: () => chain,
-        eq: () => chain,
-        ilike: (_c: string, padrao: string) => { calls.padroes.push(padrao); return chain; },
-        limit: () => Promise.resolve({ data: cfg.produtos ?? [{ omie_codigo_produto: 1, descricao: 'LIXA A275' }], error: null }),
+        eq: (c: string, v: string) => { if (c === 'account') naConta = conta => conta === v; return chain; },
+        neq: (c: string, v: string) => { if (c === 'account') { naConta = conta => conta !== v; fora = true; } return chain; },
+        ilike: (_c: string, padrao: string) => {
+          calls.padroes.push(padrao);
+          const re = new RegExp(`^${padrao.split('%').map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s\\S]*')}$`, 'i');
+          casa = nome => re.test(nome);
+          return chain;
+        },
+        limit: (n: number) => {
+          const erro = table === 'sales_orders' ? cfg.erroLeitura?.pedidos : fora ? cfg.erroLeitura?.outraConta : undefined;
+          if (erro) return Promise.resolve({ data: null, error: { message: erro } });
+          const linhas = table === 'sales_orders'
+            ? (cfg.contasComPedido ?? ['oben']).filter(naConta).map(id => ({ id }))
+            : (cfg.produtos ?? [{ omie_codigo_produto: 1, descricao: 'LIXA A275' }])
+              .filter(p => naConta(('account' in p && p.account) || 'oben') && casa(p.descricao));
+          return Promise.resolve({ data: linhas.slice(0, n), error: null });
+        },
         maybeSingle: () => Promise.resolve(
           table === 'whatsapp_template_sends'
             ? { data: cfg.sendRow ? { phone_e164: '+5537999990000', ...cfg.sendRow } : null, error: null }
             : table === 'whatsapp_conversations'
             ? { data: { customer_user_id: cfg.donoConversa === undefined ? 'cust-1' : cfg.donoConversa }, error: null }
+            : cfg.erroLeitura?.orcamento ? { data: null, error: { message: cfg.erroLeitura.orcamento } }
             : { data: cfg.orcamentoExistenteId ? { id: cfg.orcamentoExistenteId } : null, error: null },
         ),
         insert: (payload: Record<string, unknown>) => {
@@ -243,6 +264,51 @@ describe('enviarProposta — envio SÓ pela edge + elo no orçamento (money-path
     expect(calls.padroes).toEqual(['%DISCO%5%AZUL%']);
     expect(calls.inserts).toHaveLength(0);
     expect(r.ok && r.orcamentoErro).toContain('não aponta um único produto');
+  });
+
+  describe('a conta da proposta não fica no envio: a predominante do cliente pode ter mudado de empresa', () => {
+    const enviada = { conversation_id: 'conv-9', body_params: ['João', 'x', '2× LIXA A275'] };
+    const naOben = { omie_codigo_produto: 1, descricao: 'LIXA A275' };
+    const naColacor = { omie_codigo_produto: 77, descricao: 'LIXA  A275', account: 'colacor' };
+    const muitos = (account: string) => Array.from({ length: 200 }, (_, i) => ({ omie_codigo_produto: 1000 + i, descricao: `LIXA A275 N${i}`, account }));
+
+    it.each([
+      ['compra nas duas e o nome existe nas duas → não grava', ['oben', 'colacor'], [naOben, naColacor], 'mais de uma empresa'],
+      ['só compra nesta → grava', ['oben'], [naOben, naColacor], null],
+      ['compra nas duas, mas o nome só existe nesta → grava', ['oben', 'colacor'], [naOben], null],
+      ['teto batido na outra conta = não sei → não grava', ['oben', 'colacor'], [naOben, ...muitos('colacor')], 'mais de uma empresa'],
+      ['teto batido nesta conta = pode haver outro igual → não grava', ['oben'], [naOben, ...muitos('oben')], 'não aponta um único produto'],
+    ])('%s', async (_nome, contasComPedido, produtos, erro) => {
+      const { sb, calls } = mkSb({ sendRow: enviada, contasComPedido, produtos });
+      const r = await registrarJaEnviada(baseParams(sb));
+      expect(calls.inserts).toHaveLength(erro ? 0 : 1);
+      if (erro) expect(r.ok && r.orcamentoErro).toContain(erro);
+      else expect(r).toMatchObject({ ok: true, orcamentoId: 'orc-1', orcamentoErro: null });
+    });
+
+    it('lista com um item que a outra conta não tem só pode ter saído desta → grava', async () => {
+      const cotacao = cotacaoOk();
+      cotacao.linhas.push({ ...cotacao.linhas[0], omie_codigo_produto: 2, nome: 'DISCO' });
+      const { sb, calls } = mkSb({ sendRow: { ...enviada, body_params: ['João', 'x', '2× LIXA A275; 2× DISCO'] },
+        contasComPedido: ['oben', 'colacor'], produtos: [naOben, naColacor, { omie_codigo_produto: 2, descricao: 'DISCO' }] });
+      const r = await registrarJaEnviada({ ...baseParams(sb), cotacao });
+      expect(r.ok && r.orcamentoErro).toBeNull();
+      expect(calls.inserts).toHaveLength(1);
+    });
+
+    it.each(['pedidos', 'outraConta'] as const)('falha ao ler %s → não grava e mostra a falha', async (qual) => {
+      const { sb, calls } = mkSb({ sendRow: enviada, contasComPedido: ['oben', 'colacor'], produtos: [naOben], erroLeitura: { [qual]: 'sem rede' } });
+      const r = await registrarJaEnviada(baseParams(sb));
+      expect(r.ok && r.orcamentoErro).toBe('sem rede');
+      expect(calls.inserts).toHaveLength(0);
+    });
+  });
+
+  it('outra aba gravou (23505) e a leitura falhou → diz que JÁ existe e que não conseguiu ler', async () => {
+    const { sb, calls } = mkSb({ insertError: { message: 'duplicate key', code: '23505' }, erroLeitura: { orcamento: 'timeout' } });
+    const r = await enviarProposta(baseParams(sb));
+    expect(r.ok && r.orcamentoErro).toBe('o orçamento já foi gravado por outra aba, mas não consegui lê-lo: timeout');
+    expect(calls.inserts).toHaveLength(1);
   });
 
   it('nome parecido, mas diferente, não atrapalha: só a igualdade conta', async () => {

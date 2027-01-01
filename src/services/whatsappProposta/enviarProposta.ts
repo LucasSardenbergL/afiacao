@@ -294,6 +294,25 @@ async function nomesIdentificam({ supabase, account, cotacao }: EnviarPropostaPa
 }
 
 /**
+ * O envio não guarda a conta, e a predominante do cliente pode ter mudado desde então: a mesma lista pode ser de outra
+ * empresa, com outro SKU. Só é possível se ele já teve pedido lá (qualquer status: o que foi cancelado depois também
+ * contava) e se TODOS os nomes existem lá. Teto batido = não sei = possível.
+ */
+async function podeSerDeOutraConta({ supabase, account, customerUserId, cotacao }: EnviarPropostaParams): Promise<boolean> {
+  const { data: pedidos, error: pedErro } = await supabase.from('sales_orders')
+    .select('id').eq('customer_user_id', customerUserId).neq('account', account).limit(1);
+  if (pedErro) throw new Error(pedErro.message);
+  if (pedidos.length === 0) return false;
+  const achados = await Promise.all(cotacao.linhas.map(async (l) => {
+    const { data, error } = await supabase.from('omie_products')
+      .select('descricao').neq('account', account).ilike('descricao', padraoDoNome(l.nome)).limit(TETO_HOMONIMOS);
+    if (error) throw new Error(error.message);
+    return data.length >= TETO_HOMONIMOS || data.some(p => sanitizeTemplateParam(p.descricao) === sanitizeTemplateParam(l.nome));
+  }));
+  return achados.every(Boolean);
+}
+
+/**
  * Grava o orçamento que faltou de uma proposta JÁ enviada, conferindo antes o que o cliente recebeu. Nunca chama o envio:
  * o cliente pode ter pedido PARAR depois de receber, e a edge recusaria o que é só um registro. Chame SÓ com o envio
  * confirmado (resposta da edge ou status lido): a linha pode seguir `queued` se a edge não conseguiu gravar o aceite.
@@ -319,6 +338,9 @@ export async function registrarJaEnviada(params: EnviarPropostaParams): Promise<
     if (typeof recebidos === 'string' && soItens(recebidos) === soItens(itensDesta)) {
       if (!await nomesIdentificam(params)) {
         return { id: null, erro: 'o nome enviado não aponta um único produto do catálogo de hoje — registre o orçamento à mão' };
+      }
+      if (await podeSerDeOutraConta(params)) {
+        return { id: null, erro: 'este cliente compra em mais de uma empresa e os mesmos nomes existem nas duas — confira de qual saiu a proposta e registre o orçamento à mão' };
       }
       // o telefone pode ter mudado de dono, ou o cliente de telefone, depois do envio: o elo não pode ligar A à conversa de B
       const { data: conv, error: convErro } = await params.supabase.from('whatsapp_conversations')
@@ -402,7 +424,12 @@ async function garantirOrcamento(
 
   if (insErr?.code === '23505') {
     // Outra aba/tentativa já gravou — reusar (idempotente, sem duplicar).
-    const id = await orcamentoDaProposta(supabase, dedupeKey);
+    let id: string | null;
+    try {
+      id = await orcamentoDaProposta(supabase, dedupeKey);
+    } catch (e) {
+      return { id: null, erro: `o orçamento já foi gravado por outra aba, mas não consegui lê-lo: ${mensagemDeErro(e) ?? 'erro desconhecido'}` };
+    }
     return id ? { id, erro: null } : { id: null, erro: 'orçamento duplicado mas ilegível: não encontrado' };
   }
 
