@@ -300,6 +300,16 @@ describe('nomeParaSaudacao — como a mensagem chama o cliente', () => {
     ['CPF 000.000.000-00 OFICINA EXEMPLO', 'Oficina Exemplo'],
     ['OFICINA EXEMPLO CPF 000.***.***-00', 'Oficina Exemplo'],
     ['OFICINA EXEMPLO - CPF', 'Oficina Exemplo'],
+    ['OFICINA CPF *** 000 000 **', 'Oficina'],
+    ['OFICINA 000 *** *** 00', 'Oficina'],
+    ['OFICINA * * * 0 0 0 0 0 0 * *', 'Oficina'],
+    ['OFICINA 00.000.000/0001-00 EXEMPLO', 'Oficina Exemplo'],
+    ['OFICINA 00.000.000 / 0001 - 00', 'Oficina'],
+    ['OFICINA 000.000.000 - 00', 'Oficina'],
+    ['OFICINA 262 000.000.000-00', 'Oficina 262'], // o número do nome fica
+    ['OFICINA 262 00000000000', 'Oficina 262'],
+    ['OFICINA 262 00.000.000/0001-00', 'Oficina 262'],
+    ['OFICINA 262 ***000000**', 'Oficina 262'],
   ])('documento nunca vai na mensagem: %s', (cadastro, esperado) => expect(nomeParaSaudacao(cadastro)).toBe(esperado));
 
   it.each([null, undefined, '', '   ', '54.000.000', '***'])('sem nome (%s) → null, e a proposta trava', (v) => {

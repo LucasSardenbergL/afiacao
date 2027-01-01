@@ -208,8 +208,21 @@ export function avaliarCotacaoProposta(input: {
 
 /** Forma jurídica no fim do nome ("LTDA", "- ME", "EIRELI EPP", "S/A"): ninguém cumprimenta por ela. */
 const FORMA_JURIDICA = /[\s,.-]+(?:ltda|me|mei|epp|eireli|s\/a|s\.a)\.?$/i;
-/** CPF/CNPJ em qualquer escrita, com ou sem o rótulo: mascarado (tem *) ou 8+ dígitos, mesmo espaçados ou grudados em letra. */
-const DOCUMENTO = /(?:\b(?:CPF|CNPJ)\W*)?(?:(?:\d[\d.\-/]*)?\*[\d.*\-/]*|\d(?:[\s.\-/]*\d){7,})/gi;
+/**
+ * CPF/CNPJ, com ou sem o rótulo. Primeiro os formatos oficiais (CNPJ, CPF, CPF mascarado, raiz do CNPJ do MEI), que têm
+ * tamanho certo e por isso não levam junto um número que é do nome ("OFICINA 262 000.000.000-00"). Depois a rede: o que
+ * sobrar com máscara ou com 8+ dígitos sai inteiro; na dúvida, perde-se um número do nome, nunca se expõe um documento.
+ */
+const ROTULO_DOC = String.raw`(?:\b(?:CPF|CNPJ)[^\p{L}\d*]*)?`;
+const SEP = String.raw`[\s.\-/]*`;
+const DOCUMENTOS = [
+  String.raw`(?<!\d)\d{2}${SEP}\d{3}${SEP}\d{3}${SEP}\d{4}${SEP}\d{2}(?!\d)`,
+  String.raw`(?<!\d)\d{3}${SEP}\d{3}${SEP}\d{3}${SEP}\d{2}(?!\d)`,
+  String.raw`(?<![\d*])\*{3}${SEP}\d{3}${SEP}\d{3}${SEP}\*{2}(?![\d*])`,
+  String.raw`(?<!\d${SEP})\d{2}\.\d{3}\.\d{3}(?!${SEP}\d)`,
+  String.raw`(?:\d[\d\s.\-/]*)?\*(?:${SEP}[\d*])*`,
+  String.raw`\d(?:${SEP}\d){7,}`,
+].map((formato) => new RegExp(ROTULO_DOC + formato, 'giu'));
 const LIGACAO = new Set(['de', 'da', 'do', 'das', 'dos', 'e']);
 
 function palavraLegivel(p: string, i: number): string {
@@ -226,9 +239,8 @@ function palavraLegivel(p: string, i: number): string {
  * "Olá, S.!" é pior que um nome completo. null = não sobrou nome (trava sem_nome).
  */
 export function nomeParaSaudacao(cadastro: string | null | undefined): string | null {
-  let nome = (cadastro ?? '')
-    .replace(/&amp;/gi, '&')
-    .replace(DOCUMENTO, ' ').replace(/\b(?:CPF|CNPJ)[\s:.-]*$/i, '')
+  let nome = DOCUMENTOS.reduce((n, doc) => n.replace(doc, ' '), (cadastro ?? '').replace(/&amp;/gi, '&'))
+    .replace(/\b(?:CPF|CNPJ)[\s:.-]*$/i, '')
     .replace(/\s+/g, ' ').replace(/^[\s.,-]+|[\s,-]+$/g, '');
   while (FORMA_JURIDICA.test(nome)) nome = nome.replace(FORMA_JURIDICA, '');
   if (!/\p{L}/u.test(nome)) return null;
