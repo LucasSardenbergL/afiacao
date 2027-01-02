@@ -49,7 +49,9 @@ vi.mock('@/integrations/supabase/client', () => {
       })), error: null };
     }
     if (tabela === 'profiles') return { data: ids.map((id) => ({ user_id: id, name: `nome-${id}`, razao_social: null })), error: null };
-    return { data: [], error: null };
+    // route_contact_log: metade da base pediu para não ser contatada
+    const fora = ids.filter((id) => Number(id.slice(1)) % 2 === 1);
+    return { data: fora.map((id) => ({ customer_user_id: id, status: 'opt_out', created_at: '2026-12-01T12:00:00Z', data_rota: '2026-12-01' })).slice(de, ate + 1), error: null };
   };
   return {
     supabase: {
@@ -118,7 +120,8 @@ describe('useRouteContactList — leitura', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     const d = result.current.data!;
     const naTela = [...d.callQueue, ...d.whatsappQueue, ...d.resolvidosQueue];
-    expect(naTela.length).toBeGreaterThan(0);
+    expect(naTela).toHaveLength(N / 2);
+    expect(d.excluidos).toHaveLength(N / 2);
     expect(new Set(lidosDe('profiles').flatMap((l) => l.ids))).toEqual(new Set([...naTela.map((c) => c.customerUserId), 'vendedora']));
     for (const c of naTela) {
       expect(c).toMatchObject({ name: `nome-${c.customerUserId}`, phone: `tel-${c.customerUserId}`, farmerName: 'nome-vendedora' });
