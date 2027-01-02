@@ -19,7 +19,7 @@ P -f "$ROOT/supabase/schema-extensions-prelude.sql" >/dev/null 2>&1
 sed -E 's/^(CREATE SCHEMA public;)/-- \1/' "$ROOT/supabase/schema-snapshot.sql" | grep -vE '^\\(un)?restrict ' > "$TMPD/snap.sql"
 P --single-transaction -f "$TMPD/snap.sql" >/dev/null
 
-UIDM=00000000-0000-0000-0000-0000000000aa
+UIDM=00000000-0000-0000-0000-0000000000aa; UIDE=00000000-0000-0000-0000-0000000000ee
 P >/dev/null <<SQL
 -- o snapshot não traz as permissões de prod
 GRANT USAGE ON SCHEMA public, private TO authenticated;
@@ -27,7 +27,8 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO authenticated;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public, private TO authenticated;
 SET session_replication_role = replica;
 INSERT INTO auth.users(id) VALUES ('$UIDM');
-INSERT INTO user_roles(user_id, role) VALUES ('$UIDM', 'master');
+INSERT INTO auth.users(id) VALUES ('$UIDE');
+INSERT INTO user_roles(user_id, role) VALUES ('$UIDM', 'master'), ('$UIDE', 'employee');
 -- 40 pais, 1 insumo cada; 1 pai com receita repetida em venda de CFOP fora da lista e de outra empresa
 INSERT INTO omie_products(omie_codigo_produto, codigo, descricao, account, ativo, unidade)
 SELECT b + i, 'PAI' || i, 'PAI', a, true, 'UN' FROM generate_series(1, 40) i, (VALUES ('colacor', 1000), ('oben', 2000)) t(a, b)
@@ -46,6 +47,8 @@ CREATE TABLE antes AS SELECT * FROM v_sku_demanda_efetiva;
 SQL
 
 dif() { P -c "SELECT count(*) FROM ((TABLE v_sku_demanda_efetiva EXCEPT ALL TABLE antes) UNION ALL (TABLE antes EXCEPT ALL TABLE v_sku_demanda_efetiva)) d"; }
+# o mesmo como usuário logado: a RLS filtra por baixo, e o superusuário não a veria
+dif_logado() { P -c "GRANT SELECT ON antes TO authenticated; SET request.jwt.claim.sub='$1'; SET request.jwt.claims='{\"sub\":\"$1\",\"role\":\"authenticated\"}'; SET ROLE authenticated; SELECT count(*) FROM ((TABLE v_sku_demanda_efetiva EXCEPT ALL TABLE antes) UNION ALL (TABLE antes EXCEPT ALL TABLE v_sku_demanda_efetiva)) d"; }
 # maior nº de leituras de venda_items_history em um nó do plano, como usuário logado
 leituras() { P -c "SET enable_hashjoin=off; SET enable_mergejoin=off; SET request.jwt.claim.sub='$UIDM'; SET request.jwt.claims='{\"sub\":\"$UIDM\",\"role\":\"authenticated\"}'; SET ROLE authenticated; EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM v_sku_demanda_efetiva" \
   | python3 -c '
@@ -59,7 +62,7 @@ OK=0
 ig() { if [ "$2" = "$3" ]; then OK=$((OK + 1)); echo "  ok $1"; else echo "  FALHOU $1: esperado=$2 obtido=$3"; exit 1; fi; }
 vermelho() { case "$3" in ''|*[!0-9]*) echo "  FALHOU $1: sem medida ('$3')"; exit 1;; esac
   if [ "$2" = "$3" ]; then echo "  FALHOU $1: a sabotagem passou ($3)"; exit 1; else OK=$((OK + 1)); echo "  ok $1 (vermelho: $3)"; fi; }
-aplica() { P --single-transaction -f "$1" >/dev/null 2>"$TMPD/err"; }
+aplica() { P -v VERBOSITY=verbose --single-transaction -f "$1" >/dev/null 2>"$TMPD/err"; }
 
 echo "controle: a view antiga"
 ig "fixture explode a receita" t "$(P -c "SELECT count(*) > 100 FROM antes WHERE valor_total IS NULL AND sku_codigo_omie > 4000")"
@@ -69,9 +72,17 @@ P -c "SELECT relacl::text FROM pg_class WHERE oid='v_sku_demanda_efetiva'::regcl
 echo "migration"
 aplica "$MIG"; aplica "$MIG"
 ig "mesmas linhas" 0 "$(dif)"
+ig "mesmas linhas, master logado" 0 "$(dif_logado "$UIDM")"
+ig "mesmas linhas, employee logado" 0 "$(dif_logado "$UIDE")"
 ig "vendas lidas uma vez por ramo" 1 "$(leituras)"
 ig "ACL intacto" "$(cat "$TMPD/acl")" "$(P -c "SELECT relacl::text FROM pg_class WHERE oid='v_sku_demanda_efetiva'::regclass")"
 ig "sem papel de staff, zero linhas" 0 "$(P -c "SET request.jwt.claim.sub='00000000-0000-0000-0000-0000000000bb'; SET request.jwt.claims='{\"sub\":\"00000000-0000-0000-0000-0000000000bb\"}'; SET ROLE authenticated; SELECT count(*) FROM v_sku_demanda_efetiva")"
+
+( P -c "BEGIN; SELECT count(*) FROM v_sku_demanda_efetiva; SELECT pg_sleep(6); COMMIT" >/dev/null ) & LEITOR=$!
+for _ in $(seq 50); do [ "$(P -c "SELECT count(*) FROM pg_stat_activity WHERE wait_event='PgSleep'")" = 1 ] && break; sleep 0.1; done
+if aplica "$MIG"; then echo "  FALHOU: aplicou com a view em uso"; exit 1; fi
+grep -q "55P03" "$TMPD/err" || { echo "  FALHOU: abortou por outro motivo"; cat "$TMPD/err"; exit 1; }
+OK=$((OK + 1)); echo "  ok com a view em uso, desiste em 2 s"; wait "$LEITOR"
 
 echo "sabotagens (so a view, sem PRE/POS)"
 sed -n '/^CREATE OR REPLACE VIEW/,/;$/p' "$MIG" > "$TMPD/v.sql"

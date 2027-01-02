@@ -8,6 +8,8 @@
 -- parâmetros idênticas. O psql-ro tem BYPASSRLS e NÃO reproduz o defeito.
 -- Prova: db/test-demanda-efetiva-sem-releitura.sh
 -- ============================================================================================================
+-- Com a view em uso, aborta em 2 s em vez de enfileirar as consultas do app atrás da trava; é só repetir.
+SET LOCAL lock_timeout = '2s';
 -- [TRAVA] ALTER sem mudança: segura a view até o COMMIT. (LOCK TABLE em view travaria também as tabelas de baixo.)
 ALTER VIEW public.v_sku_demanda_efetiva SET (security_invoker = true);
 
