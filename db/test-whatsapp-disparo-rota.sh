@@ -2617,7 +2617,8 @@ sabota "SB11 gate sem a parada aberta da linha" check_b_gate "                  
 sabota "SB12 gate sem o alcance do cliente" check_b_gate "    RETURN 'parada_sem_fato_cliente';" "    RETURN NULL;"
 sabota "SB13 gate sem a parada sem telefone" check_b_gate "    RETURN 'parada_sem_telefone';" "    NULL;"
 sabota "SB14 gate sem a linha incoerente" check_b_gate "    RETURN 'linha_incoerente';" "    NULL;"
-sabota "SB15 reserva 'manual' sem o gate da consulta final (Codex D4-r3: o gate é só o final)" check_d4_snapshot "             ELSE public.whatsapp_reserva_gate_destino(public.whatsapp_chave_telefone(p_phone_e164), p_conversation_id, NULL, true)" "             ELSE NULL"
+# SB15 (reserva 'manual' sem o gate da consulta final, Codex D4-r3) saiu no lote 12 do scanner, pelo mesmo motivo da SB50:
+# o ELSE da consulta final só servia 'manual' e 'rota', que a lista fechada recusa antes (medido: a sabotagem fica verde).
 sabota "SB16 gatilho: reabertura_em mutável" check_b_gatilhos "       OR NEW.reabertura_em IS DISTINCT FROM OLD.reabertura_em THEN" "       OR false THEN"
 sabota "SB17 gatilho: reabertura_em forjável no INSERT" check_b_gatilhos "  IF NEW.reabertura_em IS NOT NULL THEN" "  IF false THEN"
 sabota "SB18 gatilho: conversa com evidência apagável" check_b_gatilhos "  IF EXISTS (SELECT 1 FROM public.whatsapp_messages m WHERE m.conversation_id = OLD.id AND m.direction = 'in') THEN" "  IF false THEN"

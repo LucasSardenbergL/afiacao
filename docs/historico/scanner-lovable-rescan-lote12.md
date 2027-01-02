@@ -36,7 +36,7 @@ Não incorporado, com motivo:
 - **F1, conferir o par antes do INSERT da reserva:** a ordem é a do corpo em produção, e a recusa desfaz a reserva (provado em L7). Mexer na ordem seria reescrever a função de envio além da condição.
 - **F5, expiração automática do pedido preso em `extraindo`:** o prazo de 5 minutos já devolve o pedido à fila de quem tentar de novo; recuperação automática é produto, não segurança.
 
-Consequência na suíte do WhatsApp: a sabotagem SB50 (gate final sem opt-out para `manual`/`rota`) saiu, porque o ramo ficou inalcançável com a lista fechada.
+Consequência na suíte do WhatsApp: as sabotagens SB15 e SB50 (gate da consulta final para `manual`/`rota`) saíram, porque o ramo ficou inalcançável com a lista fechada. Na rodada `C` a SB15 ainda apareceu vermelha, mas por um assert de virada do dia (D4.W20b) que nada tem com ela; na `pt_BR` ficou verde, que é o resultado verdadeiro.
 
 ## Provas
 
@@ -55,6 +55,10 @@ PG17 descartável, nos dois locales (`C` e `pt_BR.UTF-8`), cada sabotagem com co
 
 Adiado: 4 caminhos de `call_log`, para quando a telefonia voltar. `rag-reindex` **não** foi aceito: falta medir o volume de `standard_processes` e `kb_documents` e o custo de embeddings.
 
+## Painel (2027-01-01)
+
+Lido e marcado pelo navegador, sem passar pelo agente do Lovable. Aceitos com motivo escrito, 4 entradas (9 caminhos): endereço antes da aprovação, pedidos removidos (2), contas bancárias inativas (5) e cobertura de carteira. O painel foi de 13 para 9: os 6 deste lote (saem no scan seguinte ao deploy), `rag-reindex` e os 2 da telefonia.
+
 ## Produção
 
-A preencher no fecho da entrega.
+PR #4959. Pré-voo de colisão: `whatsapp_template_reservar` acusou vermelho por um rascunho de 11–12/12/2026 parado em duas worktrees (`20261211150000_whatsapp_disparo_rota.sql`, que virou a `20261213120000` já commitada) — não é concorrência viva. Aplicação das 4 migrations, deploy da edge e novo scan: registrar aqui quando forem feitos.
