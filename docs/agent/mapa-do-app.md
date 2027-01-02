@@ -40,7 +40,7 @@ Tudo autenticado vive em `<ProtectedRoute><AppShellLayout>` e se divide em faixa
 | Reposição / Compras | `/admin/reposicao/*`, `/admin/sku-mapeamento` | staff | pedidos do ciclo, sessão de compra, de-para Sayerlack | ✅ |
 | Governança / Gestão | `/governance/*`, `/gestao/*` | staff | saúde de dados, melhorias, grupos de cliente | ✅ (edge/cron escrevem) |
 | Base de Conhecimento / Processos | `/admin/knowledge-base/*`, `/admin/standard-processes/*` | staff | boletim↔SKU, processos-padrão | 🧊 até 10/01/2027 |
-| Telefonia / WhatsApp / Rota | `/telefonia`, `/whatsapp/*`, `/rota/*` | staff | discador WebRTC, atendimento, roteirização | ✅ `/telefonia` (25/11/2026) e `/whatsapp` (01/01/2027; envio automático desligado) · 🧊 `/rota/*` até 10/01/2027 |
+| Telefonia / WhatsApp / Rota | `/telefonia`, `/whatsapp/*`, `/rota/*` | staff | discador WebRTC, atendimento, roteirização | ✅ `/telefonia` (25/11/2026), `/whatsapp` (01/01/2027; envio automático desligado) e `/rota/propostas` (01/01/2027) · 🧊 `/rota/ligacoes/*` e `/admin/route-planner` até 10/01/2027 |
 | Caça (prospecção) | `/caca` | `RequireCaca` | prospecção de leads | ✅ |
 | Plataforma (config/design/docs) | `/ai-ops`, `/design-system`, `/settings`, `/admin/ajuda` | staff | ai-ops, design system, ajuda | ✅ |
 

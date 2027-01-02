@@ -461,7 +461,7 @@ function PropostaRow({ cliente, prazo, dia }: { cliente: RouteContactItem; prazo
 export default function RotaPropostas() {
   // acompanha a virada: a aba aberta de um dia para o outro não segue na rota (nem no "amanhã") de ontem
   const workday = useHojeSP();
-  const { data, status, fetchStatus, isFetching, refetch } = useRouteContactList(workday);
+  const { data, status, fetchStatus, isFetching, refetch } = useRouteContactList(workday, { pararSemEntrega: true });
   const estado = estadoDeLeitura({ status, fetchStatus });
 
   if (estado === 'carregando') return <PageSkeleton variant="list" />;

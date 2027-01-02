@@ -51,7 +51,7 @@ export function useCriticaFila(acoes: AcaoSugerida[], topN = 5): Map<string, Evi
   // abaixo (data ausente ⇒ null) — nunca lista vazia, que se passaria por "sem sinal".
   const slaQ = useWhatsappSla({ enabled: rotaCongelada('/whatsapp', MODULOS) === null });
 
-  const rota = useRouteContactList(workdayIso, { enabled: rotaCongelada('/rota', MODULOS) === null });
+  const rota = useRouteContactList(workdayIso, { enabled: rotaCongelada('/rota/ligacoes', MODULOS) === null });
   const tarefas = useMinhasTarefas({ enabled: rotaCongelada('/tarefas', MODULOS) === null });
   const metricsQ = useQuery({
     queryKey: ['critica-metrics', topIds],

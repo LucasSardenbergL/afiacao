@@ -14,6 +14,7 @@
 
 export type MotivoFilaVazia =
   | 'sem_cidade'       // a rota D-1 não tem cidade programada (dia legítimo sem rota)
+  | 'sem_entrega_amanha' // a tela não mostra fila em véspera sem entrega: os clientes nem foram lidos
   | 'sem_candidato'    // há cidade, mas nenhum cliente da carteira mora nela
   | 'todos_excluidos'  // há candidatos, mas todos caíram num gate (opt-out/cadência/valor/jit)
   | 'sem_capacidade';  // candidatos passaram o gate e a fila AINDA saiu vazia (cap=0)

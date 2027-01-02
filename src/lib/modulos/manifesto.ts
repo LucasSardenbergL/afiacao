@@ -940,13 +940,14 @@ export const MODULOS: ModuloApp[] = [
     // com 1 vendedora no ramal Nvoip já cadastrado (decisão Lucas). Sinal de saída do piloto =
     // call_log + farmer_calls dela vs o extrato da Nvoip.
     // WhatsApp (/whatsapp) DESCONGELADO em 2027-01-01 (decisão Lucas). Só a tela: o envio automático
-    // segue desligado (whatsapp_disparo_rota_config.envio_ativo). Rota segue congelada.
+    // segue desligado (whatsapp_disparo_rota_config.envio_ativo). No mesmo dia saiu também
+    // /rota/propostas (as propostas do WhatsApp); ligações da rota e route-planner seguem congelados.
     status: "ativo",
     rotasCongeladas: {
-      prefixos: ["/rota", "/admin/route-planner"],
+      prefixos: ["/rota/ligacoes", "/admin/route-planner"],
       desde: "2026-10-12",
       ate: "2027-01-10",
-      motivo: "0 linha em route_visits (psql-ro 2026-10-12); a telefonia saiu do congelamento em 2026-11-25 e o WhatsApp em 2027-01-01",
+      motivo: "0 linha em route_visits (psql-ro 2026-10-12); a telefonia saiu do congelamento em 2026-11-25 e o WhatsApp, com /rota/propostas, em 2027-01-01",
     },
     codigo: [
       "src/lib/call/**",
@@ -1020,6 +1021,7 @@ export const MODULOS: ModuloApp[] = [
       "src/hooks/__tests__/useRoutePlanner.tipo-de-parada.test.ts",
       "src/pages/__tests__/RotaPropostas.erro-honesto.test.tsx",
       "src/pages/__tests__/RotaPropostas.virada-do-dia.test.tsx",
+      "src/queries/__tests__/useRouteContactList.leitura.test.tsx",
       "src/pages/__tests__/Telefonia.test.tsx",
       "src/pages/__tests__/Telefonia.fase43.test.tsx",
       "src/utils/__tests__/whatsappShare.test.ts",
