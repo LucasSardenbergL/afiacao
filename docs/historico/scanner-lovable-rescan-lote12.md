@@ -10,7 +10,7 @@ Continuação do [lote 11](scanner-lovable-rescan-lote11.md). Scan de 2027-01-01
 | F2 | Funcionário com acesso ao financeiro mexia no saldo de referência e na conferência do extrato | `banco_conta_registrar_ancora`, `banco_extrato_marcar_conferido`, `banco_conciliacao_classificar` | As duas primeiras exigem master (42501) antes de qualquer consulta; a terceira perdeu o EXECUTE de `authenticated` e só o serviço a chama. A tela esconde as duas ações para quem não é master |
 | F3 | Auditoria de tarefa gravava evento sem ter mudado a tarefa | `auditar_tarefa` | Sem linha afetada, recusa com P0002 e não grava o evento. A tela avisa "Esta prova já foi auditada" e recarrega a lista |
 | F4 | Registro de execução com datas e desfecho escolhidos pelo navegador | `private.carimba_autoria` (ramo `acoes_execucoes`) | Início e fim são do relógio do servidor, o autor e a ação não mudam depois de gravados, e a linha que já terminou não muda mais (42501) |
-| F5 | Extração de pedido programado repetível e gravada em duas escritas | edge `pedido-programado-extrair` + 3 RPCs novas | Só roda em `extraindo` ou `erro_extracao` (409 no resto); reserva a tentativa antes de gastar IA; itens e cabeçalho entram numa transação que reconfere a tentativa; o erro só é gravado pela tentativa vigente |
+| F5 | Extração de pedido programado repetível e gravada em duas escritas | edge `pedido-programado-extrair` + 3 RPCs novas | Só roda em `extraindo` ou `erro_extracao` (409 no resto); reserva a tentativa antes de gastar IA, e uma tentativa viva (menos de 5 minutos) recusa a segunda chamada; itens e cabeçalho entram numa transação que reconfere a tentativa e recusa pedido com item já enviado; o erro só é gravado pela tentativa vigente |
 
 Decisões: financeiro **só master** (founder); lista fechada no F1 (Codex).
 
@@ -26,14 +26,26 @@ Nenhuma outra RPC de escrita usa só `fin_user_can_access`. O que continua abert
 - **Qualquer usuário logado, inclusive cliente, executa:** `fin_sync_watchdog_check()` e `reposicao_param_limbo_watchdog()` — `SECURITY DEFINER` sem conferência de papel.
 - **A conferir:** `fin_period_overrides` (edita quem abriu), `fin_refresh_analise_dimensoes()` e cerca de 35 tabelas `fin_*` com permissão de escrita concedida a `authenticated` e `anon`, barradas só por RLS.
 
+## Segunda opinião (Codex, sobre o diff final)
+
+Sem P0. Incorporado: prazo da tentativa viva e recusa de pedido com item já enviado (F5), conferência prévia dos corpos na migration do F5, e cinco asserts que passariam com a correção removida (controle do bloco da lista fechada, ordem do gate na conferência, ação congelada no fechamento, `falhar` em pedido cancelado, execução real da classificação pelo serviço).
+
+Não incorporado, com motivo:
+
+- **F4, exigir `executando` na policy de INSERT:** não fecha nada. O desfecho é informado pelo navegador também no fechamento; quem quisesse forjar um "sucesso" faria em dois passos. O que o lote garante é o que o banco pode garantir: datas, autor e imutabilidade depois do fim.
+- **F1, conferir o par antes do INSERT da reserva:** a ordem é a do corpo em produção, e a recusa desfaz a reserva (provado em L7). Mexer na ordem seria reescrever a função de envio além da condição.
+- **F5, expiração automática do pedido preso em `extraindo`:** o prazo de 5 minutos já devolve o pedido à fila de quem tentar de novo; recuperação automática é produto, não segurança.
+
+Consequência na suíte do WhatsApp: a sabotagem SB50 (gate final sem opt-out para `manual`/`rota`) saiu, porque o ramo ficou inalcançável com a lista fechada.
+
 ## Provas
 
 PG17 descartável, nos dois locales (`C` e `pt_BR.UTF-8`), cada sabotagem com controle verde na mesma invocação:
 
 - `db/test-whatsapp-disparo-rota.sh` — F1: bloco `check_lista_fechada` (L1 a L9), A0j a A0m, 3 sabotagens novas; os casos que usavam um terceiro template foram convertidos para os dois pares válidos sem perder a cobertura de limite, virada do dia e consentimento.
-- `db/test-banco-conciliacao-f2.sh` — F2: seção "lote 12", 7 sabotagens novas.
-- `db/test-seg-lote12-execucoes-tarefas.sh` — F3 e F4: 28 asserts, 9 sabotagens.
-- `db/test-seg-lote12-pedido-programado.sh` — F5: 27 asserts, 9 sabotagens.
+- `db/test-banco-conciliacao-f2.sh` — F2: seção "lote 12", 8 sabotagens novas.
+- `db/test-seg-lote12-execucoes-tarefas.sh` — F3 e F4: 29 asserts, 10 sabotagens.
+- `db/test-seg-lote12-pedido-programado.sh` — F5: 34 asserts, 12 sabotagens.
 
 ## Sem mudança (aceitos no painel)
 

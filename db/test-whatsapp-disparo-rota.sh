@@ -412,6 +412,7 @@ check_lista_fechada() { # scanner Lovable, lote 12: só os dois pares template/o
   eq "L5 template de proposta com origem 'rota' ⇒ origem_incompativel" "$(tpl "rota:5" "$K1" "+55$K1" rota "$S")" "vaga_recusada:origem_incompativel"
   eq "L6 template de proposta com origem desconhecida ⇒ origem_incompativel" "$(tpl "x:6" "$K1" "+55$K1" outra "$S")" "vaga_recusada:origem_incompativel"
   eq "L7 nenhuma das recusas deixou reserva nem gastou o teto do dia" "$(sends)/$(teto_hoje)" "0/0"
+  base # fixture limpa: sob sabotagem uma das recusas acima vira reserva e tomaria a dedupe dos controles
   eq "L8 controle: o par da proposta reserva" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "reservado"
   k=$(stp 301)
   eq "L9 controle: o par do aviso de pedido reserva" "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
@@ -2671,9 +2672,9 @@ LANGUAGE plpgsql VOLATILE"
 sabota "SB47 gate do topo sem a pendência do cliente (origem manual) (Codex D4 #6)" check_d4_snapshot "    (SELECT min(public.whatsapp_inbound_pendencia_cliente(u.id))" "    (SELECT min(NULL::text)"
 sabota "SB48 sem o desvio de conflito no registrar (Codex D4-r2 #7)" check_d4_conflito "  IF v_parar AND EXISTS (SELECT 1 FROM public.whatsapp_inbound_paradas p" "  IF false AND EXISTS (SELECT 1 FROM public.whatsapp_inbound_paradas p"
 sabota "SB49 alcance recalculado a cada INSERT do laço (Codex D4-r2 #1)" check_d4_congelado "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, x.alcance, NEW.received_at)" "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, public.whatsapp_vinculos_largos(x.chave), NEW.received_at)"
-sabota "SB50 gate final sem o opt_out para 'manual'/'rota' (Codex D4-r2 #6)" check_d4_snapshot "p_conversation_id, NULL, true)
-           END," "p_conversation_id, NULL, false)
-           END,"
+# SB50 (gate final sem o opt_out para 'manual'/'rota', Codex D4-r2 #6) saiu no lote 12 do scanner: a lista fechada
+# recusa 'manual' e 'rota' antes da consulta final, e o ramo que ela sabotava ficou inalcançável (medido: a sabotagem
+# deixa de ficar vermelha). O opt_out do 1-toque segue provado em D4.M2; a recusa das duas origens, em L1/L2/L5.
 sabota "SB51 veto final só com o cliente da proposta (Codex D4-r2 #2)" check_d4_espera "  v_pend := public.whatsapp_reserva_gate_destino(p_chave, p_conversa, p_cliente, false);" "  v_pend := COALESCE(public.whatsapp_inbound_pendencia(p_chave), public.whatsapp_inbound_pendencia_cliente(p_cliente));"
 sabota "SB52 tier fora da consulta final (Codex D4-r2 #3 / D4-r3 #2)" check_p0_tier_comum "             p_dedupe_key, v_ref) tr ON p_origem IN ('proposta', 'rota')" "             p_dedupe_key, v_ref) tr ON false"
 sabota "SB53 aviso de pedido sem o veto na consulta final (Codex D4-r2 #3)" check_status_pedido "               ELSE public.whatsapp_reserva_veto_final('status_pedido', p_conversation_id, v_chave, v_cliente, false, v_ref) END" "               ELSE NULL END"

@@ -7,4 +7,4 @@
 # controle verde na mesma invocacao; rodada local em C e pt_BR no PR.
 # Lote 12 do scanner Lovable (20270101200100): saldo de referência e conferência do extrato só para master; a
 # classificação perde o EXECUTE de authenticated. Mais 7 sabotagens (gate, ACL e PÓS, uma por vez).
-db/test-banco-conciliacao-f2.sh 80  falsificar=43
+db/test-banco-conciliacao-f2.sh 80  falsificar=44

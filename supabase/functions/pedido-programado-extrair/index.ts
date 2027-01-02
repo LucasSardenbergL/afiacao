@@ -165,6 +165,10 @@ Deno.serve(async (req) => {
   if (resErr || !reserva) {
     return json(500, { error: `Reserva da extração falhou: ${resErr?.message ?? "sem resposta do banco"}` });
   }
+  if (reserva.resultado === "em_andamento") {
+    // Outra chamada já está extraindo este pedido (tentativa viva, < 5 min): recusa ANTES de gastar IA de novo.
+    return json(409, { error: "A extração deste pedido já está em andamento — aguarde terminar.", status: "extraindo" });
+  }
   if (reserva.resultado !== "reservado" || !reserva.tentativa) {
     return json(409, { error: ESTADO_INVALIDO, status: reserva.status_atual ?? null });
   }
@@ -248,7 +252,7 @@ Deno.serve(async (req) => {
       };
     });
     // 6. Itens + cabeçalho numa transação só, no banco: trava o pedido, revalida estado e tentativa, troca os
-    //    itens ainda sem envio e ativa. Falhou no meio ⇒ nada gravado (os itens antigos ficam).
+    //    itens (recusa se algum já foi enviado) e ativa. Falhou no meio ⇒ nada gravado (os itens antigos ficam).
     const { data: gravData, error: gravErr } = await supabase.rpc("pedido_programado_extracao_gravar", {
       p_pedido_id: pedido_programado_id,
       p_tentativa: tentativa,
@@ -262,6 +266,10 @@ Deno.serve(async (req) => {
     });
     if (gravErr) throw new Error(`Gravação da extração falhou: ${gravErr.message}`);
     const gravacao = (Array.isArray(gravData) ? gravData[0] : gravData) as { resultado?: string } | null | undefined;
+    if (gravacao?.resultado === "itens_ja_enviados") {
+      // Regravar o PDF inteiro deixaria um item já enviado ao Omie livre para novo envio: vira erro visível.
+      throw new Error("Este pedido já tem itens enviados ao Omie — a extração não regrava os itens.");
+    }
     if (gravacao?.resultado !== "gravado") {
       // Outra tentativa assumiu o pedido (ou ele mudou de estado) enquanto esta extraía: nada gravado por aqui.
       return json(409, { error: "Extração superada por outra tentativa — nada gravado por esta chamada." });

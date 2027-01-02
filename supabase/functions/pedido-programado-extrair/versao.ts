@@ -2,7 +2,7 @@
 // Classificador da sonda (money-path, compartilhado): `_shared/sonda-versao.ts`.
 //
 // Efeito desta edge: extrai o PDF do pedido de compra com o Claude (token pago) e, só para pedido
-// 'extraindo'/'erro_extracao', troca os itens sem envio e ativa o header — numa transação, pelas RPCs
+// 'extraindo'/'erro_extracao', troca os itens (recusa se algum já foi enviado) e ativa o header — numa transação, pelas RPCs
 // `pedido_programado_extracao_*` (migration 20270101200300; a edge v1.3 depende dela aplicada).
 //
 // Entrou na 12ª leva (2026-09-05) pelo critério "escrita money-path no NOSSO banco", e é a

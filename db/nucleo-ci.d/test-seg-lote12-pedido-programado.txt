@@ -1,4 +1,5 @@
 # Lote 12 do scanner Lovable (20270101200300): a extração de pedido programado reserva a tentativa antes de gastar IA,
 # grava itens e cabeçalho numa transação que reconfere a tentativa, e o erro só vale para a tentativa vigente.
-# 9 sabotagens (estado, tentativa, ACL e PÓS, uma por vez) com controle na mesma rodada.
-db/test-seg-lote12-pedido-programado.sh 25  falsificar=9
+# Tentativa viva (5 min) recusa a segunda chamada; pedido com item já enviado não é regravado.
+# 12 sabotagens (estado, prazo, tentativa, item enviado, PRE, ACL e PÓS, uma por vez) com controle na mesma rodada.
+db/test-seg-lote12-pedido-programado.sh 32  falsificar=12

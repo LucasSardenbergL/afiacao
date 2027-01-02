@@ -76,7 +76,8 @@ if [ "${1:-}" = "--falsificar" ]; then
     l12_conferido_sem_master_sem_pos:l12_conferido_employee
     l12_classificar_sem_revoke:l12_migration_aplica
     l12_classificar_sem_revoke_sem_pos:l12_classificar_master_logado,l12_classificar_acl
-    l12_gate_depois_da_consulta_sem_pos:l12_ancora_gate_antes_da_consulta"
+    l12_gate_depois_da_consulta_sem_pos:l12_ancora_gate_antes_da_consulta
+    l12_conferido_gate_depois_da_trava_sem_pos:l12_conferido_gate_antes_da_consulta"
   LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/falsifica-banco-conciliacao-f2.XXXXXX")"
   echo "== CONTROLE (locale=${LOCALE_TESTE:-C}) =="
   if ! SABOTAGEM="" bash "$0" > "$LOGDIR/controle.log" 2>&1; then
@@ -216,6 +217,16 @@ case "${SABOTAGEM:-}" in
     sabotar12 "  IF NOT public.fin_user_can_access(v_company) THEN
     RAISE EXCEPTION 'banco_conta_registrar_ancora: sem acesso" "  IF NOT public.has_role(v_uid, 'master'::public.app_role) OR NOT public.fin_user_can_access(v_company) THEN
     RAISE EXCEPTION 'banco_conta_registrar_ancora: sem acesso"
+    sem_pos12 ;;
+  # o gate de master so DEPOIS da leitura com trava do arquivo: o funcionario trava a linha e distingue arquivo que existe
+  l12_conferido_gate_depois_da_trava_sem_pos)
+    sabotar12 "  IF NOT public.has_role(v_uid, 'master'::public.app_role) THEN
+    RAISE EXCEPTION 'banco_extrato_marcar_conferido: so master marca conferido' USING ERRCODE = '42501';
+  END IF;
+" ""
+    sabotar12 "  IF NOT public.fin_user_can_access(v_company) THEN
+    RAISE EXCEPTION 'banco_extrato_marcar_conferido: sem acesso" "  IF NOT public.has_role(v_uid, 'master'::public.app_role) OR NOT public.fin_user_can_access(v_company) THEN
+    RAISE EXCEPTION 'banco_extrato_marcar_conferido: sem acesso"
     sem_pos12 ;;
   *) echo "sabotagem desconhecida: $SABOTAGEM"; exit 2 ;;
 esac
@@ -587,12 +598,14 @@ CONF="SELECT public.banco_extrato_marcar_conferido('00000000-0000-0000-0000-0000
 eq l12_conferido_employee       "$(estado "$U_EMP"  authenticated "$CONF")/$(conf12)" "42501/nulo"
 eq l12_conferido_customer       "$(estado "$U_CLI"  authenticated "$CONF")/$(conf12)" "42501/nulo"
 eq l12_conferido_permissao_avulsa "$(estado "$U_OBEN" authenticated "$CONF")/$(conf12)" "42501/nulo"
+# o gate de master vem ANTES da leitura com trava: arquivo inexistente tambem e 42501 para o funcionario (nao P0002)
+eq l12_conferido_gate_antes_da_consulta "$(estado "$U_EMP" authenticated "SELECT public.banco_extrato_marcar_conferido('00000000-0000-0000-0000-000000000000')")" "42501"
 eq l12_conferido_master         "$(estado "$U_MASTER" authenticated "$CONF")/$(conf12)" "00000/$U_MASTER"
 CLA="SELECT * FROM public.banco_conciliacao_classificar('oben', '$ID_OBEN', '2026-10-01', '2026-10-31')"
 eq l12_classificar_master_logado "$(estado "$U_MASTER" authenticated "$CLA")" "42501"
 eq l12_classificar_employee     "$(estado "$U_EMP"    authenticated "$CLA")" "42501"
 eq l12_classificar_anon         "$(estado ''          anon          "$CLA")" "42501"
-eq l12_classificar_servidor     "$(Pq -c "SET test.role = 'service_role'; SET ROLE service_role; SELECT count(*) >= 0 FROM public.banco_conciliacao_classificar('oben', '$ID_OBEN', '2026-10-01', '2026-10-31')" 2>&1 | tail -1)" "t"
+eq l12_classificar_servidor     "$(Pq -c "SET test.role = 'service_role'; SET ROLE service_role; SELECT count(*) > 0 FROM public.banco_conciliacao_classificar('oben', '$ID_OBEN', '2026-10-01', '2026-10-31')" 2>&1 | tail -1)" "t"
 eq l12_classificar_acl          "$(Pq -c "SELECT concat_ws('|', has_function_privilege('public', f, 'EXECUTE'), has_function_privilege('anon', f, 'EXECUTE'), has_function_privilege('authenticated', f, 'EXECUTE'), has_function_privilege('service_role', f, 'EXECUTE')) FROM (SELECT 'public.banco_conciliacao_classificar(text,uuid,date,date)'::regprocedure AS f) x")" "f|f|f|t"
 eq l12_rpcs_acl                 "$(Pq -c "SELECT string_agg(concat_ws('|', has_function_privilege('public', f, 'EXECUTE'), has_function_privilege('anon', f, 'EXECUTE'), has_function_privilege('authenticated', f, 'EXECUTE')), ' ') FROM unnest(ARRAY['public.banco_conta_registrar_ancora(uuid,date,bigint)', 'public.banco_extrato_marcar_conferido(uuid)']::regprocedure[]) f")" "f|f|t f|f|t"
 

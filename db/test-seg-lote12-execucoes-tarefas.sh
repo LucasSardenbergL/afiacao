@@ -26,6 +26,7 @@ if [ "${1:-}" = "--falsificar" ]; then
     update_sem_imutavel:x_migration_aplica
     update_sem_imutavel_sem_pos:x4_fechamento_unico,x4_reabrir
     update_fim_informado_sem_pos:x4_fecha
+    update_acao_livre_sem_pos:x4_fecha_congela_acao_e_autor
     update_fim_em_executando_sem_pos:x4_executando_sem_fim"
   LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/falsifica-$NOME.XXXXXX")"
   echo "== CONTROLE (locale=${LOCALE_TESTE:-C}) =="
@@ -109,6 +110,8 @@ case "${SABOTAGEM:-}" in
   update_sem_imutavel_sem_pos) tira_imutavel; sem_pos ;;
   update_fim_informado_sem_pos) sabotar "      NEW.finalizado_em := CASE WHEN NEW.status = 'executando' THEN NULL ELSE now() END;" \
                                         "      NEW.finalizado_em := CASE WHEN NEW.status = 'executando' THEN NULL ELSE NEW.finalizado_em END;"; sem_pos ;;
+  update_acao_livre_sem_pos)   sabotar "      NEW.acao := OLD.acao;
+" ""; sem_pos ;;
   update_fim_em_executando_sem_pos) sabotar "      NEW.finalizado_em := CASE WHEN NEW.status = 'executando' THEN NULL ELSE now() END;" \
                                             "      NEW.finalizado_em := CASE WHEN NEW.status = 'executando' THEN NEW.finalizado_em ELSE now() END;"; sem_pos ;;
   *) echo "sabotagem desconhecida: $SABOTAGEM"; exit 2 ;;
@@ -268,6 +271,8 @@ eq x4_executando_sem_fim     "$(estado "$U" authenticated "UPDATE public.acoes_e
    "00000/executando|servidor|nula|Bia|manual|1"
 eq x4_fecha                  "$(estado "$U" authenticated "UPDATE public.acoes_execucoes SET status = 'sucesso', finalizado_em = '2020-01-02 00:00+00', iniciado_em = '2020-01-01 00:00+00', acao = 'a.abre', origem = 'automatica', executado_por_nome = 'Outro', detalhes = '{\"n\":2}' WHERE acao = 'a.abre'")/$(ex a.abre)" \
    "00000/sucesso|servidor|servidor|Bia|manual|2"
+# fechar trocando a acao e o autor: os dois ficam como nasceram (a linha segue achavel por 'a.troca', de Bia)
+eq x4_fecha_congela_acao_e_autor "$(estado "$U" authenticated "$INS) VALUES ('a.troca', '$U', NULL, NULL, NULL)")$(estado "$U" authenticated "UPDATE public.acoes_execucoes SET status = 'sucesso', acao = 'a.outra', executado_por = '$G' WHERE acao = 'a.troca'")/$(Pq -c "SELECT concat_ws('|', count(*) FILTER (WHERE acao = 'a.troca' AND executado_por = '$U' AND status = 'sucesso'), count(*) FILTER (WHERE acao = 'a.outra')) FROM public.acoes_execucoes WHERE acao IN ('a.troca', 'a.outra')")" "0000000000/1|0"
 eq x4_fechamento_unico       "$(estado "$U" authenticated "UPDATE public.acoes_execucoes SET status = 'erro', detalhes = '{\"n\":3}' WHERE acao = 'a.abre'")/$(ex a.abre)" \
    "42501/sucesso|servidor|servidor|Bia|manual|2"
 eq x4_terminal_nao_muda_detalhe "$(estado "$U" authenticated "UPDATE public.acoes_execucoes SET detalhes = '{\"n\":4}' WHERE acao = 'a.abre'")/$(ex a.abre)" \

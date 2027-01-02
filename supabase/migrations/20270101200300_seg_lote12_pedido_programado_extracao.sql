@@ -4,19 +4,42 @@
 -- cancelado, apagava os itens sem envio, regravava e devolvia o pedido a 'ativo' — e, se falhasse no meio (itens
 -- apagados, insert recusado), deixava o pedido sem itens e marcado como erro. Três funções, só para o service_role:
 --   pedido_programado_extracao_reservar — antes de gastar IA: só 'extraindo' ou 'erro_extracao' reservam; a reserva
---     grava uma tentativa (uuid) no pedido e o deixa 'extraindo'. Uma reserva nova supera a anterior.
+--     grava uma tentativa (uuid) no pedido e o deixa 'extraindo'. Com uma tentativa viva (reservada há menos de
+--     5 minutos) a segunda chamada é recusada ('em_andamento') antes de gastar IA; vencido o prazo — a edge morreu
+--     no meio — a reserva nova supera a anterior, e o pedido não fica preso.
 --   pedido_programado_extracao_gravar — itens e cabeçalho numa transação, com o pedido travado e o estado revalidado:
---     só grava se o pedido ainda está 'extraindo' COM a tentativa de quem chama.
+--     só grava se o pedido ainda está 'extraindo' COM a tentativa de quem chama, e recusa ('itens_ja_enviados')
+--     se algum item do pedido já foi enviado ao Omie — regravar o PDF inteiro o deixaria livre para novo envio.
 --   pedido_programado_extracao_falhar — marca 'erro_extracao' só se a tentativa ainda é a vigente: o erro de uma
 --     tentativa superada não derruba o pedido que outra tentativa já ativou.
--- Coluna nova: pedidos_programados.extracao_tentativa (uuid, nula fora de uma extração em curso).
+-- Colunas novas: pedidos_programados.extracao_tentativa (uuid) e extracao_reservada_em (timestamptz), nulas fora de
+-- uma extração em curso.
 -- Medido em prod (psql-ro, 2027-01-01): pedidos_programados e pedidos_programados_itens existem; o front só chama a
 -- edge logo depois de criar o pedido 'extraindo'. Prova: db/test-seg-lote12-pedido-programado.sh.
 -- Sem BEGIN/COMMIT: a transação é do executor (bun run db:aplicar).
 
 SET LOCAL lock_timeout = '5s';
 
+-- PRE: função já presente só com o corpo provado aqui (re-aplicação); outro corpo é deriva e aborta.
+DO $pre$
+DECLARE
+  f regprocedure;
+  r record;
+BEGIN
+  FOR r IN SELECT * FROM (VALUES
+      ('public.pedido_programado_extracao_reservar(uuid)', '418fee93c58b742ebfe1315e72a12d3d'),
+      ('public.pedido_programado_extracao_gravar(uuid,uuid,jsonb,jsonb)', 'c90b8f8f6b0d43d457a0d38370f7178f'),
+      ('public.pedido_programado_extracao_falhar(uuid,uuid,text)', 'd9cecdc7194125cd564ec72fbd8c5b40')) v(assinatura, md5_corpo) LOOP
+    f := to_regprocedure(r.assinatura);
+    IF f IS NOT NULL AND (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid = f) IS DISTINCT FROM r.md5_corpo THEN
+      RAISE EXCEPTION 'PRE FALHOU: % ja existe com outro corpo (deriva)', r.assinatura;
+    END IF;
+  END LOOP;
+END
+$pre$;
+
 ALTER TABLE public.pedidos_programados ADD COLUMN IF NOT EXISTS extracao_tentativa uuid;
+ALTER TABLE public.pedidos_programados ADD COLUMN IF NOT EXISTS extracao_reservada_em timestamptz;
 
 CREATE OR REPLACE FUNCTION public.pedido_programado_extracao_reservar(p_pedido_id uuid)
  RETURNS TABLE(resultado text, tentativa uuid, status_atual text)
@@ -28,8 +51,13 @@ DECLARE
   v_status    text;
 BEGIN
   UPDATE public.pedidos_programados AS p
-     SET status = 'extraindo', erro_motivo = NULL, extracao_tentativa = pg_catalog.gen_random_uuid()
-   WHERE p.id = p_pedido_id AND p.status IN ('extraindo', 'erro_extracao')
+     SET status = 'extraindo', erro_motivo = NULL, extracao_tentativa = pg_catalog.gen_random_uuid(),
+         extracao_reservada_em = pg_catalog.clock_timestamp()
+   WHERE p.id = p_pedido_id
+     AND (p.status = 'erro_extracao'
+          OR (p.status = 'extraindo'
+              AND (p.extracao_tentativa IS NULL OR p.extracao_reservada_em IS NULL
+                   OR p.extracao_reservada_em <= pg_catalog.clock_timestamp() - interval '5 minutes')))
   RETURNING p.extracao_tentativa INTO v_tentativa;
   IF v_tentativa IS NOT NULL THEN
     RETURN QUERY SELECT 'reservado'::text, v_tentativa, 'extraindo'::text;
@@ -38,6 +66,8 @@ BEGIN
   SELECT p.status INTO v_status FROM public.pedidos_programados p WHERE p.id = p_pedido_id;
   IF NOT FOUND THEN
     RETURN QUERY SELECT 'inexistente'::text, NULL::uuid, NULL::text;
+  ELSIF v_status = 'extraindo' THEN
+    RETURN QUERY SELECT 'em_andamento'::text, NULL::uuid, v_status;
   ELSE
     RETURN QUERY SELECT 'estado_invalido'::text, NULL::uuid, v_status;
   END IF;
@@ -78,8 +108,14 @@ BEGIN
     RETURN;
   END IF;
 
+  IF EXISTS (SELECT 1 FROM public.pedidos_programados_itens i
+              WHERE i.pedido_programado_id = p_pedido_id AND i.envio_id IS NOT NULL) THEN
+    RETURN QUERY SELECT 'itens_ja_enviados'::text, 0;
+    RETURN;
+  END IF;
+
   DELETE FROM public.pedidos_programados_itens i
-   WHERE i.pedido_programado_id = p_pedido_id AND i.envio_id IS NULL;
+   WHERE i.pedido_programado_id = p_pedido_id;
 
   INSERT INTO public.pedidos_programados_itens
     (pedido_programado_id, codigo_item_cliente, num_ordem_cliente, descricao_cliente, quantidade, unidade,
@@ -98,7 +134,8 @@ BEGIN
          status = 'ativo',
          erro_motivo = NULL,
          extracao_bruta = p_cabecalho->'extracao_bruta',
-         extracao_tentativa = NULL
+         extracao_tentativa = NULL,
+         extracao_reservada_em = NULL
    WHERE p.id = p_pedido_id;
 
   RETURN QUERY SELECT 'gravado'::text, v_n;
@@ -112,7 +149,8 @@ CREATE OR REPLACE FUNCTION public.pedido_programado_extracao_falhar(p_pedido_id 
 AS $function$
 BEGIN
   UPDATE public.pedidos_programados AS p
-     SET status = 'erro_extracao', erro_motivo = pg_catalog.left(p_motivo, 2000), extracao_tentativa = NULL
+     SET status = 'erro_extracao', erro_motivo = pg_catalog.left(p_motivo, 2000), extracao_tentativa = NULL,
+         extracao_reservada_em = NULL
    WHERE p.id = p_pedido_id AND p.status = 'extraindo' AND p.extracao_tentativa = p_tentativa;
   RETURN FOUND;
 END
@@ -134,10 +172,14 @@ BEGIN
                    AND attname = 'extracao_tentativa' AND NOT attisdropped AND atttypid = 'uuid'::regtype) THEN
     RAISE EXCEPTION 'POS FALHOU: pedidos_programados sem a coluna extracao_tentativa (uuid)';
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('public.pedidos_programados')
+                   AND attname = 'extracao_reservada_em' AND NOT attisdropped AND atttypid = 'timestamptz'::regtype) THEN
+    RAISE EXCEPTION 'POS FALHOU: pedidos_programados sem a coluna extracao_reservada_em (timestamptz)';
+  END IF;
   FOR r IN SELECT * FROM (VALUES
-      ('public.pedido_programado_extracao_reservar(uuid)', 'aebc0b30852239fd14894abe6c042677'),
-      ('public.pedido_programado_extracao_gravar(uuid,uuid,jsonb,jsonb)', 'd59f84e4e0ca7fdccad1fbac86d41132'),
-      ('public.pedido_programado_extracao_falhar(uuid,uuid,text)', '8b494ff9cc4b66a55b45d72f87d7e23b')) v(assinatura, md5_corpo) LOOP
+      ('public.pedido_programado_extracao_reservar(uuid)', '418fee93c58b742ebfe1315e72a12d3d'),
+      ('public.pedido_programado_extracao_gravar(uuid,uuid,jsonb,jsonb)', 'c90b8f8f6b0d43d457a0d38370f7178f'),
+      ('public.pedido_programado_extracao_falhar(uuid,uuid,text)', 'd9cecdc7194125cd564ec72fbd8c5b40')) v(assinatura, md5_corpo) LOOP
     f := to_regprocedure(r.assinatura);
     IF f IS NULL THEN RAISE EXCEPTION 'POS FALHOU: % ausente', r.assinatura; END IF;
     IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid = f) IS DISTINCT FROM r.md5_corpo THEN

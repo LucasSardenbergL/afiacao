@@ -19,9 +19,12 @@ if [ "${1:-}" = "--falsificar" ]; then
     reservar_aceita_ativo_sem_pos:p5_reservar_ativo
     gravar_sem_revalidar_sem_pos:p5_gravar_tentativa_superada,p5_gravar_depois_de_ativo,p5_gravar_pedido_cancelado
     gravar_so_confere_status_sem_pos:p5_gravar_tentativa_superada
-    gravar_apaga_item_com_envio_sem_pos:p5_gravar_troca_itens
+    gravar_aceita_item_enviado_sem_pos:p5_gravar_itens_ja_enviados
+    reservar_sem_prazo_sem_pos:p5_reservar_em_andamento,p5_reservar_quase_vencida
+    reservar_nunca_vence_sem_pos:p5_reserva_vencida_supera
     falhar_sem_tentativa_sem_pos:p5_falhar_superada
-    falhar_sem_status_sem_pos:p5_falhar_depois_de_ativo
+    falhar_sem_status_sem_pos:p5_falhar_pedido_cancelado
+    pre_sem_deriva:p5_pre_deriva
     acl_aberto:p5_migration_aplica
     acl_aberto_sem_pos:p5_acl,p5_funcionario_nao_executa"
   LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/falsifica-$NOME.XXXXXX")"
@@ -81,16 +84,20 @@ open(p, "w", encoding="utf-8").write(s.replace(de, para))
 PY
 }
 # desarma a PÓS (RAISE vira NOTICE): prova a camada do TESTE sozinha
-sem_pos() { sabotar "RAISE EXCEPTION 'POS FALHOU" "RAISE NOTICE 'POS FALHOU"; }
+# (a PRE vai junto: na 2a aplicacao ela veria o corpo sabotado como deriva e esconderia o assert do teste)
+sem_pos() { sabotar "RAISE EXCEPTION 'POS FALHOU" "RAISE NOTICE 'POS FALHOU"; sabotar "RAISE EXCEPTION 'PRE FALHOU" "RAISE NOTICE 'PRE FALHOU"; }
 case "${SABOTAGEM:-}" in
   "") ;;
-  reservar_aceita_ativo)         sabotar "p.status IN ('extraindo', 'erro_extracao')" "p.status IN ('extraindo', 'erro_extracao', 'ativo')" ;;
-  reservar_aceita_ativo_sem_pos) sabotar "p.status IN ('extraindo', 'erro_extracao')" "p.status IN ('extraindo', 'erro_extracao', 'ativo')"; sem_pos ;;
+  reservar_aceita_ativo)         sabotar "AND (p.status = 'erro_extracao'" "AND (p.status IN ('erro_extracao', 'ativo')" ;;
+  reservar_aceita_ativo_sem_pos) sabotar "AND (p.status = 'erro_extracao'" "AND (p.status IN ('erro_extracao', 'ativo')"; sem_pos ;;
+  reservar_sem_prazo_sem_pos)    sabotar "OR p.extracao_reservada_em <= pg_catalog.clock_timestamp() - interval '5 minutes')))" "OR true)))"; sem_pos ;;
+  reservar_nunca_vence_sem_pos)  sabotar "OR p.extracao_reservada_em <= pg_catalog.clock_timestamp() - interval '5 minutes')))" "OR false)))"; sem_pos ;;
   gravar_sem_revalidar_sem_pos)  sabotar "IF v_status <> 'extraindo' OR v_tentativa IS DISTINCT FROM p_tentativa THEN" "IF false THEN"; sem_pos ;;
   gravar_so_confere_status_sem_pos) sabotar "IF v_status <> 'extraindo' OR v_tentativa IS DISTINCT FROM p_tentativa THEN" "IF v_status <> 'extraindo' THEN"; sem_pos ;;
-  gravar_apaga_item_com_envio_sem_pos) sabotar "WHERE i.pedido_programado_id = p_pedido_id AND i.envio_id IS NULL;" "WHERE i.pedido_programado_id = p_pedido_id;"; sem_pos ;;
+  gravar_aceita_item_enviado_sem_pos) sabotar "WHERE i.pedido_programado_id = p_pedido_id AND i.envio_id IS NOT NULL) THEN" "WHERE false) THEN"; sem_pos ;;
   falhar_sem_tentativa_sem_pos)  sabotar "AND p.status = 'extraindo' AND p.extracao_tentativa = p_tentativa;" "AND p.status = 'extraindo';"; sem_pos ;;
-  falhar_sem_status_sem_pos)     sabotar "AND p.status = 'extraindo' AND p.extracao_tentativa = p_tentativa;" ";"; sem_pos ;;
+  falhar_sem_status_sem_pos)     sabotar "AND p.status = 'extraindo' AND p.extracao_tentativa = p_tentativa;" "AND p.extracao_tentativa = p_tentativa;"; sem_pos ;;
+  pre_sem_deriva)                sabotar "IF f IS NOT NULL AND (SELECT md5(prosrc)" "IF false AND (SELECT md5(prosrc)" ;;
   acl_aberto)                    sabotar "REVOKE ALL ON FUNCTION public.pedido_programado_extracao_gravar(uuid, uuid, jsonb, jsonb) FROM PUBLIC, anon, authenticated;" "" ;;
   acl_aberto_sem_pos)            sabotar "REVOKE ALL ON FUNCTION public.pedido_programado_extracao_gravar(uuid, uuid, jsonb, jsonb) FROM PUBLIC, anon, authenticated;" ""; sem_pos ;;
   *) echo "sabotagem desconhecida: $SABOTAGEM"; exit 2 ;;
@@ -161,7 +168,7 @@ else
 fi
 
 STAFF=33333333-3333-3333-3333-333333333333
-# um pedido por estado; cada um com 1 item solto ("velho") — e o de extração com 1 item já preso a um envio
+# um pedido por estado; cada um com 1 item solto ("velho") — e o 08, em extração, com 1 item já preso a um envio
 ped() { echo "00000000-0000-0000-0000-0000000000$1"; }
 P -q <<SQL || { echo "FAIL p5_fixture — fixtures nao entraram"; echo "PASS=$PASS FAIL=$((FAIL+1))"; exit 1; }
 INSERT INTO public.user_roles VALUES ('$STAFF', 'employee');
@@ -172,17 +179,20 @@ INSERT INTO public.pedidos_programados (id, arquivo_path, status, numero_pedido_
   ('$(ped 04)', 'd.pdf', 'concluido',     'PC-4',   NULL,       '$STAFF'),
   ('$(ped 05)', 'e.pdf', 'cancelado',     'PC-5',   NULL,       '$STAFF'),
   ('$(ped 06)', 'f.pdf', 'extraindo',     NULL,     NULL,       '$STAFF'),
-  ('$(ped 07)', 'g.pdf', 'extraindo',     NULL,     NULL,       '$STAFF');
+  ('$(ped 07)', 'g.pdf', 'extraindo',     NULL,     NULL,       '$STAFF'),
+  ('$(ped 08)', 'h.pdf', 'extraindo',     NULL,     NULL,       '$STAFF');
 INSERT INTO public.pedidos_programados_envios (id, pedido_programado_id, data_envio) VALUES
-  ('00000000-0000-0000-0000-0000000000e1', '$(ped 01)', '2027-02-01');
+  ('00000000-0000-0000-0000-0000000000e1', '$(ped 08)', '2027-02-01');
 INSERT INTO public.pedidos_programados_itens (pedido_programado_id, envio_id, codigo_item_cliente, descricao_cliente, quantidade)
 SELECT p.id, NULL, 'VELHO', 'item antigo', 1 FROM public.pedidos_programados p;
 INSERT INTO public.pedidos_programados_itens (pedido_programado_id, envio_id, codigo_item_cliente, descricao_cliente, quantidade)
-VALUES ('$(ped 01)', '00000000-0000-0000-0000-0000000000e1', 'PRESO', 'item ja em envio', 2);
+VALUES ('$(ped 08)', '00000000-0000-0000-0000-0000000000e1', 'PRESO', 'item ja em envio', 2);
 SQL
 itens() { Pq -c "SELECT coalesce(string_agg(codigo_item_cliente, ',' ORDER BY codigo_item_cliente), '-') FROM public.pedidos_programados_itens WHERE pedido_programado_id = '$(ped "$1")'"; }
 st()    { Pq -c "SELECT status || '|' || coalesce(erro_motivo, '-') || '|' || left((extracao_tentativa IS NOT NULL)::text, 1) FROM public.pedidos_programados WHERE id = '$(ped "$1")'"; }
 reserva() { svc "SELECT resultado || '|' || coalesce(status_atual, '-') || '|' || left((tentativa IS NOT NULL)::text, 1) FROM public.pedido_programado_extracao_reservar('$(ped "$1")')"; }
+# vence <n> <minutos>: envelhece a reserva do pedido (o prazo da tentativa viva e de 5 minutos)
+vence() { P -q -c "UPDATE public.pedidos_programados SET extracao_reservada_em = clock_timestamp() - interval '$2 minutes' WHERE id = '$(ped "$1")'" >/dev/null; }
 tent()  { Pq -c "SELECT extracao_tentativa FROM public.pedidos_programados WHERE id = '$(ped "$1")'"; }
 CAB='{"numero_pedido_compra":"PC-100","versao":"2","data_emissao_cliente":"2027-01-01","extracao_bruta":{"fonte":"teste"}}'
 IT2='[{"codigo_item_cliente":"N1","descricao_cliente":"novo 1","quantidade":3,"preco_pdf":10.5},{"codigo_item_cliente":"N2","descricao_cliente":"novo 2","quantidade":4,"data_entrega_cliente":"2027-03-01"}]'
@@ -194,41 +204,61 @@ eq p5_reservar_ativo      "$(reserva 03)/$(st 03)/$(itens 03)" "estado_invalido|
 eq p5_reservar_concluido  "$(reserva 04)/$(st 04)/$(itens 04)" "estado_invalido|concluido|f/concluido|-|f/VELHO"
 eq p5_reservar_cancelado  "$(reserva 05)/$(st 05)/$(itens 05)" "estado_invalido|cancelado|f/cancelado|-|f/VELHO"
 eq p5_reservar_inexistente "$(svc "SELECT resultado || '|' || left((tentativa IS NULL)::text, 1) FROM public.pedido_programado_extracao_reservar('$ZERO')")" "inexistente|t"
-eq p5_reservar_extraindo  "$(reserva 01)/$(st 01)/$(itens 01)" "reservado|extraindo|t/extraindo|-|t/PRESO,VELHO"
+eq p5_reservar_extraindo  "$(reserva 01)/$(st 01)/$(itens 01)" "reservado|extraindo|t/extraindo|-|t/VELHO"
 eq p5_reservar_erro       "$(reserva 02)/$(st 02)" "reservado|extraindo|t/extraindo|-|t"
 
 echo "=== gravar: transacao unica, so a tentativa vigente ==="
 T1_VELHA="$(tent 01)"
-eq p5_reserva_nova_supera "$(reserva 01)/$([ "$(tent 01)" != "$T1_VELHA" ] && echo mudou || echo igual)" "reservado|extraindo|t/mudou"
-eq p5_gravar_tentativa_superada "$(grava 01 "$T1_VELHA" "$CAB" "$IT2")/$(st 01)/$(itens 01)" "tentativa_superada|0/extraindo|-|t/PRESO,VELHO"
+# tentativa viva: a segunda chamada e recusada antes de gastar IA, e a tentativa nao muda
+eq p5_reservar_em_andamento "$(reserva 01)/$([ "$(tent 01)" = "$T1_VELHA" ] && echo igual || echo mudou)" "em_andamento|extraindo|f/igual"
+vence 01 4
+eq p5_reservar_quase_vencida "$(reserva 01)/$([ "$(tent 01)" = "$T1_VELHA" ] && echo igual || echo mudou)" "em_andamento|extraindo|f/igual"
+# vencido o prazo (a edge morreu no meio), a reserva nova supera a anterior
+vence 01 6
+eq p5_reserva_vencida_supera "$(reserva 01)/$([ "$(tent 01)" != "$T1_VELHA" ] && echo mudou || echo igual)" "reservado|extraindo|t/mudou"
+eq p5_reserva_carimba_hora "$(Pq -c "SELECT left((extracao_reservada_em > clock_timestamp() - interval '1 minute')::text, 1) FROM public.pedidos_programados WHERE id = '$(ped 01)'")" "t"
+eq p5_gravar_tentativa_superada "$(grava 01 "$T1_VELHA" "$CAB" "$IT2")/$(st 01)/$(itens 01)" "tentativa_superada|0/extraindo|-|t/VELHO"
 eq p5_gravar_inexistente  "$(grava ff "$T1_VELHA" "$CAB" "$IT2")" "inexistente|0"
 # falha no meio (2o item sem quantidade: NOT NULL) desfaz tudo — os itens antigos ficam e o pedido segue em extracao
-eq p5_gravar_atomico      "$(estado '' service_role "SELECT * FROM public.pedido_programado_extracao_gravar('$(ped 01)', '$(tent 01)', '$CAB'::jsonb, '[{\"codigo_item_cliente\":\"N1\",\"descricao_cliente\":\"n\",\"quantidade\":1},{\"codigo_item_cliente\":\"N2\",\"descricao_cliente\":\"n\"}]'::jsonb)")/$(st 01)/$(itens 01)" "23502/extraindo|-|t/PRESO,VELHO"
-eq p5_gravar_lista_vazia  "$(estado '' service_role "SELECT * FROM public.pedido_programado_extracao_gravar('$(ped 01)', '$(tent 01)', '$CAB'::jsonb, '[]'::jsonb)")/$(itens 01)" "22023/PRESO,VELHO"
-eq p5_gravar_sem_numero   "$(estado '' service_role "SELECT * FROM public.pedido_programado_extracao_gravar('$(ped 01)', '$(tent 01)', '{\"numero_pedido_compra\":\" \"}'::jsonb, '$IT2'::jsonb)")/$(itens 01)" "22023/PRESO,VELHO"
+eq p5_gravar_atomico      "$(estado '' service_role "SELECT * FROM public.pedido_programado_extracao_gravar('$(ped 01)', '$(tent 01)', '$CAB'::jsonb, '[{\"codigo_item_cliente\":\"N1\",\"descricao_cliente\":\"n\",\"quantidade\":1},{\"codigo_item_cliente\":\"N2\",\"descricao_cliente\":\"n\"}]'::jsonb)")/$(st 01)/$(itens 01)" "23502/extraindo|-|t/VELHO"
+eq p5_gravar_lista_vazia  "$(estado '' service_role "SELECT * FROM public.pedido_programado_extracao_gravar('$(ped 01)', '$(tent 01)', '$CAB'::jsonb, '[]'::jsonb)")/$(itens 01)" "22023/VELHO"
+eq p5_gravar_sem_numero   "$(estado '' service_role "SELECT * FROM public.pedido_programado_extracao_gravar('$(ped 01)', '$(tent 01)', '{\"numero_pedido_compra\":\" \"}'::jsonb, '$IT2'::jsonb)")/$(itens 01)" "22023/VELHO"
 eq p5_gravar_sem_tentativa "$(estado '' service_role "SELECT * FROM public.pedido_programado_extracao_gravar('$(ped 01)', NULL, '$CAB'::jsonb, '$IT2'::jsonb)")" "22004"
 T1="$(tent 01)"
-eq p5_gravar_troca_itens  "$(grava 01 "$T1" "$CAB" "$IT2")/$(itens 01)" "gravado|2/N1,N2,PRESO"
-eq p5_gravar_cabecalho    "$(Pq -c "SELECT concat_ws('|', status, numero_pedido_compra, versao, data_emissao_cliente, extracao_bruta->>'fonte', coalesce(erro_motivo, '-'), extracao_tentativa IS NULL) FROM public.pedidos_programados WHERE id = '$(ped 01)'")" "ativo|PC-100|2|2027-01-01|teste|-|t"
+eq p5_gravar_troca_itens  "$(grava 01 "$T1" "$CAB" "$IT2")/$(itens 01)" "gravado|2/N1,N2"
+eq p5_gravar_cabecalho    "$(Pq -c "SELECT concat_ws('|', status, numero_pedido_compra, versao, data_emissao_cliente, extracao_bruta->>'fonte', coalesce(erro_motivo, '-'), extracao_tentativa IS NULL AND extracao_reservada_em IS NULL) FROM public.pedidos_programados WHERE id = '$(ped 01)'")" "ativo|PC-100|2|2027-01-01|teste|-|t"
 eq p5_gravar_colunas_do_item "$(Pq -c "SELECT concat_ws('|', quantidade, preco_pdf, coalesce(data_entrega_cliente::text, '-')) FROM public.pedidos_programados_itens WHERE pedido_programado_id = '$(ped 01)' AND codigo_item_cliente = 'N1'")" "3|10.5|-"
 # a mesma tentativa de novo, com o pedido ja ativo: nada muda
-eq p5_gravar_depois_de_ativo "$(grava 01 "$T1" '{"numero_pedido_compra":"PC-OUTRO"}' "$IT2")/$(Pq -c "SELECT numero_pedido_compra FROM public.pedidos_programados WHERE id = '$(ped 01)'")/$(itens 01)" "tentativa_superada|0/PC-100/N1,N2,PRESO"
+eq p5_gravar_depois_de_ativo "$(grava 01 "$T1" '{"numero_pedido_compra":"PC-OUTRO"}' "$IT2")/$(Pq -c "SELECT numero_pedido_compra FROM public.pedidos_programados WHERE id = '$(ped 01)'")/$(itens 01)" "tentativa_superada|0/PC-100/N1,N2"
 # pedido cancelado durante a extracao (a tentativa continua gravada, o estado nao e mais 'extraindo')
 reserva 06 >/dev/null; T6="$(tent 06)"
 P -q -c "UPDATE public.pedidos_programados SET status = 'cancelado' WHERE id = '$(ped 06)'" >/dev/null
 eq p5_gravar_pedido_cancelado "$(grava 06 "$T6" "$CAB" "$IT2")/$(Pq -c "SELECT status FROM public.pedidos_programados WHERE id = '$(ped 06)'")/$(itens 06)" "tentativa_superada|0/cancelado/VELHO"
+# pedido com item ja enviado ao Omie: regravar o PDF inteiro o deixaria livre para novo envio — recusa, nada muda
+reserva 08 >/dev/null
+eq p5_gravar_itens_ja_enviados "$(grava 08 "$(tent 08)" "$CAB" "$IT2")/$(st 08)/$(itens 08)" "itens_ja_enviados|0/extraindo|-|t/PRESO,VELHO"
 
 echo "=== falhar: so a tentativa vigente marca erro ==="
+# pedido cancelado durante a extracao, com a tentativa ainda gravada: o erro nao o tira de 'cancelado'
+eq p5_falhar_pedido_cancelado "$(svc "SELECT public.pedido_programado_extracao_falhar('$(ped 06)', '$T6', 'erro tardio')")/$(Pq -c "SELECT status || '|' || coalesce(erro_motivo, '-') FROM public.pedidos_programados WHERE id = '$(ped 06)'")" "f/cancelado|-"
 eq p5_falhar_depois_de_ativo "$(svc "SELECT public.pedido_programado_extracao_falhar('$(ped 01)', '$T1', 'erro tardio')")/$(st 01)" "f/ativo|-|f"
-reserva 07 >/dev/null; T7_VELHA="$(tent 07)"; reserva 07 >/dev/null
+reserva 07 >/dev/null; T7_VELHA="$(tent 07)"; vence 07 6; reserva 07 >/dev/null
 eq p5_falhar_superada     "$(svc "SELECT public.pedido_programado_extracao_falhar('$(ped 07)', '$T7_VELHA', 'erro da tentativa velha')")/$(st 07)" "f/extraindo|-|t"
 eq p5_falhar_vigente      "$(svc "SELECT public.pedido_programado_extracao_falhar('$(ped 07)', '$(tent 07)', 'pdf ilegivel')")/$(st 07)/$(itens 07)" "t/erro_extracao|pdf ilegivel|f/VELHO"
+eq p5_falhar_limpa_reserva "$(Pq -c "SELECT left((extracao_reservada_em IS NULL)::text, 1) FROM public.pedidos_programados WHERE id = '$(ped 07)'")" "t"
 eq p5_reextrai_apos_erro  "$(reserva 07)/$(st 07)" "reservado|extraindo|t/extraindo|-|t"
 
 echo "=== ACL: so o servidor ==="
 eq p5_funcionario_nao_executa "$(estado "$STAFF" authenticated "SELECT * FROM public.pedido_programado_extracao_reservar('$(ped 02)')")$(estado "$STAFF" authenticated "SELECT * FROM public.pedido_programado_extracao_gravar('$(ped 02)', '$ZERO', '$CAB'::jsonb, '$IT2'::jsonb)")$(estado "$STAFF" authenticated "SELECT public.pedido_programado_extracao_falhar('$(ped 02)', '$ZERO', 'x')")" "425014250142501"
 eq p5_anon_nao_executa    "$(estado '' anon "SELECT * FROM public.pedido_programado_extracao_reservar('$(ped 02)')")" "42501"
 eq p5_acl                 "$(Pq -c "SELECT string_agg(concat_ws('|', has_function_privilege('public', f, 'EXECUTE'), has_function_privilege('anon', f, 'EXECUTE'), has_function_privilege('authenticated', f, 'EXECUTE'), has_function_privilege('service_role', f, 'EXECUTE')), ' ') FROM unnest(ARRAY['public.pedido_programado_extracao_reservar(uuid)', 'public.pedido_programado_extracao_gravar(uuid,uuid,jsonb,jsonb)', 'public.pedido_programado_extracao_falhar(uuid,uuid,text)']::regprocedure[]) f")" "f|f|f|t f|f|f|t f|f|f|t"
+
+echo "=== PRE: funcao presente com outro corpo e deriva ==="
+P -q -c "CREATE OR REPLACE FUNCTION public.pedido_programado_extracao_falhar(p_pedido_id uuid, p_tentativa uuid, p_motivo text) RETURNS boolean LANGUAGE sql SET search_path TO '' AS 'SELECT false'" >/dev/null
+if P -q -1 -f "$MIG_USADA" > "$RODADA/mig3.log" 2>&1; then r=aplicou
+elif grep -q "PRE FALHOU: public.pedido_programado_extracao_falhar(uuid,uuid,text) ja existe com outro corpo" "$RODADA/mig3.log"; then r=recusou
+else r="outro erro: $(head -c 200 "$RODADA/mig3.log")"; fi
+eq p5_pre_deriva "$r" "recusou"
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
