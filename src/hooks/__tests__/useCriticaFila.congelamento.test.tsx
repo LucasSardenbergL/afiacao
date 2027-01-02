@@ -90,7 +90,7 @@ beforeEach(() => {
 
 describe('useCriticaFila × congelamento de WhatsApp/Rota/Tarefas', () => {
   it('congelados: nenhuma requisição às 3 fontes, sem realtime, e o pack diz "indisponível"', async () => {
-    h.congeladas = new Set(['/whatsapp', '/rota', '/tarefas']);
+    h.congeladas = new Set(['/whatsapp', '/rota/ligacoes', '/tarefas']);
     const { result } = renderHook(() => useCriticaFila([acao]), { wrapper });
     await waitFor(() => expect(h.tabelas).toContain('customer_metrics_mv'));
     await waitFor(() => expect(result.current.get('c1')?.faltaDado).not.toContain('Sem métricas de compra deste cliente.'));
