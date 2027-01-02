@@ -61,4 +61,10 @@ Lido e marcado pelo navegador, sem passar pelo agente do Lovable. Aceitos com mo
 
 ## Produção
 
-PR #4959. Pré-voo de colisão: `whatsapp_template_reservar` acusou vermelho por um rascunho de 11–12/12/2026 parado em duas worktrees (`20261211150000_whatsapp_disparo_rota.sql`, que virou a `20261213120000` já commitada) — não é concorrência viva. Aplicação das 4 migrations, deploy da edge e novo scan: registrar aqui quando forem feitos.
+PR #4959. Pré-voo de colisão: `whatsapp_template_reservar` acusou vermelho por um rascunho de 11–12/12/2026 parado em duas worktrees (`20261211150000_whatsapp_disparo_rota.sql`, que virou a `20261213120000` já commitada) — não é concorrência viva. Desfecho:
+
+- **Migrations (2027-01-02, `db:aplicar`, recibos #2347 a #2350):** as quatro ensaiadas e aplicadas em ordem. Conferidas depois por `psql-ro`, em outra conexão: o md5 de cada corpo bate com o provado, `whatsapp_template_reservar`, `banco_conciliacao_classificar` e as três `pedido_programado_extracao_*` só executam como `service_role`, `private.carimba_autoria()` não é executável por ninguém de fora, e `pedidos_programados` tem `extracao_tentativa` e `extracao_reservada_em`.
+- **Merge:** `ab6c76f42`. O merge automático não armou porque o PR nasceu em rascunho; foi habilitado à mão com o mesmo `gh pr merge --auto --squash` do workflow.
+- **Edge `pedido-programado-extrair` v1.3:** publicada pelo chat do Lovable com o pacote `2fb97cd7a30a` (7/7 hashes conferidos pelo agente, `OPTIONS` 200). Sensor de edição: `SEM_EDICAO`. O ledger ainda mostra v1.2 até a primeira sonda pós-deploy, que exige escrita e ficou para aprovação do founder.
+- **Front:** o vigia ainda servia `d86217ee2` no fecho deste registro; o Publish do `ab6c76f42` é dele.
+- **Novo scan:** a rodar depois do Publish; os 6 achados deste lote devem sair.
