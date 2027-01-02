@@ -48,6 +48,8 @@ INSERT INTO sku_substituicao(empresa, sku_codigo_antigo, sku_codigo_novo, status
 VALUES ('OBEN', '4001', '4002', 'aplicada', 'consolidar_demanda', current_date), ('OBEN', '2003', '2004', 'aplicada', 'consolidar_demanda', current_date),
        ('OBEN', '4005', '999999', 'aplicada', 'consolidar_demanda', current_date);
 INSERT INTO omie_products(omie_codigo_produto, codigo, descricao, account, ativo, unidade) VALUES (4906, 'INS6', 'CLONE', 'oben', true, 'L');
+-- o mesmo codigo Omie nas duas contas: sem o filtro de conta a busca do produto duplicaria a linha
+INSERT INTO omie_products(omie_codigo_produto, codigo, descricao, account, ativo, unidade) VALUES (4009, 'OUTRO', 'COLISAO', 'colacor', true, 'UN');
 DELETE FROM omie_products WHERE omie_codigo_produto = 4007;
 UPDATE omie_products SET unidade = 'KG' WHERE omie_codigo_produto = 4008;
 RESET session_replication_role;
@@ -122,5 +124,6 @@ ig "busca o produto pelo par resolvido" 1 "$(por_par)"
 sed -n '/^CREATE OR REPLACE VIEW/,/;$/p' "$MIG2" > "$TMPD/v.sql"
 sabota 's/COALESCE(ec.novo, cob.omie) AS comp_oben/cob.omie AS comp_oben/'; vermelho "ignora substituicao do insumo" 0 "$(dif_m)"
 sabota 's/COALESCE(ep.novo, pob.omie) AS pai_oben/pob.omie AS pai_oben/'; vermelho "ignora substituicao do pai" 0 "$(dif_m)"
+sabota "s/ AND cfin.account = 'oben'::text//"; vermelho "produto de outra conta" 0 "$(dif_m)"
 sabota 's/LEFT JOIN omie_products cfin/JOIN omie_products cfin/'; vermelho "perde par sem produto" 0 "$(dif_m)"
 echo "PROVA_COMPLETA $OK asserts"
