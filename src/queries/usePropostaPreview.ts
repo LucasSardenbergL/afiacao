@@ -8,6 +8,7 @@ import type { CestaResult } from '@/lib/whatsapp/cesta-recompra';
 import { filtrarCestaPorAtivos } from '@/lib/whatsapp/cesta-ativos';
 import type { CrossSellCand } from '@/lib/whatsapp/cross-sell';
 import { formatarPropostaRecompra } from '@/lib/whatsapp/proposta-format';
+import { nomeParaSaudacao } from '@/lib/whatsapp/proposta-cotacao';
 import type { PropostaFormatada } from '@/lib/whatsapp/proposta-format';
 import { selecionarCrossSell } from '@/lib/whatsapp/cross-sell';
 import { assembleLinesEContexto, buildCrossSellCandidatos } from '@/lib/whatsapp/proposta-preview-core';
@@ -172,7 +173,7 @@ export function usePropostaPreview(customerUserId: string | undefined, opts?: { 
       const p = (prof ? { ...prof, cnpj: c?.cnpj ?? null, document: c?.document ?? null } : null) as ProfileRow | null;
       const nomeCliente = p?.razao_social || p?.name || null;
       const documentoCliente = p?.cnpj || p?.document || null;
-      const primeiroNome = nomeCliente ? nomeCliente.split(' ')[0] : undefined;
+      const primeiroNome = nomeParaSaudacao(nomeCliente) ?? undefined;
 
       const proposta = formatarPropostaRecompra(cestaFiltrada, { nomesPorSku, primeiroNome, crossSell });
 

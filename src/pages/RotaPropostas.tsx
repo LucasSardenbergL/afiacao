@@ -17,6 +17,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   avaliarCotacaoProposta,
+  nomeParaSaudacao,
   formatarPrazoEntrega,
   type CotacaoProposta,
   lerCotacao,
@@ -166,7 +167,7 @@ async function cotarProposta(
   const travasExtras: MotivoTravaGeral[] =
     donoConversa && donoConversa !== cliente.customerUserId ? ['conversa_de_outro_cliente'] : [];
 
-  const primeiroNome = preview.nomeCliente ? preview.nomeCliente.split(' ')[0] : null;
+  const primeiroNome = nomeParaSaudacao(preview.nomeCliente);
   const cotacao = avaliarCotacaoProposta({
     cesta: preview.cesta,
     maxSecundarios: 3,

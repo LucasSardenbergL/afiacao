@@ -36,7 +36,7 @@ import {
   type PreviewItem, type PreviewOrder, type PreviewProdById, type PreviewRec,
 } from "../_shared/wa-proposta-preview-core.ts";
 import {
-  avaliarCotacaoProposta, formatarPrazoEntrega, lerCotacao, montarParamsProposta,
+  avaliarCotacaoProposta, formatarPrazoEntrega, lerCotacao, montarParamsProposta, nomeParaSaudacao,
   type CotacaoProposta, type MotivoTravaGeral,
 } from "../_shared/wa-proposta-cotacao.ts";
 import {
@@ -243,7 +243,7 @@ async function montarProposta(ctx: Contexto, customerUserId: string): Promise<Pr
     .eq("user_id", customerUserId).maybeSingle(), "profiles/disparo-rota") as
     { name: string | null; razao_social: string | null; phone: string | null; cnpj: string | null; document: string | null } | null;
   const nomeCliente = perfil?.razao_social || perfil?.name || null;
-  const primeiroNome = nomeCliente ? nomeCliente.split(" ")[0] : null;
+  const primeiroNome = nomeParaSaudacao(nomeCliente);
   const phone = perfil?.phone ?? null;
   const destino = telefoneDestino(phone);
   const documento = perfil?.cnpj || perfil?.document || null;
