@@ -5,4 +5,6 @@
 # congelada, log append-only, gate (session_user = API) e RLS do apelido so para master; e os contraexemplos do
 # Codex (socio com 2 documentos, baixa nao sustentada pelo titulo, titulo comprometido, troca de titulo). 36 sabotagens com
 # controle verde na mesma invocacao; rodada local em C e pt_BR no PR.
-db/test-banco-conciliacao-f2.sh 60  falsificar=36
+# Lote 12 do scanner Lovable (20270101200100): saldo de referência e conferência do extrato só para master; a
+# classificação perde o EXECUTE de authenticated. Mais 7 sabotagens (gate, ACL e PÓS, uma por vez).
+db/test-banco-conciliacao-f2.sh 80  falsificar=44

@@ -223,7 +223,13 @@ export function useAuditarTarefa() {
       p_motivo: motivo,
     });
     if (error) {
-      toast.error('Erro ao auditar tarefa', { description: error.message });
+      // P0002: a prova já foi auditada (por outra pessoa ou outro clique) ou a tarefa não existe mais — nada foi gravado.
+      if (error.code === 'P0002') {
+        toast.error('Esta prova já foi auditada', { description: 'A lista foi atualizada; nada foi gravado agora.' });
+        invalidate();
+      } else {
+        toast.error('Erro ao auditar tarefa', { description: error.message });
+      }
       throw error;
     }
     track('tarefas.auditada', { aprovar });

@@ -33,7 +33,8 @@ function mesAtual(): string {
 
 export default function FinanceiroExtratoBancario() {
   // isStaff REAL (não o da lente "Ver como"): a edge só aceita JWT de staff.
-  const { isStaff } = useAuth();
+  // isMaster REAL também: registrar saldo de referência e marcar conferido são só do master (as RPCs recusam os demais).
+  const { isStaff, isMaster } = useAuth();
   const mesPadrao = useMemo(mesAtual, []);
   const [filtros, setFiltros] = useUrlState({ conta: '', mes: mesPadrao });
   const contas = useContasBancarias();
@@ -126,21 +127,23 @@ export default function FinanceiroExtratoBancario() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader><CardTitle className="text-base">Saldo de referência (manual)</CardTitle></CardHeader>
-        <CardContent>
-          <AncoraManualExtrato
-            key={`${conta.id}:${dataSugerida ?? ''}`}
-            dataSugerida={dataSugerida}
-            ancoras={ancoras.data ?? []}
-            carregando={ancoras.isLoading}
-            erro={ancoras.error ? (mensagemDeErro(ancoras.error) ?? 'erro desconhecido') : null}
-            registrando={registrarAncora.isPending}
-            hoje={hojeSaoPaulo()}
-            onRegistrar={(data, saldoCentavos) => registrarAncora.mutate({ data, saldoCentavos })}
-          />
-        </CardContent>
-      </Card>
+      {isMaster && (
+        <Card>
+          <CardHeader><CardTitle className="text-base">Saldo de referência (manual)</CardTitle></CardHeader>
+          <CardContent>
+            <AncoraManualExtrato
+              key={`${conta.id}:${dataSugerida ?? ''}`}
+              dataSugerida={dataSugerida}
+              ancoras={ancoras.data ?? []}
+              carregando={ancoras.isLoading}
+              erro={ancoras.error ? (mensagemDeErro(ancoras.error) ?? 'erro desconhecido') : null}
+              registrando={registrarAncora.isPending}
+              hoje={hojeSaoPaulo()}
+              onRegistrar={(data, saldoCentavos) => registrarAncora.mutate({ data, saldoCentavos })}
+            />
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader><CardTitle className="text-base">Arquivos importados</CardTitle></CardHeader>
@@ -155,7 +158,7 @@ export default function FinanceiroExtratoBancario() {
             <ListaArquivosExtrato
               arquivos={arquivos.data ?? []}
               conferindoId={conferir.isPending ? (conferir.variables ?? null) : null}
-              onConferir={(id) => conferir.mutate(id)}
+              onConferir={isMaster ? (id) => conferir.mutate(id) : undefined}
             />
           )}
         </CardContent>

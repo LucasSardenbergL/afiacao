@@ -231,6 +231,9 @@ MIG_VIRADA="$REPO_ROOT/supabase/migrations/20261222030000_whatsapp_reserva_virad
 MIG_AMANHA="$REPO_ROOT/supabase/migrations/20261222180000_whatsapp_amanha_so_na_vespera.sql"
 # follow-up: o 1-toque confere o calendário (a ÚLTIMA a recriar a reserva — é o corpo sob prova)
 MIG_CALENDARIO="$REPO_ROOT/supabase/migrations/20261224180000_whatsapp_manual_dia_sem_entrega.sql"
+# scanner Lovable, lote 12: a lista FECHADA de pares template/origem (a ÚLTIMA a recriar a reserva — é o corpo sob prova).
+# Aplicada na ZONA 4 (as provas que importam este arquivo até lá seguem sobre o corpo do calendário).
+MIG_LISTA="$REPO_ROOT/supabase/migrations/20270101200000_seg_lote12_whatsapp_reserva_lista_fechada.sql"
 QUIETO=0; PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); [ "$QUIETO" = 1 ] || echo "  ✅ $1"; }
 VERMELHOS=""  # rótulos dos asserts vermelhos do check em curso (a falsificação diz QUAL caiu, não só que "algo" caiu)
@@ -260,7 +263,7 @@ PRAZO="jsonb_build_array('Fulano', 'amanhã (' || to_char(date '$D', 'DD/MM') ||
 # BASE = o corpo VIVO em prod: a migration do PR-6 com a whatsapp_template_reservar da ÚLTIMA migration que a recria. Espelhar só
 # $MIG deixava o W20b (espera virada_do_dia) vermelho em TODA sabotagem de check_d4_snapshot — vermelho que não provava nada.
 BASE="$SAB/base.sql"
-python3 - "$MIG" "$MIG_CALENDARIO" "$BASE" <<'PY'
+python3 - "$MIG" "$MIG_LISTA" "$BASE" <<'PY'
 import re, sys
 def bloco(t, arq):
     m = re.findall(r"CREATE OR REPLACE FUNCTION public\.whatsapp_template_reservar\(.*?AS (?P<q>\$\w*\$).*?(?P=q)\s*;", t, re.S)
@@ -268,7 +271,7 @@ def bloco(t, arq):
         sys.exit(f"base: {arq} tem {len(m)} definições da reserva (precisa 1)")
     return re.search(r"CREATE OR REPLACE FUNCTION public\.whatsapp_template_reservar\(.*?AS (?P<q>\$\w*\$).*?(?P=q)\s*;", t, re.S)
 mig, vir = (open(p, encoding="utf-8").read() for p in sys.argv[1:3])
-a, b = bloco(mig, "MIG"), bloco(vir, "MIG_CALENDARIO")
+a, b = bloco(mig, "MIG"), bloco(vir, "MIG_LISTA")
 open(sys.argv[3], "w", encoding="utf-8").write(mig[:a.start()] + b.group(0) + mig[a.end():])
 PY
 espelho() { python3 - "${ORIGEM:-$BASE}" "$SAB/m.sql" "$1" "$2" <<'PY'
@@ -381,6 +384,39 @@ else bad "A0h re-aplicação do calendário falhou: $(head -c 600 "$SAB/cal2.log
 eq "A0i ACL: service_role executa a reserva; anon e authenticated não" \
    "$(q "SELECT string_agg(r || '=' || has_function_privilege(r, 'public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', 'EXECUTE'), ',') FROM unnest(ARRAY['anon','authenticated','service_role']) r")" \
    "anon=false,authenticated=false,service_role=true"
+if P -q -1 -f "$MIG_LISTA" > "$SAB/lista.log" 2>&1; then ok "A0j migration da lista fechada de pares aplica sobre a do calendário (TRAVA + PRE + corpo + PÓS)"
+else bad "A0j migration da lista fechada falhou: $(grep -m3 -E 'ERROR|FALHOU' "$SAB/lista.log")"; exit 1; fi
+if P -q -1 -f "$MIG_LISTA" > "$SAB/lista2.log" 2>&1; then ok "A0k re-aplicação da migration da lista fechada idempotente"
+else bad "A0k re-aplicação da lista fechada falhou: $(head -c 600 "$SAB/lista2.log")"; fi
+eq "A0l ACL depois da lista fechada: service_role executa a reserva; anon e authenticated não" \
+   "$(q "SELECT string_agg(r || '=' || has_function_privilege(r, 'public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', 'EXECUTE'), ',') FROM unnest(ARRAY['anon','authenticated','service_role']) r")" \
+   "anon=false,authenticated=false,service_role=true"
+# a PÓS da lista fechada tem dente: o corpo com a condição alterada aborta a migration
+python3 - "$MIG_LISTA" "$SAB/lista-furada.sql" <<'PY'
+import sys
+t = open(sys.argv[1], encoding="utf-8").read()
+velho = "AND p_origem = 'status_pedido')) IS NOT TRUE THEN"
+if t.count(velho) != 1:
+    sys.exit("lista-furada: ancora ausente ou repetida")
+open(sys.argv[2], "w", encoding="utf-8").write(t.replace(velho, "AND p_origem = 'status_pedido')) IS FALSE THEN"))
+PY
+if P -q -1 -f "$SAB/lista-furada.sql" > "$SAB/lista3.log" 2>&1; then bad "A0m PÓS da lista fechada não pegou o corpo alterado"
+else tem "A0m PÓS da lista fechada aborta com o corpo alterado" "$(cat "$SAB/lista3.log")" "PÓS FALHOU: corpo de whatsapp_template_reservar"; fi
+check_lista_fechada() { # scanner Lovable, lote 12: só os dois pares template/origem conferidos reservam
+  local k
+  base
+  eq "L1 3º template com origem 'rota' ⇒ origem_incompativel" "$(tpl "rota:1" "$K1" "+55$K1" rota "$S" colacor_terceiro)" "vaga_recusada:origem_incompativel"
+  eq "L2 3º template com origem 'manual' ⇒ origem_incompativel" "$(tpl "manual:1" "$K1" "+55$K1" manual "$S" colacor_terceiro)" "vaga_recusada:origem_incompativel"
+  eq "L3 3º template com origem 'proposta' (1-toque) ⇒ origem_incompativel" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S" colacor_terceiro)" "vaga_recusada:origem_incompativel"
+  eq "L4 3º template com origem 'status_pedido' ⇒ origem_incompativel" "$(tpl "status_pedido:oben:1:faturado" "$K2" "+55$K2" status_pedido NULL colacor_terceiro)" "vaga_recusada:origem_incompativel"
+  eq "L5 template de proposta com origem 'rota' ⇒ origem_incompativel" "$(tpl "rota:5" "$K1" "+55$K1" rota "$S")" "vaga_recusada:origem_incompativel"
+  eq "L6 template de proposta com origem desconhecida ⇒ origem_incompativel" "$(tpl "x:6" "$K1" "+55$K1" outra "$S")" "vaga_recusada:origem_incompativel"
+  eq "L7 nenhuma das recusas deixou reserva nem gastou o teto do dia" "$(sends)/$(teto_hoje)" "0/0"
+  base # fixture limpa: sob sabotagem uma das recusas acima vira reserva e tomaria a dedupe dos controles
+  eq "L8 controle: o par da proposta reserva" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "reservado"
+  k=$(stp 301)
+  eq "L9 controle: o par do aviso de pedido reserva" "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
+}
 check_feliz() {
   base
   eq "R1 chave ligada + piloto + folga ⇒ reservado" "$(resv "$C1")" "reservado"
@@ -780,7 +816,7 @@ check_p0_tier_comum() { # P0-5: motor e 1-toque disputam o MESMO tier
   resv "$C1" >/dev/null
   eq "P0-5 vaga do motor em voo + 1-toque de OUTRO destinatário, tier 1 ⇒ cap_meta" "$(tpl "$(dk "$C2")" "$K2" "+55$K2" proposta "$S")" "cap_meta"
   eq "P0-5b ... e o claim foi desfeito (nenhum send)" "$(q "SELECT count(*) FROM public.whatsapp_template_sends")" "0"
-  eq "P0-5k origem 'rota' (3º template) também no tier da consulta final (Codex D4-r4)" "$(tpl "rota:1" "$K2" "+55$K2" rota "$S" colacor_terceiro)" "cap_meta"
+  eq "P0-5k origem 'rota' com 3º template não chega ao tier: a lista fechada recusa antes (lote 12)" "$(tpl "rota:1" "$K2" "+55$K2" rota "$S" colacor_terceiro)" "vaga_recusada:origem_incompativel"
   eq "P0-5c o próprio motor consome a vaga (a vaga dele não conta contra ele)" "$(motor_final "$C1")" "reservado"
   eq "P0-5d transacional (status do pedido) não é barrado pelo tier" "$(tpl "$(stp 102)" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 1;
@@ -1826,23 +1862,22 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   eq "D4.W11b espera pela trava da consulta final fica ANTES do instante de referência ⇒ envio vencido na espera não conta (Codex D4-r6 #1)" \
      "$rw" "reservado"
   # Codex D4-r8: a inclusão do destino no tier que VENCE durante uma espera DEPOIS de v_ref (leitura aninhada travada)
-  # deixa de dispensá-lo — v_fim reconfere a fronteira sobre o lido. 'rota' (3º template): sem gate cedo nem trava.
+  # deixa de dispensá-lo — v_fim reconfere a fronteira sobre o lido. 1-toque da proposta, com a espera injetada logo depois de v_ref
+  # (até o lote 12 do scanner o caso usava um 3º template com origem 'rota', par que a lista fechada passou a recusar).
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
            INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K2', 'status:c2', 'sent');
            INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status, created_at, reservado_em)
              VALUES ('+55$K1', 'status:k1', 'sent', now() - interval '24 hours' + interval '30 seconds',
                      now() - interval '24 hours' + interval '30 seconds')" >/dev/null
-  eq "D4.W12 controle: o destino já contado (inclusão viva) não gasta vaga ⇒ reservado" "$(tpl "rota:1" "$K1" "+55$K1" rota "$S" colacor_terceiro)" "reservado"
+  eq "D4.W12 controle: o destino já contado (inclusão viva) não gasta vaga ⇒ reservado" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "reservado"
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
            INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K2', 'status:c2', 'sent');
            INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status, created_at, reservado_em)
              VALUES ('+55$K1', 'status:k1', 'sent', now() - interval '24 hours' + interval '3.5 seconds',
                      now() - interval '24 hours' + interval '3.5 seconds')" >/dev/null
-  ( P -q -c "BEGIN" -c "LOCK TABLE public.whatsapp_inbound_paradas IN ACCESS EXCLUSIVE MODE" -c "SELECT pg_sleep(5.5)" -c "COMMIT" >/dev/null 2>&1 ) &
-  pl=$!
-  sleep 1.0
-  rw=$(tpl "rota:2" "$K1" "+55$K1" rota "$S" colacor_terceiro)
-  wait "$pl" || true
+  instr 5 ""
+  rw=$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")
+  desinstr
   eq "D4.W12b inclusão do destino vencida DURANTE a espera depois de v_ref ⇒ não dispensa mais ⇒ cap_meta (Codex D4-r8)" "$rw" "cap_meta"
   # revisão do PR-6: corte do motor e virada do dia, EXECUTANDO. A espera depois de v_ref é injetada (instr: pg_sleep logo
   # depois de v_ref — o cenário do Codex D4-r8); a virada usa um fuso de teste (INTERVAL) com a meia-noite ~1-2 s à
@@ -1861,14 +1896,15 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   base; o=$(fuso_vespera); instr 4 "$o"; ate_vespera "$o"
   eq "D4.W14b proposta: o dia vira DURANTE a espera pós-v_ref ⇒ prazo_divergente (revisão PR-6)" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:prazo_divergente"
   desinstr
-  # Codex D4-r10 #2: nas demais origens, a virada do dia na espera pós-v_ref recusa RETENTÁVEL — com motivo PRÓPRIO
+  # Codex D4-r10 #2: fora da proposta (hoje, só o aviso de pedido), a virada do dia na espera pós-v_ref recusa RETENTÁVEL — com motivo PRÓPRIO
   # (WT432 ⇒ virada_do_dia, migration 20261222030000; antes saía como teto_excedido)
   base; instr 4 "$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 3600 + 43200) % 86400) - 43200")"
-  eq "D4.W20 controle: rota com espera pós-v_ref, meia-noite (fuso de teste) longe ⇒ reservado" "$(tpl "rota:20" "$K1" "+55$K1" rota "$S" colacor_terceiro)" "reservado"
+  k=$(stp 220)
+  eq "D4.W20 controle: aviso de pedido com espera pós-v_ref, meia-noite (fuso de teste) longe ⇒ reservado" "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
   desinstr
-  base; o=$(fuso_vespera); instr 4 "$o"; ate_vespera "$o"
-  eq "D4.W20b rota: o dia vira DURANTE a espera pós-v_ref ⇒ recusa retentável, nada gravado (Codex D4-r10 #2)" \
-     "$(tpl "rota:20" "$K1" "+55$K1" rota "$S" colacor_terceiro)/$(q "SELECT count(*) FROM public.whatsapp_template_sends WHERE dedupe_key = 'rota:20'")" "virada_do_dia/0"
+  base; k=$(stp 221); o=$(fuso_vespera); instr 4 "$o"; ate_vespera "$o"
+  eq "D4.W20b aviso de pedido: o dia vira DURANTE a espera pós-v_ref ⇒ recusa retentável, nada gravado (Codex D4-r10 #2)" \
+     "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)/$(q "SELECT count(*) FROM public.whatsapp_template_sends WHERE dedupe_key = '$k'")" "virada_do_dia/0"
   desinstr
   # Codex D4-r10 #1: o portão do motor reconfere a dispensa pelo limite inferior (retry recente sobre 1ª reserva vencida)
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
@@ -1909,11 +1945,11 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 3;
            INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K2', 'status:b', 'sent')" >/dev/null
   resv "$C1" >/dev/null
-  eq "D4.W24 controle: vaga em voo de A + B, tier 3 ⇒ outra dedupe de A cabe ⇒ reservado" "$(tpl "rota:24" "$K1" "+55$K1" rota "$S" colacor_terceiro)" "reservado"
+  eq "D4.W24 controle: vaga em voo de A + B, tier 3 ⇒ outra dedupe de A cabe ⇒ reservado" "$(tplp "$(q "SELECT (date '$D' + 7)::text")")" "reservado"
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
            INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K2', 'status:b', 'sent')" >/dev/null
   resv "$C1" >/dev/null
-  eq "D4.W24b vaga em voo de A não dispensa outra dedupe de A (tier 2 cheio com B + a vaga) ⇒ cap_meta (Codex D4-r12 #1)" "$(tpl "rota:24" "$K1" "+55$K1" rota "$S" colacor_terceiro)" "cap_meta"
+  eq "D4.W24b vaga em voo de A não dispensa outra dedupe de A (tier 2 cheio com B + a vaga) ⇒ cap_meta (Codex D4-r12 #1)" "$(tplp "$(q "SELECT (date '$D' + 7)::text")")" "cap_meta"
   # Codex D4-r12 #2: o portão só cria vaga para a rota de AMANHÃ do dia da decisão
   base; D2=$(q "SELECT ((now() AT TIME ZONE 'America/Sao_Paulo')::date + 2)::text")
   eq "D4.W25 portão com rota que não é a de amanhã ⇒ data_divergente (Codex D4-r12 #2)" \
@@ -1945,7 +1981,7 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   # do contador; a dispensa do próprio destino usa o limite inferior (created_at)
   base; instr 2 ""
   eq "D4.W18 reserva com espera pós-v_ref grava reservado_em = v_fim (limite superior) (Codex D4-r9 #1)" \
-     "$(tpl "rota:18" "$K1" "+55$K1" rota "$S" colacor_terceiro)/$(q "SELECT reservado_em - created_at >= interval '1.5 seconds' FROM public.whatsapp_template_sends WHERE dedupe_key = 'rota:18'")" "reservado/t"
+     "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")/$(q "SELECT reservado_em - created_at >= interval '1.5 seconds' FROM public.whatsapp_template_sends WHERE dedupe_key = '$(dk "$C1")'")" "reservado/t"
   desinstr
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
            INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K2', 'status:c2', 'sent');
@@ -1953,7 +1989,7 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
              VALUES ('+55$K1', 'status:k1', 'sent', now() - interval '24 hours' + interval '1.5 seconds', now())" >/dev/null
   instr 3 ""
   eq "D4.W19 retry recente com 1ª reserva quase vencida: a dispensa do destino vale pelo limite INFERIOR ⇒ cap_meta (Codex D4-r9 #1)" \
-     "$(tpl "rota:19" "$K1" "+55$K1" rota "$S" colacor_terceiro)" "cap_meta"
+     "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "cap_meta"
   desinstr
   # Codex D4-r4 #5: no motor, os motivos da vaga precedem a proposta incerta (o classificador do lote depende deles)
   base; resv "$C1" >/dev/null
@@ -1961,13 +1997,17 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
      UPDATE public.whatsapp_disparo_rota_config SET envio_ativo = false" >/dev/null
   eq "D4.W10 motor: chave desligada precede a proposta incerta do 1-toque (Codex D4-r4 #5)" "$(motor_final "$C1")" "vaga_recusada:chave_desligada"
   base; q "INSERT INTO public.customer_contacts (customer_user_id, phone) VALUES ('$C1', '(37) 98888-0000')" >/dev/null
-  eq "D4.M0 controle: origem 'manual' sem pendência reserva" "$(tpl "manual:1" "$K1" "+55$K1" manual "$S" colacor_terceiro)" "reservado"
+  # até o lote 12 do scanner estes três usavam a origem 'manual' com um 3º template — par que a lista fechada recusa
+  # (check_lista_fechada). O que eles guardavam segue valendo no 1-toque da proposta: parada aberta em outro telefone
+  # do cliente e linha em opt_out barram a reserva.
+  eq "D4.M0 controle: 1-toque sem pendência reserva" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "reservado"
+  base; q "INSERT INTO public.customer_contacts (customer_user_id, phone) VALUES ('$C1', '(37) 98888-0000')" >/dev/null
   wbr wm1 5537988880000 PARAR
-  eq "D4.M1 origem 'manual' com parada aberta em OUTRO telefone do cliente ⇒ recusa (Codex D4 #6)" \
-     "$(tpl "manual:2" "$K1" "+55$K1" manual "$S" colacor_terceiro)" "vaga_recusada:parada_sem_fato_cliente"
+  eq "D4.M1 1-toque com parada aberta em OUTRO telefone do cliente ⇒ recusa (Codex D4 #6)" \
+     "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:parada_sem_fato_cliente"
   base; q "UPDATE public.whatsapp_conversations SET opt_in_status = 'opt_out' WHERE phone_key = '$K1'" >/dev/null
-  eq "D4.M2 origem 'manual' na linha em opt_out (sem pendência: os fatos já resolveram) ⇒ recusa (Codex D4-r2 #6)" \
-     "$(tpl "manual:3" "$K1" "+55$K1" manual "$S" colacor_terceiro)" "vaga_recusada:opt_out"
+  eq "D4.M2 1-toque na linha em opt_out (sem pendência: os fatos já resolveram) ⇒ recusa (Codex D4-r2 #6)" \
+     "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:opt_out"
 }
 check_d4_congelado() { # Codex D4-r2 #1: o alcance de TODAS as paradas do bruto num snapshot (a espera no ON CONFLICT não o fura)
   local t0 t1 i
@@ -1999,7 +2039,7 @@ check_d4_reconciliar() { # D4 §9.7: o reconciliar conta as ABERTAS (tráfego pe
   eq "D4.C2 controle: o founder resolve à mão ⇒ pronto" "$(q "SELECT r.pronto::text FROM public.whatsapp_inbound_reconciliar(now() - interval '30 minutes', true) r")" "true"
 }
 
-TODOS=(check_calendario_manual check_calendario_reenvio check_calendario_motor check_calendario_espera check_feliz check_chave check_default_desligado check_template check_piloto check_cap_dia check_cap_meta
+TODOS=(check_lista_fechada check_calendario_manual check_calendario_reenvio check_calendario_motor check_calendario_espera check_feliz check_chave check_default_desligado check_template check_piloto check_cap_dia check_cap_meta
        check_tier_fino check_consentimento check_cap_meta_distinto check_dup check_concorrencia check_acl check_rls check_supressao check_cadencia
        check_conversa check_linhas check_cron check_candidatos check_p0_canonica check_p0_compartilhado check_p0_vaga
        check_p0_tier_comum check_p0_corrida_comum check_cadencia_retry check_chave_telefone check_inbound
@@ -2048,8 +2088,8 @@ derruba() { q "DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_reservar(uui
                DROP FUNCTION IF EXISTS public.whatsapp_chave_telefone(text);
                DROP FUNCTION IF EXISTS public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid);" >/dev/null
             P -q -f "$VELHA"; }
-# restaura: os QUATRO arquivos reais, na ordem de prod
-restaura() { derruba; P -q -1 -f "$MIG" >/dev/null; P -q -1 -f "$MIG_VIRADA" >/dev/null; P -q -1 -f "$MIG_AMANHA" >/dev/null; P -q -1 -f "$MIG_CALENDARIO" >/dev/null; }
+# restaura: os CINCO arquivos reais, na ordem de prod
+restaura() { derruba; P -q -1 -f "$MIG" >/dev/null; P -q -1 -f "$MIG_VIRADA" >/dev/null; P -q -1 -f "$MIG_AMANHA" >/dev/null; P -q -1 -f "$MIG_CALENDARIO" >/dev/null; P -q -1 -f "$MIG_LISTA" >/dev/null; }
 # aplica_espelho: $SAB/m.sql sem o PÓS (o md5 do corpo sabotado não bate, por desenho) sobre o banco sem as funções
 aplica_espelho() {
   python3 - "$SAB/m.sql" <<'PY'
@@ -2184,9 +2224,7 @@ sabota "S34 tier desconta por variante (r3 P0-6)" check_p0_tier_comum \
   "                 max(tudo.em_inf) FILTER (WHERE tudo.chave = p_phone_keys[1]) + interval '24 hours' AS ate" \
   "                 max(tudo.em_inf) FILTER (WHERE tudo.chave = ANY (p_phone_keys)) + interval '24 hours' AS ate"
 sabota "S35 origem declarada dispensa vaga do template de proposta (r3 P0-5)" check_p0_vaga \
-  "    IF (p_template_nome = 'colacor_proposta_recompra' AND p_origem IS DISTINCT FROM 'proposta')
-       OR" "    IF false
-       OR"
+  "    IF ((p_template_nome = 'colacor_proposta_recompra' AND p_origem = 'proposta')" "    IF ((p_template_nome = 'colacor_proposta_recompra')"
 sabota "S42 inbound sem dedupe (reentrega re-transiciona)" check_inbound \
   "  IF FOUND THEN
     -- Codex D4 #2: coberta" \
@@ -2314,7 +2352,7 @@ sabota "S72 aviso de pedido sem o consentimento status_pedido (r6 P0-4)" check_s
       v_chave" "    IF false THEN
       v_chave"
 sabota "S73 template de status com outra origem (r6 P0-4)" check_status_pedido \
-  "       OR (p_template_nome = 'colacor_status_pedido' AND p_origem IS DISTINCT FROM 'status_pedido') THEN" "       OR false THEN"
+  "        OR (p_template_nome = 'colacor_status_pedido' AND p_origem = 'status_pedido')) IS NOT TRUE THEN" "        OR (p_template_nome = 'colacor_status_pedido')) IS NOT TRUE THEN"
 sabota "S74 PARAR curto não alcança o cliente da conversa da outra variante (r7 P0-1)" check_inbound_r8 \
   "        WHERE c.id = ANY (v_convs) AND c.customer_user_id IS NOT NULL
           AND NOT" "        WHERE false
@@ -2579,7 +2617,8 @@ sabota "SB11 gate sem a parada aberta da linha" check_b_gate "                  
 sabota "SB12 gate sem o alcance do cliente" check_b_gate "    RETURN 'parada_sem_fato_cliente';" "    RETURN NULL;"
 sabota "SB13 gate sem a parada sem telefone" check_b_gate "    RETURN 'parada_sem_telefone';" "    NULL;"
 sabota "SB14 gate sem a linha incoerente" check_b_gate "    RETURN 'linha_incoerente';" "    NULL;"
-sabota "SB15 reserva 'manual' sem o gate da consulta final (Codex D4-r3: o gate é só o final)" check_d4_snapshot "             ELSE public.whatsapp_reserva_gate_destino(public.whatsapp_chave_telefone(p_phone_e164), p_conversation_id, NULL, true)" "             ELSE NULL"
+# SB15 (reserva 'manual' sem o gate da consulta final, Codex D4-r3) saiu no lote 12 do scanner, pelo mesmo motivo da SB50:
+# o ELSE da consulta final só servia 'manual' e 'rota', que a lista fechada recusa antes (medido: a sabotagem fica verde).
 sabota "SB16 gatilho: reabertura_em mutável" check_b_gatilhos "       OR NEW.reabertura_em IS DISTINCT FROM OLD.reabertura_em THEN" "       OR false THEN"
 sabota "SB17 gatilho: reabertura_em forjável no INSERT" check_b_gatilhos "  IF NEW.reabertura_em IS NOT NULL THEN" "  IF false THEN"
 sabota "SB18 gatilho: conversa com evidência apagável" check_b_gatilhos "  IF EXISTS (SELECT 1 FROM public.whatsapp_messages m WHERE m.conversation_id = OLD.id AND m.direction = 'in') THEN" "  IF false THEN"
@@ -2634,9 +2673,9 @@ LANGUAGE plpgsql VOLATILE"
 sabota "SB47 gate do topo sem a pendência do cliente (origem manual) (Codex D4 #6)" check_d4_snapshot "    (SELECT min(public.whatsapp_inbound_pendencia_cliente(u.id))" "    (SELECT min(NULL::text)"
 sabota "SB48 sem o desvio de conflito no registrar (Codex D4-r2 #7)" check_d4_conflito "  IF v_parar AND EXISTS (SELECT 1 FROM public.whatsapp_inbound_paradas p" "  IF false AND EXISTS (SELECT 1 FROM public.whatsapp_inbound_paradas p"
 sabota "SB49 alcance recalculado a cada INSERT do laço (Codex D4-r2 #1)" check_d4_congelado "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, x.alcance, NEW.received_at)" "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, public.whatsapp_vinculos_largos(x.chave), NEW.received_at)"
-sabota "SB50 gate final sem o opt_out para 'manual'/'rota' (Codex D4-r2 #6)" check_d4_snapshot "p_conversation_id, NULL, true)
-           END," "p_conversation_id, NULL, false)
-           END,"
+# SB50 (gate final sem o opt_out para 'manual'/'rota', Codex D4-r2 #6) saiu no lote 12 do scanner: a lista fechada
+# recusa 'manual' e 'rota' antes da consulta final, e o ramo que ela sabotava ficou inalcançável (medido: a sabotagem
+# deixa de ficar vermelha). O opt_out do 1-toque segue provado em D4.M2; a recusa das duas origens, em L1/L2/L5.
 sabota "SB51 veto final só com o cliente da proposta (Codex D4-r2 #2)" check_d4_espera "  v_pend := public.whatsapp_reserva_gate_destino(p_chave, p_conversa, p_cliente, false);" "  v_pend := COALESCE(public.whatsapp_inbound_pendencia(p_chave), public.whatsapp_inbound_pendencia_cliente(p_cliente));"
 sabota "SB52 tier fora da consulta final (Codex D4-r2 #3 / D4-r3 #2)" check_p0_tier_comum "             p_dedupe_key, v_ref) tr ON p_origem IN ('proposta', 'rota')" "             p_dedupe_key, v_ref) tr ON false"
 sabota "SB53 aviso de pedido sem o veto na consulta final (Codex D4-r2 #3)" check_status_pedido "               ELSE public.whatsapp_reserva_veto_final('status_pedido', p_conversation_id, v_chave, v_cliente, false, v_ref) END" "               ELSE NULL END"
@@ -2729,6 +2768,15 @@ sabota "SB37 reconciliar sem as paradas abertas" check_d4_reconciliar "  v_p := 
 sabota "SB38 sem o trigger do bruto (pendência nunca nasce)" check_d4_fluxo "  FOR EACH ROW EXECUTE FUNCTION public.whatsapp_inbound_paradas_do_bruto();" "  FOR EACH ROW WHEN (false) EXECUTE FUNCTION public.whatsapp_inbound_paradas_do_bruto();"
 derruba; P -q -1 -f "$MIG" >/dev/null  # a pós-condição sob prova é a da $MIG (o PRE dela recusa o corpo da virada)
 sabota_aplica "SBP4 pós-condição pega a tabela da pendência aberta ao service_role" "REVOKE ALL ON public.whatsapp_inbound_paradas FROM PUBLIC, anon, authenticated, service_role;" "REVOKE ALL ON public.whatsapp_inbound_paradas FROM PUBLIC, anon, authenticated, service_role; GRANT SELECT ON public.whatsapp_inbound_paradas TO service_role;"
+EXIGE=L1 VERDE=L8 sabota "SL1 a lista volta a só amarrar os dois templates à origem: 3º template passa (lote 12)" check_lista_fechada \
+  "        OR (p_template_nome = 'colacor_status_pedido' AND p_origem = 'status_pedido')) IS NOT TRUE THEN" \
+  "        OR (p_template_nome = 'colacor_status_pedido' AND p_origem = 'status_pedido')) IS NULL
+       OR (p_template_nome = 'colacor_proposta_recompra' AND p_origem IS DISTINCT FROM 'proposta')
+       OR (p_template_nome = 'colacor_status_pedido' AND p_origem IS DISTINCT FROM 'status_pedido') THEN"
+EXIGE=L3 VERDE=L8 sabota "SL2 a lista confere só a origem: 3º template passa como 'proposta' (lote 12)" check_lista_fechada \
+  "    IF ((p_template_nome = 'colacor_proposta_recompra' AND p_origem = 'proposta')" "    IF ((p_origem = 'proposta')"
+EXIGE=L5 VERDE=L9 sabota "SL3 a lista confere só o template: proposta passa com origem 'rota' (lote 12)" check_lista_fechada \
+  "    IF ((p_template_nome = 'colacor_proposta_recompra' AND p_origem = 'proposta')" "    IF ((p_template_nome = 'colacor_proposta_recompra')"
 echo "sabotagens vermelhas: $SABS"
 echo "RESULTADO: PASS=$PASS FAIL=$FAIL locale=$LC_ALL datcollate=$(q "SELECT datcollate FROM pg_database WHERE datname = current_database()")"
 [ "$FAIL" = 0 ] && echo "PROVA-WHATSAPP-DISPARO-ROTA-OK"
