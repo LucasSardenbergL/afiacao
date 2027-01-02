@@ -938,13 +938,15 @@ export const MODULOS: ModuloApp[] = [
     gates: ["RequireStaff"],
     // Telefonia (/telefonia, /admin/sip-credentials) DESCONGELADA em 2026-11-25 para o piloto
     // com 1 vendedora no ramal Nvoip já cadastrado (decisão Lucas). Sinal de saída do piloto =
-    // call_log + farmer_calls dela vs o extrato da Nvoip. WhatsApp e Rota seguem congelados.
+    // call_log + farmer_calls dela vs o extrato da Nvoip.
+    // WhatsApp (/whatsapp) DESCONGELADO em 2027-01-01 (decisão Lucas). Só a tela: o envio automático
+    // segue desligado (whatsapp_disparo_rota_config.envio_ativo). Rota segue congelada.
     status: "ativo",
     rotasCongeladas: {
-      prefixos: ["/whatsapp", "/rota", "/admin/route-planner"],
+      prefixos: ["/rota", "/admin/route-planner"],
       desde: "2026-10-12",
       ate: "2027-01-10",
-      motivo: "0 linha em whatsapp_messages/whatsapp_conversations/route_visits (psql-ro 2026-10-12); a telefonia saiu do congelamento em 2026-11-25",
+      motivo: "0 linha em route_visits (psql-ro 2026-10-12); a telefonia saiu do congelamento em 2026-11-25 e o WhatsApp em 2027-01-01",
     },
     codigo: [
       "src/lib/call/**",
