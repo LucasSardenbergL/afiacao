@@ -1,0 +1,4 @@
+# Lote 12 do scanner Lovable (20270101200200): auditar_tarefa recusa (P0002) quando nada mudou e não grava evento;
+# acoes_execucoes ganha datas do servidor, autor e ação imutáveis e linha terminada que não muda mais.
+# 9 sabotagens (corpo, gatilho e PÓS, uma por vez) com controle na mesma rodada.
+db/test-seg-lote12-execucoes-tarefas.sh 26  falsificar=9

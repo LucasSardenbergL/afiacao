@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
-const auth = { isStaff: true };
+const auth = { isStaff: true, isMaster: true };
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('@/components/execucoes/UltimaExecucao', () => ({ UltimaExecucao: () => null }));
 // O card da conferência de saldo tem prova própria (ConferenciaSaldoMes.test.tsx) e usa react-query cru.
@@ -27,7 +27,7 @@ import FinanceiroExtratoBancario from '../FinanceiroExtratoBancario';
 const montar = () => render(<MemoryRouter><FinanceiroExtratoBancario /></MemoryRouter>);
 
 describe('FinanceiroExtratoBancario — gate do upload', () => {
-  beforeEach(() => { auth.isStaff = true; });
+  beforeEach(() => { auth.isStaff = true; auth.isMaster = true; });
   it('staff vê o botão Importar extrato', () => {
     montar();
     expect(screen.getByRole('button', { name: /Importar extrato/ })).toBeTruthy();
@@ -38,6 +38,17 @@ describe('FinanceiroExtratoBancario — gate do upload', () => {
     expect(screen.queryByRole('button', { name: /Importar extrato/ })).toBeNull();
     expect(screen.getByText('Resumo diário')).toBeTruthy();
     expect(screen.getByText('Arquivos importados')).toBeTruthy();
+  });
+  it('funcionário que não é master não vê o saldo de referência (lote 12 do scanner)', () => {
+    auth.isMaster = false;
+    montar();
+    expect(screen.queryByText('Saldo de referência (manual)')).toBeNull();
+    expect(screen.queryByLabelText('Data')).toBeNull();
+    expect(screen.getByRole('button', { name: /Importar extrato/ })).toBeTruthy();
+  });
+  it('master vê o saldo de referência', () => {
+    montar();
+    expect(screen.getByText('Saldo de referência (manual)')).toBeTruthy();
   });
   it('data da âncora pré-preenchida com a véspera do pendente', () => {
     montar();

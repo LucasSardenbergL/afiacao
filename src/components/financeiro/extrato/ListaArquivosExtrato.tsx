@@ -13,7 +13,8 @@ const STATUS: Record<StatusArquivo, { label: string; cor: string }> = {
 interface Props {
   arquivos: ArquivoExtrato[];
   conferindoId: string | null;
-  onConferir: (arquivoId: string) => void;
+  /** Ausente = quem vê não pode marcar conferido (só master): o botão não aparece. */
+  onConferir?: (arquivoId: string) => void;
 }
 
 export function ListaArquivosExtrato({ arquivos, conferindoId, onConferir }: Props) {
@@ -44,6 +45,8 @@ export function ListaArquivosExtrato({ arquivos, conferindoId, onConferir }: Pro
                 <span className="text-muted-foreground">—</span>
               ) : a.conferidoEm ? (
                 <span className="text-status-success text-sm">Conferido</span>
+              ) : !onConferir ? (
+                <span className="text-muted-foreground text-sm">A conferir</span>
               ) : (
                 <Button size="sm" variant="outline" disabled={conferindoId === a.id} onClick={() => onConferir(a.id)}>
                   Conferi

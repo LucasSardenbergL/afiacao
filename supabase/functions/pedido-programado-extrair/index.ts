@@ -150,6 +150,26 @@ Deno.serve(async (req) => {
     .from("pedidos_programados").select("*").eq("id", pedido_programado_id).single();
   if (pedErr || !pedido) return json(404, { error: `Pedido programado não encontrado: ${pedErr?.message}` });
 
+  // Só pedido em extração (recém-criado) ou com erro de extração é extraído. Ativo, concluído ou cancelado: 409
+  // ANTES de gastar IA e sem tocar nos itens. A reserva é atômica no banco (o `select` acima pode estar velho) e
+  // devolve a TENTATIVA: só ela grava o resultado ou o erro desta chamada.
+  const ESTADO_INVALIDO = "Este pedido não está em extração — itens e status preservados.";
+  if (pedido.status !== "extraindo" && pedido.status !== "erro_extracao") {
+    return json(409, { error: ESTADO_INVALIDO, status: pedido.status });
+  }
+  const { data: resData, error: resErr } = await supabase
+    .rpc("pedido_programado_extracao_reservar", { p_pedido_id: pedido_programado_id });
+  const reserva = (Array.isArray(resData) ? resData[0] : resData) as
+    | { resultado?: string; tentativa?: string | null; status_atual?: string | null }
+    | null | undefined;
+  if (resErr || !reserva) {
+    return json(500, { error: `Reserva da extração falhou: ${resErr?.message ?? "sem resposta do banco"}` });
+  }
+  if (reserva.resultado !== "reservado" || !reserva.tentativa) {
+    return json(409, { error: ESTADO_INVALIDO, status: reserva.status_atual ?? null });
+  }
+  const tentativa = reserva.tentativa;
+
   try {
     // 0. Guard de env DENTRO do try: falha marca o header como erro_extracao com motivo
     //    visível, em vez de deixá-lo preso em 'extraindo' para sempre.
@@ -204,13 +224,7 @@ Deno.serve(async (req) => {
       .neq("id", pedido_programado_id).limit(1);
     const duplicado_de = dup && dup.length > 0 ? dup[0].id : null;
 
-    // 5. Recriar itens ainda não vinculados a envio (reprocesso seguro)
-    const { error: delErr } = await supabase
-      .from("pedidos_programados_itens").delete()
-      .eq("pedido_programado_id", pedido_programado_id).is("envio_id", null);
-    if (delErr) throw new Error(`Limpeza de itens falhou: ${delErr.message}`);
-
-    // 6. Aplicar de-para memorizado + memória de preço
+    // 5. Aplicar de-para memorizado + memória de preço
     const codigos = dados.itens.map((i) => i.codigo_item_cliente);
     const { data: mapas, error: mapaErr } = await supabase
       .from("cliente_item_mapa").select("id, codigo_item_cliente, ultimo_preco")
@@ -221,7 +235,6 @@ Deno.serve(async (req) => {
     const linhas = dados.itens.map((it) => {
       const m = mapaPorCodigo.get(it.codigo_item_cliente);
       return {
-        pedido_programado_id,
         codigo_item_cliente: it.codigo_item_cliente,
         num_ordem_cliente: it.num_ordem_cliente,
         descricao_cliente: it.descricao_cliente,
@@ -234,26 +247,34 @@ Deno.serve(async (req) => {
         mapa_id: m?.id ?? null,
       };
     });
-    const { error: insErr } = await supabase.from("pedidos_programados_itens").insert(linhas);
-    if (insErr) throw new Error(`Insert de itens falhou: ${insErr.message}`);
-
-    // 7. Atualizar header
-    const { error: updErr } = await supabase.from("pedidos_programados").update({
-      numero_pedido_compra: dados.numero_pedido_compra,
-      versao: dados.versao,
-      data_emissao_cliente: dados.data_emissao,
-      status: "ativo",
-      erro_motivo: null,
-      extracao_bruta: toolUse.input,
-    }).eq("id", pedido_programado_id);
-    if (updErr) throw new Error(`Update do header falhou: ${updErr.message}`);
+    // 6. Itens + cabeçalho numa transação só, no banco: trava o pedido, revalida estado e tentativa, troca os
+    //    itens ainda sem envio e ativa. Falhou no meio ⇒ nada gravado (os itens antigos ficam).
+    const { data: gravData, error: gravErr } = await supabase.rpc("pedido_programado_extracao_gravar", {
+      p_pedido_id: pedido_programado_id,
+      p_tentativa: tentativa,
+      p_cabecalho: {
+        numero_pedido_compra: dados.numero_pedido_compra,
+        versao: dados.versao,
+        data_emissao_cliente: dados.data_emissao,
+        extracao_bruta: toolUse.input,
+      },
+      p_itens: linhas,
+    });
+    if (gravErr) throw new Error(`Gravação da extração falhou: ${gravErr.message}`);
+    const gravacao = (Array.isArray(gravData) ? gravData[0] : gravData) as { resultado?: string } | null | undefined;
+    if (gravacao?.resultado !== "gravado") {
+      // Outra tentativa assumiu o pedido (ou ele mudou de estado) enquanto esta extraía: nada gravado por aqui.
+      return json(409, { error: "Extração superada por outra tentativa — nada gravado por esta chamada." });
+    }
 
     return json(200, { success: true, itens: linhas.length, numero_pedido_compra: dados.numero_pedido_compra, duplicado_de });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    await supabase.from("pedidos_programados")
-      .update({ status: "erro_extracao", erro_motivo: msg })
-      .eq("id", pedido_programado_id);
+    // O erro só marca o pedido se ESTA tentativa ainda é a vigente (no banco: status 'extraindo' + tentativa).
+    const { error: falhaErr } = await supabase.rpc("pedido_programado_extracao_falhar", {
+      p_pedido_id: pedido_programado_id, p_tentativa: tentativa, p_motivo: msg,
+    });
+    if (falhaErr) console.error("[pedido-programado-extrair] erro de extração não registrado", falhaErr.code ?? "?");
     return json(500, { error: msg });
   }
 });

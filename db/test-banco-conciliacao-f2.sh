@@ -18,6 +18,10 @@
 #   L21 sem candidato que vira ja_registrado quando a baixa chega (2a rodada)
 #   LC1 linha da colacor com o mesmo CPF (escopo: a rodada da oben nao toca)
 #
+# Ao FIM, por cima de tudo, o lote 12 do scanner (20270101200100_seg_lote12_financeiro_so_master.sql, 2x): ancora e
+# conferido so master, e a classificacao fora do alcance de authenticated. Os asserts l12_* provam o estado VIVO;
+# os f2_gate_* acima provam a F2 como nasceu (authenticated ainda executava).
+#
 # Rodar:  bash db/test-banco-conciliacao-f2.sh > log 2>&1; echo "exit=$?"   (NAO pipe pra tail — engole o exit)
 #         LOCALE_TESTE=pt_BR.UTF-8 bash db/test-banco-conciliacao-f2.sh      (o 2o idioma — money-path.md)
 #         bash db/test-banco-conciliacao-f2.sh --falsificar                  (controle verde + 1 camada por vez)
@@ -26,6 +30,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIG_F1="$REPO_ROOT/supabase/migrations/20261121123119_banco_extrato_f1.sql"
 MIG="$REPO_ROOT/supabase/migrations/20261212220000_banco_conciliacao_f2.sql"
 TESTE_F1="$REPO_ROOT/db/test-banco-extrato-f1.sh"
+MIG12="$REPO_ROOT/supabase/migrations/20270101200100_seg_lote12_financeiro_so_master.sql"
 
 if [ "${1:-}" = "--falsificar" ]; then
   # <sabotagem>:<VERMELHOS> — IDs unidos por "," = E: TODOS tem de aparecer como "FAIL <id> " no log sabotado.
@@ -64,7 +69,14 @@ if [ "${1:-}" = "--falsificar" ]; then
     titulo_soma_ignorada:f2_baixa_cancelada_no_espelho
     titulo_pago_zero_ignorado:f2_titulo_vigente_pago_zero
     titulo_comprometido_ignorado:f2_titulo_comprometido_nao_sustenta_outra
-    upsert_linha_a_linha:f2_troca_de_titulo"
+    upsert_linha_a_linha:f2_troca_de_titulo
+    l12_ancora_sem_master:l12_migration_aplica
+    l12_ancora_sem_master_sem_pos:l12_ancora_employee,l12_ancora_permissao_avulsa
+    l12_conferido_sem_master:l12_migration_aplica
+    l12_conferido_sem_master_sem_pos:l12_conferido_employee
+    l12_classificar_sem_revoke:l12_migration_aplica
+    l12_classificar_sem_revoke_sem_pos:l12_classificar_master_logado,l12_classificar_acl
+    l12_gate_depois_da_consulta_sem_pos:l12_ancora_gate_antes_da_consulta"
   LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/falsifica-banco-conciliacao-f2.XXXXXX")"
   echo "== CONTROLE (locale=${LOCALE_TESTE:-C}) =="
   if ! SABOTAGEM="" bash "$0" > "$LOGDIR/controle.log" 2>&1; then
@@ -107,10 +119,21 @@ MIG_USADA="$(dirname "$DATA")/mig.sql"
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$(dirname "$DATA")"; }
 trap cleanup EXIT
 
-for f in "$MIG" "$MIG_F1" "$TESTE_F1"; do
+MIG12_USADA="$(dirname "$DATA")/mig12.sql"
+for f in "$MIG" "$MIG_F1" "$TESTE_F1" "$MIG12"; do
   [ -f "$f" ] || { echo "FAIL f2_migration_aplica — arquivo ausente: $f"; echo "PASS=0 FAIL=1"; exit 1; }
 done
 cp "$MIG" "$MIG_USADA"
+cp "$MIG12" "$MIG12_USADA"
+sabotar12() { local guarda="$MIG_USADA"; MIG_USADA="$MIG12_USADA"; sabotar "$1" "$2"; MIG_USADA="$guarda"; }
+sem_pos12() { sabotar12 "RAISE EXCEPTION 'POS FALHOU" "RAISE NOTICE 'POS FALHOU"; }
+l12_tira_gate_ancora() { sabotar12 "  IF NOT public.has_role(v_uid, 'master'::public.app_role) THEN
+    RAISE EXCEPTION 'banco_conta_registrar_ancora: so master" "  IF false THEN
+    RAISE EXCEPTION 'banco_conta_registrar_ancora: so master"; }
+l12_tira_gate_conferido() { sabotar12 "  IF NOT public.has_role(v_uid, 'master'::public.app_role) THEN
+    RAISE EXCEPTION 'banco_extrato_marcar_conferido: so master" "  IF false THEN
+    RAISE EXCEPTION 'banco_extrato_marcar_conferido: so master"; }
+l12_tira_revoke() { sabotar12 "REVOKE EXECUTE ON FUNCTION public.banco_conciliacao_classificar(text,uuid,date,date) FROM PUBLIC, anon, authenticated;" ""; }
 sabotar() { # $1 = de, $2 = para (literal; substitui TODAS as ocorrencias; padrao ausente = erro)
   python3 -I - "$MIG_USADA" "$1" "$2" <<'PY' || exit 2
 import sys
@@ -178,6 +201,22 @@ case "${SABOTAGEM:-}" in
      alvo_omie_ncodbaixa = EXCLUDED.alvo_omie_ncodbaixa, alvo_omie_codigo_lancamento = EXCLUDED.alvo_omie_codigo_lancamento,
      categoria_proposta = EXCLUDED.categoria_proposta, diferenca_centavos = EXCLUDED.diferenca_centavos,
      composicao = EXCLUDED.composicao, classificado_em = EXCLUDED.classificado_em;" ;;
+  l12_ancora_sem_master)             l12_tira_gate_ancora ;;
+  l12_ancora_sem_master_sem_pos)     l12_tira_gate_ancora; sem_pos12 ;;
+  l12_conferido_sem_master)          l12_tira_gate_conferido ;;
+  l12_conferido_sem_master_sem_pos)  l12_tira_gate_conferido; sem_pos12 ;;
+  l12_classificar_sem_revoke)        l12_tira_revoke ;;
+  l12_classificar_sem_revoke_sem_pos) l12_tira_revoke; sem_pos12 ;;
+  # o gate de master so DEPOIS da consulta da conta: o funcionario passa a distinguir conta que existe da que nao existe
+  l12_gate_depois_da_consulta_sem_pos)
+    sabotar12 "  IF NOT public.has_role(v_uid, 'master'::public.app_role) THEN
+    RAISE EXCEPTION 'banco_conta_registrar_ancora: so master registra ancora' USING ERRCODE = '42501';
+  END IF;
+" ""
+    sabotar12 "  IF NOT public.fin_user_can_access(v_company) THEN
+    RAISE EXCEPTION 'banco_conta_registrar_ancora: sem acesso" "  IF NOT public.has_role(v_uid, 'master'::public.app_role) OR NOT public.fin_user_can_access(v_company) THEN
+    RAISE EXCEPTION 'banco_conta_registrar_ancora: sem acesso"
+    sem_pos12 ;;
   *) echo "sabotagem desconhecida: $SABOTAGEM"; exit 2 ;;
 esac
 [ -n "${SABOTAGEM:-}" ] && echo "SABOTAGEM ATIVA: $SABOTAGEM"
@@ -512,6 +551,50 @@ UPDATE public.banco_contraparte_apelido SET omie_codigo_cliente = CASE omie_codi
 SQL
 eq f2_troca_de_titulo "$(roda "$U_MASTER" 2026-11-01 2026-11-30)|$(campo LT1 "alvo_omie_codigo_lancamento")|$(campo LT2 "alvo_omie_codigo_lancamento")" "ok|8612|8611"
 eq f2_titulo_comprometido_nao_sustenta_outra "$(campo LN3b "estado||'|'||motivo")|$(Pq -c "SELECT count(*) FROM public.banco_conciliacao_baixa WHERE omie_ncodbaixa = 6105")" "sem_evidencia|sem_candidato|0"
+
+# ── LOTE 12 do scanner (20270101200100): por cima do estado acima, como em producao ──────────────────────────────
+echo "=== lote 12: ancora e conferido so master; classificar fora do navegador ==="
+U_EMP=00000000-0000-0000-0000-0000000000a5     # employee (funcionario comum)
+U_CLI=00000000-0000-0000-0000-0000000000a6     # customer
+P -q -c "INSERT INTO public.user_roles (user_id, role) VALUES ('$U_EMP', 'employee'), ('$U_CLI', 'customer')" || { echo "FAIL l12_fixture"; FAIL=$((FAIL+1)); }
+L12_DIA="DATE '2026-03-10'"   # dia fechado e sem arquivo aceito: nenhuma divergencia com arquivo em jogo
+nanc12() { Pq -c "SELECT count(*) FROM public.banco_conta_ancora WHERE banco_conta_id = '$ID_OBEN' AND data = $L12_DIA"; }
+conf12() { Pq -c "SELECT coalesce(conferido_por::text, 'nulo') FROM public.banco_extrato_arquivo WHERE id = '00000000-0000-0000-0000-00000000f001'"; }
+# controle ANTES da migration: o furo existe (funcionario registra ancora) — sem isto o vermelho->verde nao prova nada
+eq l12_antes_funcionario_registrava "$(estado "$U_EMP" authenticated "SELECT public.banco_conta_registrar_ancora('$ID_OBEN', DATE '2026-03-09', 111)")" "00000"
+if P -q -1 -f "$MIG12_USADA" > "$(dirname "$DATA")/mig12a.log" 2>&1; then
+  echo "PASS l12_migration_aplica"; PASS=$((PASS+1))
+else
+  echo "FAIL l12_migration_aplica — $(head -c 600 "$(dirname "$DATA")/mig12a.log")"; FAIL=$((FAIL+1))
+fi
+if P -q -1 -f "$MIG12_USADA" > "$(dirname "$DATA")/mig12b.log" 2>&1; then
+  echo "PASS l12_idempotente"; PASS=$((PASS+1))
+else
+  echo "FAIL l12_idempotente — $(head -c 400 "$(dirname "$DATA")/mig12b.log")"; FAIL=$((FAIL+1))
+fi
+ANC="SELECT public.banco_conta_registrar_ancora('$ID_OBEN', $L12_DIA, 123456)"
+eq l12_ancora_employee          "$(estado "$U_EMP"  authenticated "$ANC")/$(nanc12)" "42501/0"
+eq l12_ancora_customer          "$(estado "$U_CLI"  authenticated "$ANC")/$(nanc12)" "42501/0"
+eq l12_ancora_permissao_avulsa  "$(estado "$U_OBEN" authenticated "$ANC")/$(nanc12)" "42501/0"
+eq l12_ancora_sem_usuario       "$(estado ''        authenticated "$ANC")/$(nanc12)" "42501/0"
+# o gate de master vem ANTES da consulta da conta: conta inexistente tambem e 42501 para o funcionario (nao P0002)
+eq l12_ancora_gate_antes_da_consulta "$(estado "$U_EMP" authenticated "SELECT public.banco_conta_registrar_ancora('00000000-0000-0000-0000-000000000000', $L12_DIA, 1)")" "42501"
+eq l12_ancora_master            "$(estado "$U_MASTER" authenticated "$ANC")/$(nanc12)" "00000/1"
+eq l12_ancora_master_repete     "$(estado "$U_MASTER" authenticated "$ANC")/$(nanc12)" "00000/1"
+eq l12_ancora_master_divergente "$(estado "$U_MASTER" authenticated "SELECT public.banco_conta_registrar_ancora('$ID_OBEN', $L12_DIA, 999)")/$(Pq -c "SELECT saldo_final_dia_centavos FROM public.banco_conta_ancora WHERE banco_conta_id = '$ID_OBEN' AND data = $L12_DIA")" "23505/123456"
+eq l12_ancora_master_conta_inexistente "$(estado "$U_MASTER" authenticated "SELECT public.banco_conta_registrar_ancora('00000000-0000-0000-0000-000000000000', $L12_DIA, 1)")" "P0002"
+CONF="SELECT public.banco_extrato_marcar_conferido('00000000-0000-0000-0000-00000000f001')"
+eq l12_conferido_employee       "$(estado "$U_EMP"  authenticated "$CONF")/$(conf12)" "42501/nulo"
+eq l12_conferido_customer       "$(estado "$U_CLI"  authenticated "$CONF")/$(conf12)" "42501/nulo"
+eq l12_conferido_permissao_avulsa "$(estado "$U_OBEN" authenticated "$CONF")/$(conf12)" "42501/nulo"
+eq l12_conferido_master         "$(estado "$U_MASTER" authenticated "$CONF")/$(conf12)" "00000/$U_MASTER"
+CLA="SELECT * FROM public.banco_conciliacao_classificar('oben', '$ID_OBEN', '2026-10-01', '2026-10-31')"
+eq l12_classificar_master_logado "$(estado "$U_MASTER" authenticated "$CLA")" "42501"
+eq l12_classificar_employee     "$(estado "$U_EMP"    authenticated "$CLA")" "42501"
+eq l12_classificar_anon         "$(estado ''          anon          "$CLA")" "42501"
+eq l12_classificar_servidor     "$(Pq -c "SET test.role = 'service_role'; SET ROLE service_role; SELECT count(*) >= 0 FROM public.banco_conciliacao_classificar('oben', '$ID_OBEN', '2026-10-01', '2026-10-31')" 2>&1 | tail -1)" "t"
+eq l12_classificar_acl          "$(Pq -c "SELECT concat_ws('|', has_function_privilege('public', f, 'EXECUTE'), has_function_privilege('anon', f, 'EXECUTE'), has_function_privilege('authenticated', f, 'EXECUTE'), has_function_privilege('service_role', f, 'EXECUTE')) FROM (SELECT 'public.banco_conciliacao_classificar(text,uuid,date,date)'::regprocedure AS f) x")" "f|f|f|t"
+eq l12_rpcs_acl                 "$(Pq -c "SELECT string_agg(concat_ws('|', has_function_privilege('public', f, 'EXECUTE'), has_function_privilege('anon', f, 'EXECUTE'), has_function_privilege('authenticated', f, 'EXECUTE')), ' ') FROM unnest(ARRAY['public.banco_conta_registrar_ancora(uuid,date,bigint)', 'public.banco_extrato_marcar_conferido(uuid)']::regprocedure[]) f")" "f|f|t f|f|t"
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
