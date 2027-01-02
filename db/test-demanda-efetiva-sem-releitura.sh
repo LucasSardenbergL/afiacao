@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Prova PG17 da migration 20270101210000: v_sku_demanda_efetiva devolve o MESMO conjunto de linhas e lê a tabela de vendas
+# uma vez por ramo, não uma vez por par da receita. Mede LEITURAS (loops do plano), não segundos: com hash/merge join
+# desligados o laço aninhado é certo, e a view antiga serve de controle vermelho na mesma execução.
+# Pré-req: brew install postgresql@17. Uso: bash db/test-demanda-efetiva-sem-releitura.sh
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export LC_ALL="${LC_ALL:-C}"
+PGBIN="${PGBIN:-/opt/homebrew/opt/postgresql@17/bin}"; PORT="${PORT:-5497}"
+MIG="$ROOT/supabase/migrations/20270101210000_reposicao_demanda_efetiva_sem_releitura.sql"
+TMPD="$(mktemp -d /tmp/demef.XXXXXX)"; DATA="$TMPD/d"
+cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMPD"; }
+trap cleanup EXIT
+"$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale="$LC_ALL" >/dev/null
+"$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k $TMPD -c listen_addresses='' -c autovacuum=off" -l "$TMPD/log" -w start >/dev/null
+P() { "$PGBIN/psql" -X -q -tA -v ON_ERROR_STOP=1 -h "$TMPD" -p "$PORT" -U postgres -d postgres "$@"; }
+P -f "$ROOT/db/stubs-supabase.sql" >/dev/null 2>&1
+P -f "$ROOT/supabase/schema-extensions-prelude.sql" >/dev/null 2>&1
+sed -E 's/^(CREATE SCHEMA public;)/-- \1/' "$ROOT/supabase/schema-snapshot.sql" | grep -vE '^\\(un)?restrict ' > "$TMPD/snap.sql"
+P --single-transaction -f "$TMPD/snap.sql" >/dev/null
+
+UIDM=00000000-0000-0000-0000-0000000000aa
+P >/dev/null <<SQL
+-- o snapshot não traz as permissões de prod
+GRANT USAGE ON SCHEMA public, private TO authenticated;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO authenticated;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public, private TO authenticated;
+SET session_replication_role = replica;
+INSERT INTO auth.users(id) VALUES ('$UIDM');
+INSERT INTO user_roles(user_id, role) VALUES ('$UIDM', 'master');
+-- 40 pais, 1 insumo cada; 1 pai com receita repetida em venda de CFOP fora da lista e de outra empresa
+INSERT INTO omie_products(omie_codigo_produto, codigo, descricao, account, ativo, unidade)
+SELECT b + i, 'PAI' || i, 'PAI', a, true, 'UN' FROM generate_series(1, 40) i, (VALUES ('colacor', 1000), ('oben', 2000)) t(a, b)
+UNION ALL SELECT b + i, 'INS' || i, 'INS', a, true, 'L' FROM generate_series(1, 40) i, (VALUES ('colacor', 3000), ('oben', 4000)) t(a, b);
+INSERT INTO pcp_malha_staging(omie_codigo_produto, empresa, payload, sync_run_id, synced_at)
+SELECT 1000 + i, 'colacor', jsonb_build_object('ident', jsonb_build_object('idProduto', 1000 + i), 'itens',
+  jsonb_build_array(jsonb_build_object('idProdMalha', 3000 + i, 'quantProdMalha', 0.5, 'unidProdMalha', 'L', 'percPerdaProdMalha', 0))), 1, now()
+FROM generate_series(1, 40) i;
+INSERT INTO venda_items_history(empresa, nfe_chave_acesso, nfe_numero, data_emissao, sku_codigo_omie, sku_codigo, quantidade, cfop)
+SELECT CASE WHEN n % 11 = 0 THEN 'COLACOR' ELSE 'OBEN' END, 'K' || n, n::text, current_date - n % 90, 2001 + n % 40, 'PAI',
+       CASE WHEN n % 13 = 0 THEN 0 ELSE 1 + n % 5 END, CASE WHEN n % 7 = 0 THEN '5949' ELSE '5102' END
+FROM generate_series(1, 800) n;
+RESET session_replication_role;
+ANALYZE;
+CREATE TABLE antes AS SELECT * FROM v_sku_demanda_efetiva;
+SQL
+
+dif() { P -c "SELECT count(*) FROM ((TABLE v_sku_demanda_efetiva EXCEPT ALL TABLE antes) UNION ALL (TABLE antes EXCEPT ALL TABLE v_sku_demanda_efetiva)) d"; }
+# maior nº de leituras de venda_items_history em um nó do plano, como usuário logado
+leituras() { P -c "SET enable_hashjoin=off; SET enable_mergejoin=off; SET request.jwt.claim.sub='$UIDM'; SET request.jwt.claims='{\"sub\":\"$UIDM\",\"role\":\"authenticated\"}'; SET ROLE authenticated; EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM v_sku_demanda_efetiva" \
+  | python3 -c '
+import json,sys
+m=[]
+def a(n):
+    if n.get("Relation Name")=="venda_items_history": m.append(int(n["Actual Loops"]))
+    for c in n.get("Plans",[]): a(c)
+a(json.load(sys.stdin)[0]["Plan"]); print(max(m) if m else "SEM_NO")'; }
+OK=0
+ig() { if [ "$2" = "$3" ]; then OK=$((OK + 1)); echo "  ok $1"; else echo "  FALHOU $1: esperado=$2 obtido=$3"; exit 1; fi; }
+vermelho() { case "$3" in ''|*[!0-9]*) echo "  FALHOU $1: sem medida ('$3')"; exit 1;; esac
+  if [ "$2" = "$3" ]; then echo "  FALHOU $1: a sabotagem passou ($3)"; exit 1; else OK=$((OK + 1)); echo "  ok $1 (vermelho: $3)"; fi; }
+aplica() { P --single-transaction -f "$1" >/dev/null 2>"$TMPD/err"; }
+
+echo "controle: a view antiga"
+ig "fixture explode a receita" t "$(P -c "SELECT count(*) > 100 FROM antes WHERE valor_total IS NULL AND sku_codigo_omie > 4000")"
+vermelho "view antiga rele as vendas por par" 1 "$(leituras)"
+P -c "SELECT relacl::text FROM pg_class WHERE oid='v_sku_demanda_efetiva'::regclass" > "$TMPD/acl"
+
+echo "migration"
+aplica "$MIG"; aplica "$MIG"
+ig "mesmas linhas" 0 "$(dif)"
+ig "vendas lidas uma vez por ramo" 1 "$(leituras)"
+ig "ACL intacto" "$(cat "$TMPD/acl")" "$(P -c "SELECT relacl::text FROM pg_class WHERE oid='v_sku_demanda_efetiva'::regclass")"
+ig "sem papel de staff, zero linhas" 0 "$(P -c "SET request.jwt.claim.sub='00000000-0000-0000-0000-0000000000bb'; SET request.jwt.claims='{\"sub\":\"00000000-0000-0000-0000-0000000000bb\"}'; SET ROLE authenticated; SELECT count(*) FROM v_sku_demanda_efetiva")"
+
+echo "sabotagens (so a view, sem PRE/POS)"
+sed -n '/^CREATE OR REPLACE VIEW/,/;$/p' "$MIG" > "$TMPD/v.sql"
+sabota() { sed "$1" "$TMPD/v.sql" > "$TMPD/s.sql"; cmp -s "$TMPD/v.sql" "$TMPD/s.sql" && { echo "  FALHOU sabotagem inerte: $1"; exit 1; }; P -f "$TMPD/s.sql" >/dev/null; }
+P -f "$TMPD/v.sql"; ig "linha de base verde" "0/1" "$(dif)/$(leituras)"
+sabota 's/AS MATERIALIZED/AS NOT MATERIALIZED/'; vermelho "sem MATERIALIZED" 1 "$(leituras)"
+sabota "s/'5108'::text, /'5108'::text, '5949'::text, /"; vermelho "CFOP a mais" 0 "$(dif)"
+sabota 's/ AND v.quantidade > 0::numeric//'; vermelho "sem corte de quantidade" 0 "$(dif)"
+sabota 's/v.quantidade \* mo.quantidade/v.quantidade/'; vermelho "sem fator da receita" 0 "$(dif)"
+P -c "CREATE OR REPLACE VIEW v_sku_demanda_efetiva WITH (security_invoker=true) AS $(P -c "SELECT rtrim(pg_get_viewdef('v_sku_demanda_efetiva'::regclass),';')") LIMIT 5"
+if aplica "$MIG"; then echo "  FALHOU: a PRE aceitou view desconhecida"; exit 1; fi
+grep -q 'PRE FALHOU' "$TMPD/err" || { echo "  FALHOU: recusou por outro motivo"; cat "$TMPD/err"; exit 1; }
+OK=$((OK + 1)); echo "  ok PRE recusa view desconhecida"
+echo "PROVA_COMPLETA $OK asserts"
