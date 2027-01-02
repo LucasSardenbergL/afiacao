@@ -17,6 +17,7 @@ const enviarProposta = vi.hoisted(() => vi.fn());
 const registrarJaEnviada = vi.hoisted(() => vi.fn());
 const lente = vi.hoisted(() => ({ ativa: false }));
 const diasPedidos = vi.hoisted(() => [] as string[]);
+const opcoesPedidas = vi.hoisted(() => [] as Array<{ pararSemEntrega?: boolean } | undefined>);
 const warning = vi.hoisted(() => vi.fn());
 const erro = vi.hoisted(() => vi.fn());
 const sucesso = vi.hoisted(() => vi.fn());
@@ -87,8 +88,9 @@ function rpc(nome: string, a: { p_objeto_ids?: string[] }) {
 vi.mock('@/integrations/supabase/client', () => ({ supabase: { from: (t: string) => chain(t), rpc } }));
 vi.mock('@/services/whatsappProposta', async (real) => ({ ...(await real<typeof import('@/services/whatsappProposta')>()), enviarProposta, registrarJaEnviada }));
 vi.mock('@/queries/useRouteContactList', () => ({
-  useRouteContactList: (dia: string) => {
+  useRouteContactList: (dia: string, opts?: { pararSemEntrega?: boolean }) => {
     diasPedidos.push(dia);
+    opcoesPedidas.push(opts);
     return {
       data: {
         whatsappQueue: [{ customerUserId: 'c1', name: 'Cliente Um', phone: '+5537999990000', cityKey: { city: 'Divinópolis' }, valorDaLigacao: 1000 }],
@@ -127,6 +129,7 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     erro.mockReset();
     Object.assign(envios, { data: [], error: null });
     diasPedidos.length = 0;
+    opcoesPedidas.length = 0;
     agenda.semEntregaAmanha = false;
     Object.assign(feriado, { data: null, error: null });
     Object.assign(orcamento, { data: null, error: null });
@@ -169,6 +172,8 @@ describe('RotaPropostas — a virada do dia invalida a proposta montada', () => 
     expect(screen.queryByText('Cliente Um')).toBeNull();
     expect(screen.getByText(/Propostas pausadas: amanhã não há entrega/)).toBeTruthy();
     expect(screen.queryByText(/amanhã \(22\/12\)/)).toBeNull();
+    // sem isto a tela espera a leitura de todos os clientes só para dizer que não há entrega
+    expect(opcoesPedidas.at(-1)).toEqual({ pararSemEntrega: true });
   });
 
   it('o dia sem entrega foi cadastrado com a tela já aberta ⇒ o clique não envia e diz por quê', async () => {

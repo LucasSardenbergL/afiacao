@@ -55,6 +55,30 @@ export interface RouteContactListData {
 
 const PAGE = 1000;
 const IN_CHUNK = 200;
+/** Blocos de ids lidos ao mesmo tempo, por tabela: um por vez levava ~30 s com a base inteira; todos juntos pesa no banco. */
+const BLOCOS_EM_PARALELO = 4;
+
+/** Lê `ids` em blocos de IN_CHUNK, com concorrência limitada. Devolve na ordem dos blocos; qualquer falha derruba a leitura. */
+async function lerEmBlocos<T>(ids: string[], ler: (bloco: string[]) => Promise<T[]>): Promise<T[]> {
+  const blocos: string[][] = [];
+  for (let i = 0; i < ids.length; i += IN_CHUNK) blocos.push(ids.slice(i, i + IN_CHUNK));
+  const partes: T[][] = new Array<T[]>(blocos.length);
+  let proximo = 0;
+  let falhou = false;
+  const trabalhar = async () => {
+    while (!falhou && proximo < blocos.length) {
+      const i = proximo++;
+      try {
+        partes[i] = await ler(blocos[i]);
+      } catch (e) {
+        falhou = true; // os outros param no bloco em que estão
+        throw e;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(BLOCOS_EM_PARALELO, blocos.length) }, trabalhar));
+  return partes.flat();
+}
 
 // route_* estão no types.ts. `status` é texto livre e nullable em route_contact_log (sem CHECK na
 // prod): só os 4 desfechos que a cadência lê entram (`logsDeContatoPorCliente`); NULL e status legados
@@ -83,9 +107,8 @@ async function paginarLog(
  */
 async function fetchContactLog(ids: string[]): Promise<Map<string, ContatoLog[]>> {
   const cutoff90 = new Date(Date.now() - 90 * 86_400_000).toISOString();
-  const rows: ContactLogRow[] = [];
-  for (let i = 0; i < ids.length; i += IN_CHUNK) {
-    const chunk = ids.slice(i, i + IN_CHUNK);
+  const rows = await lerEmBlocos(ids, async (chunk) => {
+    const doBloco: ContactLogRow[] = [];
     // Os 2 ramos (opt_out full-history + cadência 90d) são independentes →
     // PARALELOS por chunk (eram seriais). O sink compartilhado é seguro
     // (single-thread) e o derivarSinaisContato não depende da ordem global
@@ -95,13 +118,14 @@ async function fetchContactLog(ids: string[]): Promise<Map<string, ContatoLog[]>
       paginarLog((de, ate) => supabase.from('route_contact_log').select(LOG_SEL).eq('canal', 'ligacao')
         .in('customer_user_id', chunk).eq('status', 'opt_out')
         .order('created_at', { ascending: true }).order('id', { ascending: true })
-        .range(de, ate), 'route_contact_log/fila-opt-out', rows),
+        .range(de, ate), 'route_contact_log/fila-opt-out', doBloco),
       paginarLog((de, ate) => supabase.from('route_contact_log').select(LOG_SEL).eq('canal', 'ligacao')
         .in('customer_user_id', chunk).gte('created_at', cutoff90)
         .order('created_at', { ascending: true }).order('id', { ascending: true })
-        .range(de, ate), 'route_contact_log/fila-cadencia', rows),
+        .range(de, ate), 'route_contact_log/fila-cadencia', doBloco),
     ]);
-  }
+    return doBloco;
+  });
   // dedup + só os 4 desfechos — composição pura compartilhada com o motor (fila-rota.ts)
   return logsDeContatoPorCliente(rows);
 }
@@ -152,39 +176,44 @@ async function fetchVisitScoresByCityNorm(cityNorms: string[], farmerId: string 
 }
 
 async function fetchMetrics(ids: string[]): Promise<MetricRow[]> {
-  const out: MetricRow[] = [];
-  for (let i = 0; i < ids.length; i += IN_CHUNK) {
+  return lerEmBlocos(ids, async (bloco) => {
     const { data, error } = await supabase
       .from('customer_metrics_mv')
       .select('customer_user_id, ticket_medio_90d, intervalo_medio_dias, dias_desde_ultima_compra, is_cold_start')
-      .in('customer_user_id', ids.slice(i, i + IN_CHUNK));
+      .in('customer_user_id', bloco);
     if (error) throw error;
-    out.push(...((data ?? []) as MetricRow[]));
-  }
-  return out;
+    return (data ?? []) as MetricRow[];
+  });
 }
 
 async function fetchProfiles(ids: string[]): Promise<ProfileRow[]> {
-  const out: ProfileRow[] = [];
-  for (let i = 0; i < ids.length; i += IN_CHUNK) {
+  return lerEmBlocos(ids, async (bloco) => {
     const { data, error } = await supabase
       .from('profiles')
       .select('user_id, name, razao_social')
-      .in('user_id', ids.slice(i, i + IN_CHUNK));
+      .in('user_id', bloco);
     if (error) throw error;
     // Telefone pela view MASCARADA (onda D: a lista de contato é da carteira).
-    out.push(...((await comContatoMascarado(data ?? [])) as ProfileRow[]));
-  }
-  return out;
+    return (await comContatoMascarado(data ?? [])) as ProfileRow[];
+  });
 }
 
-export function useRouteContactList(workdayIso: string, { enabled = true }: { enabled?: boolean } = {}) {
+interface OpcoesDaFila {
+  enabled?: boolean;
+  /**
+   * Sem entrega amanhã, devolve a fila vazia sem ler os clientes. Só para quem não mostra fila nesse dia
+   * (propostas); a lista de ligações continua trabalhando na véspera de dia sem entrega.
+   */
+  pararSemEntrega?: boolean;
+}
+
+export function useRouteContactList(workdayIso: string, { enabled = true, pararSemEntrega = false }: OpcoesDaFila = {}) {
   const { isImpersonating, effectiveUserId } = useImpersonation();
   // Na lente "Ver como", escopa a fila à carteira do ALVO (ver fetchVisitScoresByCityNorm).
   // Fora da lente: null → a RLS escopa a vendedora real, comportamento INALTERADO.
   const lensFarmerId = isImpersonating && effectiveUserId ? effectiveUserId : null;
   return useQuery<RouteContactListData>({
-    queryKey: ['route-contact-list', workdayIso, lensFarmerId],
+    queryKey: ['route-contact-list', workdayIso, lensFarmerId, pararSemEntrega],
     enabled,
     staleTime: 60_000,
     queryFn: async () => {
@@ -215,6 +244,7 @@ export function useRouteContactList(workdayIso: string, { enabled = true }: { en
         motivoFilaVazia,
       });
       if (prep.cities.length === 0) return vazia('sem_cidade');
+      if (pararSemEntrega && prep.semEntregaAmanha) return vazia('sem_entrega_amanha');
 
       // 2) candidatos das cidades-alvo — filtrados NO SERVIDOR por city_norm
       // (#16-full; ver fetchVisitScoresByCityNorm). O cityKeyEquals no client
@@ -226,30 +256,25 @@ export function useRouteContactList(workdayIso: string, { enabled = true }: { en
 
       if (cands0.length === 0) return vazia('sem_candidato');
 
-      // 3) métricas econômicas + perfis (nome/telefone) em lote
+      // 3) métricas econômicas + log de contato em lote
       const userIds = [...new Set(cands0.map(c => c.customer_user_id))];
-      const farmerIds = [...new Set(cands0.map(c => c.farmer_id).filter((x): x is string => !!x))];
-      const profileIds = [...new Set([...userIds, ...farmerIds])];
 
-      // Métricas + perfis + log de contato dependem SÓ de userIds → 1 rodada
-      // PARALELA (o log era um await separado DEPOIS de metrics/profiles).
+      // Métricas + log de contato dependem SÓ de userIds → 1 rodada PARALELA.
       // O fail-open do log (erro → defaults, NÃO esconde cliente) é preservado
-      // pelo catch inline — falha do log não derruba os outros dois.
+      // pelo catch inline — falha do log não derruba as métricas.
       const hoje = spBusinessDate(new Date());
       // mesmo fallback da UI (RotaListaLigacao grava data_rota = routeDate ?? workday) — senão em dia
       // de diária (routeDate null) o convertido gravado com workday nunca casaria → some de "Resolvidos".
       const dataRotaFila = prep.routeDate ?? workdayIso;
       let cadenciaIndisponivel = false;
-      const [metrics, profiles, logByCustomer] = await Promise.all([
+      const [metrics, logByCustomer] = await Promise.all([
         fetchMetrics(userIds),
-        fetchProfiles(profileIds),
         fetchContactLog(userIds).catch((e) => {
           cadenciaIndisponivel = true;
           logger.warn('Leitura de route_contact_log falhou — cadência ao vivo indisponível', { error: mensagemDeErro(e) ?? '(sem mensagem)' });
           return new Map<string, ContatoLog[]>();
         }),
       ]);
-      const pByUser = new Map(profiles.map(p => [p.user_id, p]));
       const sinaisByCustomer = new Map<string, SinaisContato>();
       for (const id of userIds) {
         sinaisByCustomer.set(id, derivarSinaisContato(logByCustomer.get(id) ?? [], hoje, dataRotaFila));
@@ -259,6 +284,15 @@ export function useRouteContactList(workdayIso: string, { enabled = true }: { en
       const candidates = montarCandidatosRota(cands0, metrics, sinaisByCustomer);
 
       const result = buildContactList(candidates, cfg);
+      const convertidos = result.excluidos.filter(s => s.fechouHoje);
+
+      // 4) nome/telefone só de quem aparece nas filas (e da vendedora de cada um): perfil não decide
+      // quem entra, e ler o de todos os candidatos era a maior parte da espera.
+      const naTela = [...result.callQueue, ...result.whatsappQueue, ...convertidos];
+      const profiles = await fetchProfiles([...new Set(
+        naTela.flatMap(s => [s.customerUserId, s.farmerId]).filter((x): x is string => !!x),
+      )]);
+      const pByUser = new Map(profiles.map(p => [p.user_id, p]));
       const enrich = (s: ScoredCandidate): RouteContactItem => {
         const p = pByUser.get(s.customerUserId);
         const farmer = s.farmerId ? pByUser.get(s.farmerId) : undefined;
@@ -277,7 +311,7 @@ export function useRouteContactList(workdayIso: string, { enabled = true }: { en
 
       // convertidos na rota → seção "Resolvidos hoje". Filtra pelo SINAL fechouHoje (não pelo motivoGate:
       // convertido+opt_out cai em 'opt_out' na ordem do gate, mas ainda fechou na rota — Codex).
-      const resolvidosQueue = result.excluidos.filter(s => s.fechouHoje).map(enrich);
+      const resolvidosQueue = convertidos.map(enrich);
 
       // métrica do dia (turno do vendedor): clientes da fila contatados HOJE (dataNegocio === hoje)
       let ligados = 0, atenderam = 0, fecharam = 0;
