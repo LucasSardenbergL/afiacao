@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Prova PG17 da migration 20270101210000: v_sku_demanda_efetiva devolve o MESMO conjunto de linhas e lê a tabela de vendas
+# Prova PG17 das migrations 20270101210000 e 20270101220000 (esta, no bloco "receita").
+# A primeira: v_sku_demanda_efetiva devolve o MESMO conjunto de linhas e lê a tabela de vendas
 # uma vez por ramo, não uma vez por par da receita. Mede LEITURAS (loops do plano), não segundos: com hash/merge join
 # desligados o laço aninhado é certo, e a view antiga serve de controle vermelho na mesma execução.
 # Pré-req: brew install postgresql@17. Uso: bash db/test-demanda-efetiva-sem-releitura.sh
@@ -8,6 +9,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export LC_ALL="${LC_ALL:-C}"
 PGBIN="${PGBIN:-/opt/homebrew/opt/postgresql@17/bin}"; PORT="${PORT:-5497}"
 MIG="$ROOT/supabase/migrations/20270101210000_reposicao_demanda_efetiva_sem_releitura.sql"
+MIG2="$ROOT/supabase/migrations/20270101220000_reposicao_malha_oben_resolve_par_antes.sql"
 TMPD="$(mktemp -d /tmp/demef.XXXXXX)"; DATA="$TMPD/d"
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMPD"; }
 trap cleanup EXIT
@@ -41,8 +43,16 @@ INSERT INTO venda_items_history(empresa, nfe_chave_acesso, nfe_numero, data_emis
 SELECT CASE WHEN n % 11 = 0 THEN 'COLACOR' ELSE 'OBEN' END, 'K' || n, n::text, current_date - n % 90, 2001 + n % 40, 'PAI',
        CASE WHEN n % 13 = 0 THEN 0 ELSE 1 + n % 5 END, CASE WHEN n % 7 = 0 THEN '5949' ELSE '5102' END
 FROM generate_series(1, 800) n;
+-- substituicao aplicada no insumo e no pai, codigo ambiguo, insumo so na Colacor, perda e unidade divergente
+INSERT INTO sku_substituicao(empresa, sku_codigo_antigo, sku_codigo_novo, status, acao_parametros, data_substituicao)
+VALUES ('OBEN', '4001', '4002', 'aplicada', 'consolidar_demanda', current_date), ('OBEN', '2003', '2004', 'aplicada', 'consolidar_demanda', current_date),
+       ('OBEN', '4005', '999999', 'aplicada', 'consolidar_demanda', current_date);
+INSERT INTO omie_products(omie_codigo_produto, codigo, descricao, account, ativo, unidade) VALUES (4906, 'INS6', 'CLONE', 'oben', true, 'L');
+DELETE FROM omie_products WHERE omie_codigo_produto = 4007;
+UPDATE omie_products SET unidade = 'KG' WHERE omie_codigo_produto = 4008;
 RESET session_replication_role;
 ANALYZE;
+CREATE TABLE malha_antes AS SELECT * FROM v_pcp_malha_oben_cand;
 CREATE TABLE antes AS SELECT * FROM v_sku_demanda_efetiva;
 SQL
 
@@ -96,4 +106,21 @@ P -c "CREATE OR REPLACE VIEW v_sku_demanda_efetiva WITH (security_invoker=true) 
 if aplica "$MIG"; then echo "  FALHOU: a PRE aceitou view desconhecida"; exit 1; fi
 grep -q 'PRE FALHOU' "$TMPD/err" || { echo "  FALHOU: recusou por outro motivo"; cat "$TMPD/err"; exit 1; }
 OK=$((OK + 1)); echo "  ok PRE recusa view desconhecida"
+
+echo "receita (20270101220000)"
+P -f "$TMPD/v.sql"
+dif_m() { P -c "SELECT count(*) FROM ((TABLE v_pcp_malha_oben_cand EXCEPT ALL TABLE malha_antes) UNION ALL (TABLE malha_antes EXCEPT ALL TABLE v_pcp_malha_oben_cand)) d"; }
+# a busca do produto final depende do par ja resolvido? 1 = o indice recebe p.comp_oben; 0 = cruza antes de resolver
+por_par() { P -c "SET enable_hashjoin=off; SET enable_mergejoin=off; SET enable_seqscan=off; SET request.jwt.claim.sub='$UIDM'; SET request.jwt.claims='{\"sub\":\"$UIDM\",\"role\":\"authenticated\"}'; SET ROLE authenticated; EXPLAIN SELECT * FROM v_pcp_malha_oben_cand" | grep -c 'Index Cond: ((omie_codigo_produto = p.comp_oben)' || true; }
+ig "fixture cobre substituicao, ambiguo, ausente" t "$(P -c "SELECT bool_or(comp_oben=4002 AND comp_codigo_prd='INS1') AND bool_or(n_comp_oben=2) AND bool_or(comp_oben IS NULL) AND bool_or(comp_oben=999999 AND un_estoque IS NULL) FROM malha_antes")"
+ig "controle: a antiga nao busca pelo par" 0 "$(por_par)"
+aplica "$MIG2"; aplica "$MIG2"
+ig "mesmas linhas da receita" 0 "$(dif_m)"
+ig "mesmas linhas da demanda" 0 "$(dif)"
+ig "demanda igual para employee logado" 0 "$(dif_logado "$UIDE")"
+ig "busca o produto pelo par resolvido" 1 "$(por_par)"
+sed -n '/^CREATE OR REPLACE VIEW/,/;$/p' "$MIG2" > "$TMPD/v.sql"
+sabota 's/COALESCE(ec.novo, cob.omie) AS comp_oben/cob.omie AS comp_oben/'; vermelho "ignora substituicao do insumo" 0 "$(dif_m)"
+sabota 's/COALESCE(ep.novo, pob.omie) AS pai_oben/pob.omie AS pai_oben/'; vermelho "ignora substituicao do pai" 0 "$(dif_m)"
+sabota 's/LEFT JOIN omie_products cfin/JOIN omie_products cfin/'; vermelho "perde par sem produto" 0 "$(dif_m)"
 echo "PROVA_COMPLETA $OK asserts"
